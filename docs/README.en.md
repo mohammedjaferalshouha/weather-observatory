@@ -35,8 +35,11 @@ Weather Observatory is a progressive web application for desktop and mobile. It 
 - Custom model blending with participating-model flags.
 - Interactive model temperature chart.
 - Flat world map and optional 3D globe.
-- Temperature, precipitation, cloud, wind, humidity, pressure, ultraviolet, and dust fields.
-- Radar, satellite imagery, aerosol observations, and active tropical cyclones.
+- Temperature, precipitation (6-hour totals), clouds (real total cloud cover), wind, humidity, pressure, ultraviolet, and dust fields for every step from now to +72 hours.
+- Low and high pressure centres (L and H) on the pressure field at every forecast step.
+- Lightning and thunderstorms layer: flashes actually observed by satellite now, refreshed every 5 minutes, and thunderstorm potential for forecast steps.
+- Recent rain radar with frame playback, Meteosat infrared satellite imagery every 15 minutes, real dust observation, and active tropical cyclones.
+- The real valid time of the selected step shown on the map.
 - A single selected-location weather value with an approximate model-resolution area.
 - Live geolocation and point selection directly from the map.
 - Temperature, wind, time, and reduced-motion preferences.
@@ -64,9 +67,24 @@ When a model reaches the end of its real data horizon, the application uses only
 
 The map is loaded on demand to protect mobile performance. Users can select the weather field, forecast source, and time, then choose one location for a clear value instead of rendering crowded labels across the viewport.
 
+- Forecast fields come from the latest complete model run, so the image really changes between Now, +6, +12, +24, +48, and +72.
+- Precipitation is a 6-hour total; clouds are real total cloud cover for the Middle East.
+- Pressure shows isobars plus low and high centres (L and H) with their values.
+- Lightning and thunderstorms: at Now, flashes observed by satellite (refreshed every 5 minutes); from +6 onward, thunderstorm potential from atmospheric instability (CAPE).
+- Satellite and dust are live observations refreshed every 15 minutes, not forecasts.
+- Radar shows the latest observed frames with a play button.
+- A selected-point reading appears in about one second.
+
 ## Data sources
 
-The project uses open forecast and mapping services, two optional protected weather providers, precipitation radar, satellite imagery, atmospheric aerosol observations, and active tropical-cyclone information.
+- Forecast map fields: German Weather Service (DWD) ICON and AICON, pinned to the latest complete run.
+- Clouds, point readings, and thunderstorm potential: the open forecast provider (Open-Meteo).
+- Radar: latest observed precipitation frames (RainViewer).
+- Satellite: Meteosat infrared every 15 minutes (EUMETSAT).
+- Dust: Meteosat Dust RGB every 15 minutes (EUMETSAT).
+- Lightning: MTG Lightning Imager every 5 minutes (EUMETSAT).
+- Tropical cyclones: Global Disaster Alert and Coordination System (GDACS).
+- Two optional server-protected weather providers for independent comparison.
 
 See [Data sources and attribution](DATA_SOURCES.md) for technical details and official links.
 
@@ -105,7 +123,7 @@ VISUALCROSSING_KEY
 ALLOWED_ORIGINS
 ```
 
-The serverless functions keep provider keys out of the browser and production bundle.
+The serverless functions keep provider keys out of the browser and production bundle, refuse requests without an allowed Origin or Referer, and cache replies for 10 minutes.
 
 ## Privacy
 

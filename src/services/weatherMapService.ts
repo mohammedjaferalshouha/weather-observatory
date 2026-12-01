@@ -4,6 +4,7 @@ import {
   WeatherMapField,
   WeatherMapPoint
 } from '../types';
+import { forecastValidTime } from './dwdRuns';
 
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
 const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
@@ -79,7 +80,7 @@ export async function fetchWeatherMapReading(
     wind: 'wind_speed_10m,wind_direction_10m',
     humidity: 'relative_humidity_1000hPa',
     pressure: 'pressure_msl',
-    uv: 'uv_index',
+    uv: 'uv_index_clear_sky',
     dust: 'dust'
   };
   const url = new URL(airQuality ? AIR_QUALITY_URL : FORECAST_URL);
@@ -109,6 +110,14 @@ export async function fetchWeatherMapReading(
     if (end < 5) throw new Error('MAP_READING_EMPTY');
     value = series('precipitation').slice(end - 5, end + 1)
       .reduce<number>((sum, item) => sum + (typeof item === 'number' ? item : 0), 0);
+  } else if (field === 'uv') {
+    // The map draws the DWD daily maximum (clear sky, around noon), so the reading is
+    // that day's maximum too — not the hourly value, which is 0 at night.
+    const day = forecastValidTime(forecastHour, 'UVI_Global_CL').slice(0, 10);
+    const values = series('uv_index_clear_sky')
+      .filter((item, i): item is number => typeof item === 'number' && Number.isFinite(item) && times[i]?.startsWith(day));
+    if (!values.length) throw new Error('MAP_READING_EMPTY');
+    value = Math.max(...values);
   } else if (field === 'wind') {
     value = pick('wind_speed_10m');
     // Meteorological direction (where the wind comes from), as the previous DWD reading did.

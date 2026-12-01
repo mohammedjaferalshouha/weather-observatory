@@ -925,6 +925,9 @@ export default function WeatherMap({
     hour: '2-digit',
     minute: '2-digit'
   }).format(new Date(Date.now() + futureHours[forecastHourIndex] * 3600000));
+  // Satellite and dust imagery are live observations: the forecast step does not apply.
+  const showsLatestObservation = !radarEnabled
+    && (aerosolEnabled || (!fieldRaster && !lightningEnabled && satelliteEnabled));
   const forecastTimeLabel = futureHours[forecastHourIndex] === 0
     ? (language === 'ar' ? 'الآن' : 'Now')
     : `+${futureHours[forecastHourIndex]}h`;
@@ -1186,7 +1189,9 @@ export default function WeatherMap({
             <strong>
               {radarEnabled && radarTime
                 ? radarTime
-                : `${forecastTimeLabel} · ${validTimeLabel}`}
+                : showsLatestObservation
+                  ? (language === 'ar' ? 'آخر رصد متاح' : 'Latest observation')
+                  : `${forecastTimeLabel} · ${validTimeLabel}`}
             </strong>
           </div>
           <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>
