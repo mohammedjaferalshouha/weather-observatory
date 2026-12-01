@@ -20,6 +20,19 @@ export function dwdReferenceTime(layer: string, now = Date.now()): string {
   return iso(new Date(run));
 }
 
+/**
+ * ONE time rule for every instant map field, every model and every card (1 Dec 2026: at
+ * 22:30 the +24 step showed 22:00, 23:00 or 00:00 depending on the model). The step's time is
+ * the 3-hourly slot (00, 03 … 21 UTC) nearest to now + step, a tie going to the earlier slot.
+ * Every source has those slots (DWD AICON is 3-hourly; GEM/JMA keep them further out).
+ */
+export function mapStepTime(hours: number, now = Date.now()): number {
+  const slot = 3 * 3600000;
+  const target = now + hours * 3600000;
+  const below = Math.floor(target / slot) * slot;
+  return target - below > slot / 2 ? below + slot : below;
+}
+
 /** Valid time for a lead of `hours` from now, snapped to the layer's time step. */
 export function forecastValidTime(hours: number, layer: string, now = Date.now()): string {
   const stepHours = layer === 'UVI_Global_CL' ? 24 : layer.includes('06H') ? 6 : 3;
@@ -37,6 +50,9 @@ export function forecastValidTime(hours: number, layer: string, now = Date.now()
   // 6-hour totals: use the window that ends at or after the requested hour.
   const snapped = layer.includes('06H')
     ? Math.ceil(target / stepMs) * stepMs
-    : Math.floor(target / stepMs) * stepMs;
+    : layer === 'UVI_Global_CL'
+      ? Math.floor(target / stepMs) * stepMs
+      // Instant fields: the shared 3-hourly step time (same for every model).
+      : mapStepTime(hours, now);
   return iso(new Date(snapped));
 }

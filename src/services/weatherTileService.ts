@@ -34,8 +34,13 @@ export interface WeatherRasterLayer {
   tileUrl: string;
   /** When set, the layer is drawn from the cached Open-Meteo regional grid instead of tiles. */
   gridVariable?: 'cloud_cover' | 'cape';
+  /** When set, the field is drawn from this model's Open-Meteo grid (model buttons). */
+  gridModel?: string;
   /** Clouds at "Now": drawn from the newest MTG satellite frame (observation, not forecast). */
   observedClouds?: boolean;
+  /** Whole-world image (ECMWF cloud forecast): drawn as one image instead of tiles. */
+  imageUrl?: string;
+  imageCoordinates?: [[number, number], [number, number], [number, number], [number, number]];
   /** Valid time (ISO) of what the map actually draws for this step. */
   validTime?: string;
   /** For 6-hour totals: start of the window (ISO); validTime is its end. */
@@ -51,7 +56,7 @@ const dwdBase = 'https://maps.dwd.de/geoserver/dwd/ows';
 const makeBands = (colors: string[], labels: string[]): LegendBand[] =>
   colors.map((color, index) => ({ color, label: labels[index] ?? '' }));
 
-const temperatureLegend: MapLegend = {
+export const temperatureLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'درجة مئوية',
   unitEn: '°C',
@@ -71,7 +76,7 @@ const temperatureLegend: MapLegend = {
   )
 };
 
-const precipitationLegend: MapLegend = {
+export const precipitationLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'مجموع المطر بالمليمتر (6 ساعات)',
   unitEn: 'Rain total, mm (6 hours)',
@@ -91,7 +96,7 @@ const precipitationLegend: MapLegend = {
   )
 };
 
-const humidityLegend: MapLegend = {
+export const humidityLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'نسبة مئوية',
   unitEn: '%',
@@ -107,7 +112,7 @@ const humidityLegend: MapLegend = {
   )
 };
 
-const cloudLegend: MapLegend = {
+export const cloudLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'نسبة الغطاء السحابي ٪',
   unitEn: 'Cloud cover %',
@@ -183,10 +188,15 @@ const dwdTile = (
   + `&time=${forecastValidTime(hours, layer)}`
   + `&dim_reference_time=${dwdReferenceTime(layer)}${extra}`;
 
+/**
+ * DWD tile layer for a field. `variant: 'icon'` = the pure ICON model (when the ICON
+ * button is selected); the default uses DWD's AICON for temperature, wind and pressure.
+ */
 export function weatherRasterForField(
   field: Exclude<WeatherMapField, 'none'>,
   forecastHour: number,
-  dustImageTime?: string
+  dustImageTime?: string,
+  variant: 'default' | 'icon' = 'default'
 ): WeatherRasterLayer {
   const commonDwd = {
     attribution: 'DWD Open Data · AICON/ICON',
@@ -196,6 +206,18 @@ export function weatherRasterForField(
     tileSize: 512
   };
 
+  if (field === 'temperature' && variant === 'icon') {
+    return {
+      ...commonDwd,
+      attribution: 'DWD Open Data · ICON',
+      ...dwdTiming('Icon_reg025_fd_sl_T2M', forecastHour),
+      labelAr: 'الأرصاد الألمانية · نموذج ICON · حرارة على ارتفاع 2 م',
+      labelEn: 'DWD · ICON model · 2 m temperature',
+      legend: temperatureLegend,
+      timeKind: 'instant',
+      tileUrl: dwdTile('Icon_reg025_fd_sl_T2M', 'icon_reg025_fd_sl_t2m_wmc_isoarea', forecastHour)
+    };
+  }
   if (field === 'temperature') {
     return {
       ...commonDwd,
@@ -224,12 +246,15 @@ export function weatherRasterForField(
     };
   }
   if (field === 'wind') {
+    const icon = variant === 'icon';
+    const layer = icon ? 'Icon_reg025_fd_sl_UV10M' : 'Aicon_reg025_fd_sl_UV10M';
     return {
       ...commonDwd,
-      ...dwdTiming('Aicon_reg025_fd_sl_UV10M', forecastHour),
+      ...(icon ? { attribution: 'DWD Open Data · ICON' } : {}),
+      ...dwdTiming(layer, forecastHour),
       timeKind: 'instant',
-      labelAr: 'الأرصاد الألمانية · نموذج AICON · رياح على ارتفاع 10 م',
-      labelEn: 'DWD · AICON model · 10 m wind',
+      labelAr: `الأرصاد الألمانية · نموذج ${icon ? 'ICON' : 'AICON'} · رياح على ارتفاع 10 م`,
+      labelEn: `DWD · ${icon ? 'ICON' : 'AICON'} model · 10 m wind`,
       legend: {
         kind: 'wind',
         noteAr: 'الريشة تشير لجهة حركة الريح، وكل خط طويل على الذيل = 10 عقدة، القصير = 5، والمثلث = 50 (العقدة ≈ 1.85 كم/س)',
@@ -240,7 +265,9 @@ export function weatherRasterForField(
       noteAr: 'الريشة تشير لجهة حركة الريح، وكل خط طويل على الذيل = 10 عقدة، القصير = 5، والمثلث = 50 (العقدة ≈ 1.85 كم/س)',
       noteEn: 'The barb points where the wind blows; long feather = 10 kn, short = 5, flag = 50 (1 kn ≈ 1.85 km/h)',
       opacity: 0.92,
-      tileUrl: dwdTile('Aicon_reg025_fd_sl_UV10M', 'aicon_reg025_fd_sl_uv10m', forecastHour)
+      tileUrl: icon
+        ? dwdTile(layer, 'icon_reg025_fd_sl_uv10m_wmc_windbarbs', forecastHour)
+        : dwdTile(layer, 'aicon_reg025_fd_sl_uv10m', forecastHour)
     };
   }
   if (field === 'pressure') {
@@ -257,8 +284,8 @@ export function weatherRasterForField(
         unitAr: 'هكتوباسكال',
         unitEn: 'hPa'
       },
-      noteAr: 'خطوط تساوي الضغط. L أحمر = مركز منخفض جوي، H أزرق = مركز مرتفع (من نموذج ECMWF)',
-      noteEn: 'Isobars. Red L = low-pressure centre, blue H = high-pressure centre (from ECMWF)',
+      noteAr: 'خطوط تساوي الضغط من الأرصاد الألمانية',
+      noteEn: 'Isobars from DWD',
       opacity: 0.95,
       tileUrl: dwdTile('Aicon_reg025_fd_sl_PMSL', 'aicon_reg025_fd_sl_pmsl_isoline_label', forecastHour)
     };
@@ -282,13 +309,13 @@ export function weatherRasterForField(
   if (field === 'clouds') {
     if (forecastHour === 0) {
       return {
-        attribution: '© EUMETSAT 2026 · Meteosat-12 (MTG) GeoColour + IR 10.5',
-        labelAr: 'رصد حقيقي · القمر الصناعي Meteosat-12 · يتجدد كل 10 دقائق',
-        labelEn: 'Observed · Meteosat-12 satellite · updates every 10 min',
+        attribution: '© EUMETSAT 2026 (Meteosat-12, Meteosat-9) · JMA (Himawari-9) · NOAA/NASA GIBS (GOES-East/West)',
+        labelAr: 'رصد حقيقي · غيوم من 5 أقمار صناعية تغطي العالم · تتجدد كل 10–15 دقيقة',
+        labelEn: 'Observed · clouds from 5 satellites covering the world · updates every 10–15 min',
         legend: cloudLegend,
         maxZoom: 10,
-        noteAr: 'الآن = غيوم مرصودة فعلًا من القمر الصناعي (ليست توقعًا). اختر +6 أو أكثر لرؤية توقع النموذج',
-        noteEn: 'Now = clouds actually observed by satellite (not a forecast). Pick +6 or later for the model forecast',
+        noteAr: 'الآن = غيوم مرصودة فعلًا من الأقمار الصناعية (ليست توقعًا). اختر +6 أو أكثر لرؤية التوقع',
+        noteEn: 'Now = clouds actually observed by satellite (not a forecast). Pick +6 or later for the forecast',
         observedClouds: true,
         opacity: 0.9,
         supportsForecast: true,
@@ -325,14 +352,16 @@ export function weatherRasterForField(
         kind: 'bands',
         unitAr: 'مؤشر الأشعة فوق البنفسجية',
         unitEn: 'UV index',
-        // Colours sampled from DWD's own GetLegendGraphic for UVI_Global_CL.
+        // Colours sampled from DWD's own GetLegendGraphic for UVI_Global_CL. DWD draws index
+        // below 1 (thick cloud, low sun) in black: shown as its own band so the dark squares
+        // over the Alborz/Caspian are explained (checked 1 Dec 2026 on a raw DWD tile).
         bands: makeBands(
-          ['#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
-          ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
+          ['#000000', '#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
+          ['< 1', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
         )
       },
       maxZoom: 8,
-      noteAr: 'أعلى قيمة باليوم (وقت الظهر لو السما صافية)؛ بتتغير مع اليوم مش مع الساعة',
+      noteAr: 'أعلى قيمة في اليوم (وقت الظهر إذا كانت السماء صافية)؛ تتغير مع اليوم لا مع الساعة',
       noteEn: 'Highest value of the day (around noon, clear sky); changes per day, not per hour',
       opacity: 0.7,
       supportsForecast: true,
@@ -347,7 +376,7 @@ export function weatherRasterForField(
 
 const dustLegend: MapLegend = {
   kind: 'bands',
-  unitAr: 'رصد بالألوان (مش أرقام)',
+  unitAr: 'رصد بالألوان (وليس أرقامًا)',
   unitEn: 'Colour observation (no numbers)',
   bands: makeBands(['#F25CD3', '#7A1426'], ['غبار / dust', 'غيوم عالية سميكة / thick high cloud'])
 };
@@ -359,8 +388,8 @@ function eumetsatDustRaster(imageTime?: string): WeatherRasterLayer {
     labelAr: 'يومتسات · رصد الغبار من Meteosat-12 · كل 10 دقائق',
     labelEn: 'EUMETSAT · Meteosat-12 dust RGB · every 10 min',
     maxZoom: 8,
-    noteAr: 'رصد حقيقي وليس توقعًا، ونفس الصورة لكل الأوقات: الوردي/البنفسجي الفاتح = غبار، الأحمر الغامق = غيوم عالية سميكة',
-    noteEn: 'Real observation, not a forecast (same image for every step): pink/magenta = dust, dark red = thick high cloud',
+    noteAr: 'رصد حقيقي وليس توقعًا، ونفس الصورة لكل الأوقات: الوردي/الأرجواني القوي = غبار، الأحمر الغامق = غيوم عالية سميكة. في الليل يبدو سطح الصحراء البارد بنفسجيًا فاتحًا، وهذا ليس غبارًا',
+    noteEn: 'Real observation, not a forecast (same image for every step): strong pink/magenta = dust, dark red = thick high cloud. At night the cold desert surface looks pale violet; that is not dust',
     opacity: 0.75,
     supportsForecast: false,
     tileSize: 512,
