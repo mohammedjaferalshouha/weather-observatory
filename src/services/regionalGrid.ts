@@ -2,18 +2,25 @@
  * One cached Open-Meteo multi-point request over the Middle East that feeds:
  *  - pressure centres (L/H markers)          -> pressure_msl
  *  - thunderstorm potential forecast layer     -> cape
- *  - real total cloud-cover forecast layer     -> cloud_cover
- * 221 points (3° grid, lat 10–46, lon 18–66), forecast_days 4, cached 30 minutes,
- * so the free 600-calls/minute budget is never approached by one visitor.
+ *  - total cloud-cover forecast layer (+6…+72) -> cloud_cover
+ * Model: ECMWF IFS 0.25° (best match with the MTG satellite cloud over the Levant in our
+ * 1 Dec 2026 check). Grid: 1.5°, lat 19.5–42, lon 24–57 = 16 × 23 = 368 points.
+ * Open-Meteo counts one call per point (x-ratelimit-cost header = number of points), so
+ * one load ≈ 368 of the free 10,000 calls/day per IP. Cached 60 minutes and refreshed
+ * while the map stays open (only when the tab is visible).
  */
 export type GridVariable = 'pressure_msl' | 'cape' | 'cloud_cover';
 
-export const GRID_DOMAIN = { latMin: 10, latMax: 46, lonMin: 18, lonMax: 66, step: 3 };
-const CACHE_TTL = 30 * 60 * 1000;
+export const GRID_MODEL = 'ecmwf_ifs025';
+export const GRID_DOMAIN = { latMin: 19.5, latMax: 42, lonMin: 24, lonMax: 57, step: 1.5 };
+export const GRID_CACHE_TTL = 60 * 60 * 1000;
+const CACHE_TTL = GRID_CACHE_TTL;
 const VARIABLES: GridVariable[] = ['pressure_msl', 'cape', 'cloud_cover'];
 
 export interface RegionalGrid {
   expiresAt: number;
+  /** Model run (initialisation) time, ISO, when Open-Meteo reports it. */
+  runTime?: string;
   lats: number[];
   lons: number[];
   times: string[];
@@ -22,6 +29,19 @@ export interface RegionalGrid {
 }
 
 let cache: RegionalGrid | null = null;
+
+async function fetchRunTime(): Promise<string | undefined> {
+  try {
+    const response = await fetch(`https://api.open-meteo.com/data/${GRID_MODEL}/static/meta.json`);
+    if (!response.ok) return undefined;
+    const meta = await response.json();
+    return typeof meta.last_run_initialisation_time === 'number'
+      ? new Date(meta.last_run_initialisation_time * 1000).toISOString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 let pending: Promise<RegionalGrid> | null = null;
 
 async function requestGrid(): Promise<RegionalGrid> {
@@ -36,9 +56,10 @@ async function requestGrid(): Promise<RegionalGrid> {
   url.searchParams.set('latitude', pointLats.join(','));
   url.searchParams.set('longitude', pointLons.join(','));
   url.searchParams.set('hourly', VARIABLES.join(','));
-  url.searchParams.set('forecast_days', '4');
+  url.searchParams.set('models', GRID_MODEL);
+  url.searchParams.set('forecast_hours', '80');
   url.searchParams.set('timezone', 'UTC');
-  const response = await fetch(url);
+  const [response, runTime] = await Promise.all([fetch(url), fetchRunTime()]);
   if (!response.ok) throw new Error(`REGIONAL_GRID_${response.status}`);
   const payload = await response.json();
   const list = Array.isArray(payload) ? payload : [payload];
@@ -50,7 +71,7 @@ async function requestGrid(): Promise<RegionalGrid> {
       return typeof value === 'number' ? value : Number.NaN;
     })));
   });
-  return { expiresAt: Date.now() + CACHE_TTL, lats, lons, times, values };
+  return { expiresAt: Date.now() + CACHE_TTL, runTime, lats, lons, times, values };
 }
 
 export async function loadRegionalGrid(signal?: AbortSignal): Promise<RegionalGrid> {
@@ -65,6 +86,15 @@ export async function loadRegionalGrid(signal?: AbortSignal): Promise<RegionalGr
 export function gridIndexForHour(grid: RegionalGrid, forecastHour: number) {
   const target = new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 13);
   return Math.max(0, grid.times.findIndex((time) => time.startsWith(target)));
+}
+
+export const cachedGridRunTime = () => cache?.runTime;
+export const cachedGridExpiry = () => cache?.expiresAt ?? 0;
+
+/** Valid time (ISO) of the grid hour drawn for this step. */
+export function gridValidTime(grid: RegionalGrid, forecastHour: number) {
+  const time = grid.times[gridIndexForHour(grid, forecastHour)];
+  return time ? `${time}:00Z` : undefined;
 }
 
 export interface ColourStop { value: number; color: [number, number, number, number] }

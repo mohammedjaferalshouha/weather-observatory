@@ -27,7 +27,7 @@
 - Main interface: current conditions, hourly, daily, and detailed metrics.
 - Search: cities, coordinates, favorites, and history.
 - Model comparison: model selection, period selection, and charting.
-- Map: flat and globe projections, weather fields, observation layers, lightning, and pressure centres, with DWD requests pinned to the latest complete model run.
+- Map: flat and globe projections, weather fields, observation layers, lightning, and pressure centres, with DWD requests pinned to the latest complete model run. Satellite, observed clouds, dust and lightning come from EUMETSAT Meteosat-12 (MTG) WMS layers: the newest frame time is read from each layer's GetCapabilities every 2 minutes and requested with an explicit TIME, so the map shows the real image time and refreshes by itself. The clouds layer at "Now" is computed in the browser from the GeoColour and IR 10.5 frames; later steps and CAPE/pressure centres use one cached Open-Meteo ECMWF grid (1.5°, 368 points, 60-minute cache, reloaded while the map is open).
 - Serverless functions: credential protection and origin validation.
 
 ## الأداء | Performance

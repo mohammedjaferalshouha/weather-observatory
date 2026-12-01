@@ -1,7 +1,7 @@
 /**
  * Finds surface low (L) and high (H) pressure centres over the Middle East region
- * from Open-Meteo's free forecast API (multi-point request, model: best match).
- * One request covers every forecast step and is cached for 30 minutes.
+ * from Open-Meteo's free forecast API (multi-point request, model: ECMWF IFS).
+ * One request covers every forecast step and is cached for 60 minutes.
  */
 export interface PressureCentre {
   kind: 'low' | 'high';

@@ -19,13 +19,17 @@ const labelFor = (
 ) => {
   if (field === 'temperature') return `${Math.round(value)}°`;
   if (field === 'precipitation') {
-    return `${value.toFixed(value < 1 ? 1 : 0)} ${language === 'ar' ? 'ملم/6س' : 'mm/6h'}`;
+    return `${value.toFixed(value < 1 ? 1 : 0)} ${language === 'ar' ? 'ملم خلال 6 ساعات' : 'mm in 6 h'}`;
   }
   if (field === 'clouds' || field === 'humidity') return `${Math.round(value)}٪`;
   if (field === 'wind') {
+    // Arrow points where the wind blows TO (like the barbs); direction is where it comes FROM.
     const directions = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-    const arrow = direction === undefined ? '' : `${directions[Math.round(direction / 45) % 8]} `;
-    return `${arrow}${Math.round(value)} ${language === 'ar' ? 'كم/س' : 'km/h'}`;
+    const arrow = direction === undefined ? '' : `${directions[Math.round(((direction + 180) % 360) / 45) % 8]} `;
+    const kmh = Math.round(value * 1.852);
+    return language === 'ar'
+      ? `${arrow}${Math.round(value)} عقدة (${kmh} كم/س)`
+      : `${arrow}${Math.round(value)} kn (${kmh} km/h)`;
   }
   if (field === 'pressure') {
     return `${Math.round(value)} ${language === 'ar' ? 'هكتوباسكال' : 'hPa'}`;
@@ -53,7 +57,9 @@ export async function fetchWeatherMapReading(
   field: WeatherMapField,
   language: Language,
   forecastHour = 0,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** Valid time the map actually draws (DWD 3-hourly steps); the reading uses the same hour. */
+  validTime?: string
 ): Promise<WeatherMapPoint | null> {
   if (field === 'none') return null;
   const cacheKey = [
@@ -61,7 +67,8 @@ export async function fetchWeatherMapReading(
     coordinates.lon.toFixed(3),
     field,
     language,
-    forecastHour
+    forecastHour,
+    validTime ?? ''
   ].join('|');
   const cached = readingCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.point;
@@ -71,7 +78,7 @@ export async function fetchWeatherMapReading(
 
   // Point readings come from Open-Meteo (about 1 s) instead of DWD GetFeatureInfo
   // (7–15 s per request). The forecast model is DWD ICON, the same one the map draws.
-  const target = new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 13);
+  const target = (validTime ?? new Date(Date.now() + forecastHour * 3600000).toISOString()).slice(0, 13);
   const airQuality = field === 'uv' || field === 'dust';
   const variables: Record<Exclude<WeatherMapField, 'none'>, string> = {
     temperature: 'temperature_2m',
@@ -89,7 +96,9 @@ export async function fetchWeatherMapReading(
   url.searchParams.set('hourly', variables[field]);
   url.searchParams.set('forecast_days', '4');
   url.searchParams.set('timezone', 'UTC');
-  if (!airQuality) url.searchParams.set('models', 'icon_seamless');
+  // Clouds: same model as the cloud-forecast map (ECMWF); the other fields follow DWD ICON.
+  if (!airQuality) url.searchParams.set('models', field === 'clouds' ? 'ecmwf_ifs025' : 'icon_seamless');
+  if (!airQuality) url.searchParams.set('wind_speed_unit', 'kn');
   const payload = await fetchJson(url, signal);
   const times: string[] = payload.hourly?.time ?? [];
   const index = times.findIndex((time) => time.startsWith(target));

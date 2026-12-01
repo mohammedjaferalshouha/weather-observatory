@@ -26,7 +26,8 @@ import {
   fetchRadarFrames,
   fetchWeatherMapReading
 } from '../services/weatherMapService';
-import { capeStops, cloudStops, gridIndexForHour, loadRegionalGrid, renderGridImage } from '../services/regionalGrid';
+import { cachedGridExpiry, cachedGridRunTime, capeStops, cloudStops, gridIndexForHour, loadRegionalGrid, renderGridImage } from '../services/regionalGrid';
+import { latestMtgTime, observedCloudImage } from '../services/mtgImagery';
 import { fetchPressureCentres } from '../services/pressureCentres';
 import {
   aerosolRaster,
@@ -191,7 +192,8 @@ const MapLegendCard = ({
         </div>
       )}
 
-      {(legendNote || note) && <small>{legendNote ?? note}</small>}
+      {legendNote && <small>{legendNote}</small>}
+      {note && note !== legendNote && <small>{note}</small>}
     </section>
   );
 };
@@ -304,16 +306,24 @@ export default function WeatherMap({
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [pendingLocation, setPendingLocation] = useState<Coordinates | null>(null);
   const [selectedFieldReading, setSelectedFieldReading] = useState<{ text: string } | null>(null);
+  // Newest Meteosat-12 frame times (ISO), refreshed while a satellite-based layer is on.
+  const [mtgTimes, setMtgTimes] = useState<{ geo?: string; dust?: string; lightning?: string }>({});
+  // Bumped when the cached forecast grid expires while the map stays open.
+  const [gridTick, setGridTick] = useState(0);
+  const [gridRunTime, setGridRunTime] = useState<string | undefined>(undefined);
   const selectedCoordinates = pendingLocation ?? location;
   const forecastHour = futureHours[forecastHourIndex];
   const fieldRaster = useMemo(
-    () => field === 'none' ? null : weatherRasterForField(field, forecastHour),
-    [field, forecastHour]
+    () => field === 'none' ? null : weatherRasterForField(field, forecastHour, mtgTimes.dust),
+    [field, forecastHour, mtgTimes.dust]
   );
   const currentAerosolRaster = useMemo(
-    () => aerosolRaster(forecastHour),
-    [forecastHour]
+    () => aerosolRaster(mtgTimes.dust),
+    [mtgTimes.dust]
   );
+  const needsGeo = satelliteEnabled || (field === 'clouds' && forecastHour === 0);
+  const needsDust = aerosolEnabled || field === 'dust';
+  const needsLightning = lightningEnabled && forecastHour === 0;
 
   useEffect(() => {
     languageRef.current = language;
@@ -537,6 +547,25 @@ export default function WeatherMap({
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getSource(sourceId)) map.removeSource(sourceId);
     if (!fieldRaster) return;
+    if (fieldRaster.observedClouds) {
+      if (!mtgTimes.geo) return;
+      let cancelled = false;
+      observedCloudImage(mtgTimes.geo)
+        .then((image) => {
+          const m = mapRef.current;
+          if (cancelled || !m || m.getSource(sourceId)) return;
+          m.addSource(sourceId, { type: 'image', url: image.url, coordinates: image.coordinates });
+          m.addLayer({
+            id: layerId,
+            type: 'raster',
+            source: sourceId,
+            paint: { 'raster-opacity': fieldRaster.opacity, 'raster-fade-duration': 0 }
+          }, firstBaseLabelLayer(m));
+        })
+        .catch(() => setError(language === 'ar' ? 'تعذر تحميل صورة الغيوم من القمر الصناعي الآن' : 'Satellite cloud image unavailable right now'));
+      return () => { cancelled = true; };
+    }
+    if (!fieldRaster.tileUrl && !fieldRaster.gridVariable) return;
     if (fieldRaster.gridVariable) {
       const variable = fieldRaster.gridVariable;
       let cancelled = false;
@@ -544,6 +573,7 @@ export default function WeatherMap({
         .then((grid) => {
           const m = mapRef.current;
           if (cancelled || !m || m.getSource(sourceId)) return;
+          setGridRunTime(grid.runTime);
           const image = renderGridImage(grid, variable, gridIndexForHour(grid, forecastHour), variable === 'cape' ? capeStops : cloudStops);
           if (!image) return;
           m.addSource(sourceId, { type: 'image', url: image.url, coordinates: image.coordinates });
@@ -577,7 +607,49 @@ export default function WeatherMap({
         'raster-resampling': 'linear'
       }
     }, firstBaseLabelLayer(map));
-  }, [fieldRaster, forecastHour, language, mapReady, satelliteEnabled]);
+  }, [fieldRaster, forecastHour, gridTick, language, mapReady, mtgTimes.geo, satelliteEnabled]);
+
+  // Newest Meteosat-12 frame: checked every 2 minutes while a satellite-based layer is on,
+  // so a new 10-minute image (5 minutes for lightning) replaces the old one by itself.
+  useEffect(() => {
+    if (!needsGeo && !needsDust && !needsLightning) return;
+    let cancelled = false;
+    const check = () => {
+      if (document.visibilityState === 'hidden') return;
+      Promise.all([
+        needsGeo ? latestMtgTime('mtg_fd:rgb_geocolour').catch(() => undefined) : Promise.resolve(undefined),
+        needsDust ? latestMtgTime('mtg_fd:rgb_dust').catch(() => undefined) : Promise.resolve(undefined),
+        needsLightning ? latestMtgTime('mtg_fd:li_afa').catch(() => undefined) : Promise.resolve(undefined)
+      ]).then(([geo, dust, lightning]) => {
+        if (cancelled) return;
+        setMtgTimes((previous) => {
+          const next = {
+            geo: geo ?? previous.geo,
+            dust: dust ?? previous.dust,
+            lightning: lightning ?? previous.lightning
+          };
+          return next.geo === previous.geo && next.dust === previous.dust && next.lightning === previous.lightning
+            ? previous
+            : next;
+        });
+      });
+    };
+    check();
+    const timer = window.setInterval(check, 120000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [needsDust, needsGeo, needsLightning]);
+
+  // Forecast grid (clouds +6…+72, thunderstorm potential, L/H centres): reload when its
+  // 60-minute cache expires while the map is open and the tab is visible.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const expiry = cachedGridExpiry();
+      if (expiry && expiry < Date.now() && document.visibilityState === 'visible') {
+        setGridTick((value) => value + 1);
+      }
+    }, 300000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     readingAbortRef.current?.abort();
@@ -590,8 +662,10 @@ export default function WeatherMap({
         pendingLocation,
         field,
         language,
-        forecastHour,
-        controller.signal
+        // Dust map = live satellite image, so the dust reading is for now too.
+        field === 'dust' ? 0 : forecastHour,
+        controller.signal,
+        fieldRaster?.timeKind === 'instant' ? fieldRaster.validTime : undefined
       )
         .then((point) => {
           if (!controller.signal.aborted && point) {
@@ -608,6 +682,8 @@ export default function WeatherMap({
     };
   }, [
     field,
+    fieldRaster?.timeKind,
+    fieldRaster?.validTime,
     forecastHour,
     language,
     pendingLocation
@@ -700,7 +776,7 @@ export default function WeatherMap({
     ) => {
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
-      if (!enabled) return;
+      if (!enabled || !raster.tileUrl) return;
       map.addSource(sourceId, {
         type: 'raster',
         tiles: [raster.tileUrl],
@@ -727,7 +803,7 @@ export default function WeatherMap({
       satelliteEnabled,
       'satellite-source',
       'satellite-layer',
-      satelliteRaster(),
+      satelliteRaster(mtgTimes.geo),
       true
     );
     configureRaster(
@@ -736,7 +812,7 @@ export default function WeatherMap({
       'aerosol-layer',
       currentAerosolRaster
     );
-  }, [aerosolEnabled, currentAerosolRaster, fieldRaster, mapReady, satelliteEnabled]);
+  }, [aerosolEnabled, currentAerosolRaster, fieldRaster, mapReady, mtgTimes.geo, satelliteEnabled]);
 
   // Lightning and thunderstorms: observed flashes (EUMETSAT MTG-LI) for "Now",
   // thunderstorm potential (Open-Meteo CAPE grid) for forecast steps.
@@ -749,7 +825,8 @@ export default function WeatherMap({
     if (map.getSource(sourceId)) map.removeSource(sourceId);
     if (!lightningEnabled) return;
     if (forecastHour === 0) {
-      const raster = lightningRaster();
+      const raster = lightningRaster(mtgTimes.lightning);
+      if (!raster.tileUrl) return;
       map.addSource(sourceId, {
         type: 'raster',
         tiles: [raster.tileUrl],
@@ -764,18 +841,15 @@ export default function WeatherMap({
         source: sourceId,
         paint: { 'raster-opacity': raster.opacity, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
       }, firstBaseLabelLayer(map));
-      // New flash frame every 5 minutes while the layer stays on.
-      const timer = window.setInterval(() => {
-        const source = mapRef.current?.getSource(sourceId) as { setTiles?: (tiles: string[]) => void } | undefined;
-        source?.setTiles?.([lightningRaster().tileUrl]);
-      }, 300000);
-      return () => window.clearInterval(timer);
+      // A new 5-minute flash frame arrives through mtgTimes.lightning (checked every 2 minutes).
+      return;
     }
     let cancelled = false;
     loadRegionalGrid()
       .then((grid) => {
         const m = mapRef.current;
         if (cancelled || !m || m.getSource(sourceId)) return;
+        setGridRunTime(grid.runTime);
         const image = renderGridImage(grid, 'cape', gridIndexForHour(grid, forecastHour), capeStops);
         if (!image) return;
         m.addSource(sourceId, { type: 'image', url: image.url, coordinates: image.coordinates });
@@ -788,7 +862,7 @@ export default function WeatherMap({
       })
       .catch(() => setError(language === 'ar' ? 'تعذر تحميل احتمال العواصف الرعدية الآن' : 'Thunderstorm potential unavailable right now'));
     return () => { cancelled = true; };
-  }, [forecastHour, language, lightningEnabled, mapReady]);
+  }, [forecastHour, gridTick, language, lightningEnabled, mapReady, mtgTimes.lightning]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -814,7 +888,7 @@ export default function WeatherMap({
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [field, forecastHour, language, mapReady]);
+  }, [field, forecastHour, gridTick, language, mapReady]);
 
   // A new field, step or overlay starts clean; old tile errors must not linger.
   useEffect(() => { setError(''); }, [field, forecastHour, satelliteEnabled, lightningEnabled]);
@@ -882,7 +956,7 @@ export default function WeatherMap({
         : lightningEnabled
           ? (forecastHour === 0
             ? fieldSourceLabel(lightningRaster(), language)
-            : (language === 'ar' ? 'أوبن ميتيو · احتمال العواصف الرعدية (CAPE)' : 'Open-Meteo · thunderstorm potential (CAPE)'))
+            : (language === 'ar' ? 'توقع احتمال العواصف الرعدية (CAPE) · نموذج ECMWF الأوروبي (أوبن ميتيو)' : 'Thunderstorm-potential forecast (CAPE) · ECMWF model (Open-Meteo)'))
         : satelliteEnabled
           ? fieldSourceLabel(satelliteRaster(), language)
           : language === 'ar'
@@ -905,7 +979,7 @@ export default function WeatherMap({
       : activeFieldOption
         ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en)
         : '';
-  const activeLegendNote = radarEnabled || aerosolEnabled
+  const activeLegendBaseNote = radarEnabled || aerosolEnabled
     ? undefined
     : lightningEnabled
       ? (language === 'ar' ? lightningRaster().noteAr : lightningRaster().noteEn)
@@ -913,24 +987,84 @@ export default function WeatherMap({
       ? fieldRaster?.noteAr
       : fieldRaster?.noteEn;
 
-  const radarTime = radarFrames[radarFrameIndex]
-    ? new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO' : 'en-US', {
-        hour: 'numeric',
-        minute: '2-digit'
-      }).format(new Date(radarFrames[radarFrameIndex].time * 1000))
+  // Latin digits, like the legend numbers and readings.
+  const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
+  const clock = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
     : '';
-  // Real valid time of the shown step (local clock), so "Now" is never ambiguous.
-  const validTimeLabel = new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO' : 'en-GB', {
-    weekday: futureHours[forecastHourIndex] >= 24 ? 'short' : undefined,
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(new Date(Date.now() + futureHours[forecastHourIndex] * 3600000));
-  // Satellite and dust imagery are live observations: the forecast step does not apply.
-  const showsLatestObservation = !radarEnabled
-    && (aerosolEnabled || (!fieldRaster && !lightningEnabled && satelliteEnabled));
-  const forecastTimeLabel = futureHours[forecastHourIndex] === 0
-    ? (language === 'ar' ? 'الآن' : 'Now')
-    : `+${futureHours[forecastHourIndex]}h`;
+  const dayClock = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+    : '';
+  const dayName = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(iso))
+    : '';
+  const radarTime = radarFrames[radarFrameIndex] ? clock(new Date(radarFrames[radarFrameIndex].time * 1000).toISOString()) : '';
+  // Grid layers (clouds +6…, CAPE) draw the whole UTC hour of now + step.
+  const gridHourIso = new Date(Math.floor((Date.now() + forecastHour * 3600000) / 3600000) * 3600000).toISOString();
+  const satelliteImageText = (iso?: string) => iso
+    ? (language === 'ar' ? `صورة القمر: ${clock(iso)}` : `Satellite image: ${clock(iso)}`)
+    : (language === 'ar' ? 'جاري جلب آخر صورة…' : 'Loading the latest image…');
+  const forecastTimeLabel = forecastHour === 0 ? (language === 'ar' ? 'الآن' : 'Now') : `+${forecastHour}h`;
+  // Exact rain window in local time, e.g. «من الخميس 04:00 لـ 10:00».
+  const rainWindowText = fieldRaster?.timeKind === 'window6h' && fieldRaster.windowStart && fieldRaster.validTime
+    ? (language === 'ar'
+      ? `مجموع المطر من ${dayClock(fieldRaster.windowStart)} لـ ${clock(fieldRaster.validTime)}`
+      : `Rain total from ${dayClock(fieldRaster.windowStart)} to ${clock(fieldRaster.validTime)}`)
+    : '';
+  // DWD's daily UV covers only today + 2 days: later steps show the last covered day.
+  const uvClamped = fieldRaster?.timeKind === 'daily' && !!fieldRaster.validTime
+    && fieldRaster.validTime.slice(0, 10) < new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 10);
+  /** The time the map actually shows, in local time, worded for a normal reader. */
+  const mapTimeText = radarEnabled
+    ? (radarTime
+      ? (language === 'ar' ? `رصد الرادار: ${radarTime}` : `Radar scan: ${radarTime}`)
+      : (language === 'ar' ? 'جاري تحميل إطارات الرادار…' : 'Loading radar frames…'))
+    : aerosolEnabled
+      ? satelliteImageText(mtgTimes.dust)
+      : fieldRaster
+        ? fieldRaster.observedClouds
+          ? `${language === 'ar' ? 'رصد حقيقي' : 'Observed'} · ${satelliteImageText(mtgTimes.geo)}`
+          : field === 'dust'
+            ? `${language === 'ar' ? 'رصد حقيقي' : 'Observed'} · ${satelliteImageText(mtgTimes.dust)}`
+            : fieldRaster.timeKind === 'window6h'
+              ? `${forecastTimeLabel} · ${rainWindowText}`
+              : fieldRaster.timeKind === 'daily'
+                ? (language === 'ar'
+                  ? `${forecastTimeLabel} · أعلى قيمة يوم ${dayName(fieldRaster.validTime)}${uvClamped ? ' (آخر يوم متوفر من المصدر)' : ''}`
+                  : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily maximum${uvClamped ? ' (last day the source covers)' : ''}`)
+                : `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(fieldRaster.gridVariable ? gridHourIso : fieldRaster.validTime)}`
+        : lightningEnabled
+          ? (forecastHour === 0
+            ? (mtgTimes.lightning
+              ? (language === 'ar' ? `بروق مرصودة لغاية ${clock(mtgTimes.lightning)}` : `Lightning observed up to ${clock(mtgTimes.lightning)}`)
+              : satelliteImageText(undefined))
+            : `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(gridHourIso)}`)
+          : satelliteEnabled
+            ? satelliteImageText(mtgTimes.geo)
+            : `${forecastTimeLabel} · ${dayClock(new Date().toISOString())}`;
+  // Model run behind the forecast that is drawn (shown under the legend).
+  const runIso = lightningEnabled
+    ? (forecastHour > 0 ? (gridRunTime ?? cachedGridRunTime()) : undefined)
+    : fieldRaster?.gridVariable
+    ? (gridRunTime ?? cachedGridRunTime())
+    : fieldRaster?.timeKind === 'instant' || fieldRaster?.timeKind === 'window6h'
+      ? fieldRaster.runTime
+      : undefined;
+  const runText = runIso && !radarEnabled && !aerosolEnabled
+    ? (language === 'ar' ? `تشغيل النموذج: ${dayClock(runIso)}` : `Model run: ${dayClock(runIso)}`)
+    : '';
+  const readingTimeText = fieldRaster?.timeKind === 'window6h'
+    ? rainWindowText
+    : fieldRaster?.observedClouds
+      ? (language === 'ar' ? 'توقع النموذج لهاي الساعة (الخريطة = رصد القمر)' : 'Model value for this hour (map = satellite observation)')
+      : field === 'dust'
+        ? (language === 'ar' ? 'تقدير كمية الغبار من نموذج CAMS (الخريطة = رصد القمر)' : 'CAMS model dust estimate (map = satellite observation)')
+        : forecastTimeLabel;
+  const activeLegendNote = [
+    activeLegendBaseNote,
+    !lightningEnabled && fieldRaster?.timeKind === 'window6h' ? rainWindowText : '',
+    runText
+  ].filter(Boolean).join(' · ') || undefined;
 
   const changeProjection = (mode: ProjectionMode) => {
     setProjection(mode);
@@ -1033,8 +1167,8 @@ export default function WeatherMap({
           <strong>{t.mapCredits}</strong>
           <p>
             {language === 'ar'
-              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول الطقس: الأرصاد الألمانية (ICON/AICON) · الغيوم واحتمال العواصف ومراكز الضغط وقراءات المواقع: أوبن ميتيو · الرادار: رين فيور · الأقمار والغبار المرصود والبروق: © يومتسات 2026 · الأعاصير: نظام الإنذار العالمي'
-              : 'Base map: open map data · Weather fields: DWD (ICON/AICON) · Clouds, thunderstorm potential, pressure centres and point readings: Open-Meteo · Radar: RainViewer · Satellite, observed dust and lightning: © EUMETSAT 2026 · Cyclones: GDACS'}
+              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول الطقس: الأرصاد الألمانية (ICON/AICON) · توقع الغيوم واحتمال العواصف ومراكز الضغط: نموذج ECMWF عبر أوبن ميتيو · قراءات المواقع: أوبن ميتيو · الرادار: رين فيور · القمر الصناعي والغيوم المرصودة والغبار والبروق: © يومتسات 2026 (Meteosat-12) · الأعاصير: نظام الإنذار العالمي'
+              : 'Base map: open map data · Weather fields: DWD (ICON/AICON) · Cloud forecast, thunderstorm potential and pressure centres: ECMWF via Open-Meteo · Point readings: Open-Meteo · Radar: RainViewer · Satellite, observed clouds, dust and lightning: © EUMETSAT 2026 (Meteosat-12) · Cyclones: GDACS'}
           </p>
         </div>
       )}
@@ -1159,7 +1293,7 @@ export default function WeatherMap({
               <small>
                 {language === 'ar' ? 'قراءة الموقع المحدد' : 'Selected-location reading'}
                 {' · '}
-                {forecastTimeLabel}
+                {readingTimeText}
               </small>
             </div>
           )}
@@ -1187,11 +1321,7 @@ export default function WeatherMap({
           <div>
             <span>{language === 'ar' ? 'الزمن' : 'Time'}</span>
             <strong>
-              {radarEnabled && radarTime
-                ? radarTime
-                : showsLatestObservation
-                  ? (language === 'ar' ? 'آخر رصد متاح' : 'Latest observation')
-                  : `${forecastTimeLabel} · ${validTimeLabel}`}
+              {mapTimeText}
             </strong>
           </div>
           <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>

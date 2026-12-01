@@ -64,9 +64,9 @@ Temperature, precipitation, wind, humidity, pressure and daily UV fields from IC
 
 ### EUMETSAT (EUMETView)
 
-صور القمر الصناعي ميتيوسات بالأشعة تحت الحمراء كل 15 دقيقة، ورصد الغبار (Dust RGB)، والبروق المرصودة من مستشعر البروق على MTG كل 5 دقائق. بيانات Core بترخيص CC BY 4.0.
+صور القمر الصناعي Meteosat-12 (MTG، طبقة mtg_fd:rgb_geocolour) كل 10 دقائق، والغيوم المرصودة عند «الآن» (GeoColour مع الأشعة تحت الحمراء ir105_hrfi)، ورصد الغبار (mtg_fd:rgb_dust)، والبروق المرصودة من مستشعر البروق على MTG كل 5 دقائق. بيانات Core بترخيص CC BY 4.0.
 
-Meteosat infrared imagery every 15 min, Dust RGB, and observed lightning from the MTG Lightning Imager every 5 min. Core data under CC BY 4.0 — "Contains modified EUMETSAT Meteosat data 2026".
+Meteosat-12 (MTG) GeoColour imagery every 10 min (mtg_fd:rgb_geocolour), observed clouds at "Now" (GeoColour + IR 10.5 ir105_hrfi), Dust RGB (mtg_fd:rgb_dust), and observed lightning from the MTG Lightning Imager every 5 min. Core data under CC BY 4.0 — "Contains modified EUMETSAT Meteosat data 2026".
 
 - https://view.eumetsat.int/geoserver/ows
 
@@ -74,7 +74,7 @@ Meteosat infrared imagery every 15 min, Dust RGB, and observed lightning from th
 
 شبكة إقليمية للغطاء السحابي الكلي، واحتمال العواصف الرعدية (CAPE)، وضغط سطح البحر لتحديد المنخفضات والمرتفعات (L/H)، وقراءات المواقع على الخريطة، ومؤشر الأشعة والغبار من واجهة جودة الهواء.
 
-Regional grid for total cloud cover, thunderstorm potential (CAPE) and sea-level pressure centres (L/H), map point readings, plus UV and dust from the air-quality API.
+Regional grid (ECMWF IFS, 1.5°, 368 points, cached 60 min) for the cloud-cover forecast (+6 h onwards), thunderstorm potential (CAPE) and sea-level pressure centres (L/H), map point readings, plus UV and dust from the air-quality API.
 
 - https://open-meteo.com/
 
