@@ -162,6 +162,7 @@ export const radarLegend: MapLegend = {
 
 import { dwdReferenceTime, forecastValidTime } from './dwdRuns';
 import { mtgTileUrl } from './mtgImagery';
+import { satelliteTileUrl, type SatTimes } from './globalSatellite';
 
 const dwdTiming = (layer: string, hours: number) => ({
   runTime: dwdReferenceTime(layer),
@@ -369,21 +370,25 @@ function eumetsatDustRaster(imageTime?: string): WeatherRasterLayer {
   };
 }
 
-/** Meteosat-12 GeoColour: natural colour by day, infrared clouds + city lights at night. */
-export function satelliteRaster(imageTime?: string): WeatherRasterLayer {
+/**
+ * Whole-world satellite picture: Meteosat-12 + Meteosat-9 (EUMETSAT), Himawari-9 (JMA),
+ * GOES-East/West (NOAA via NASA GIBS), composited per tile (see globalSatellite.ts).
+ */
+export function satelliteRaster(times?: SatTimes): WeatherRasterLayer {
+  const ready = !!times && Object.values(times).some(Boolean);
   return {
-    attribution: '© EUMETSAT 2026 · Meteosat-12 (MTG) GeoColour',
-    labelAr: 'يومتسات · القمر الصناعي Meteosat-12 · صورة كل 10 دقائق',
-    labelEn: 'EUMETSAT · Meteosat-12 satellite · image every 10 min',
-    maxZoom: 8,
-    noteAr: 'بالنهار ألوان طبيعية، وبالليل الغيوم رمادي/أزرق فاتح وأضواء المدن أصفر',
-    noteEn: 'Natural colour by day; at night clouds are light grey/blue and city lights yellow',
-    opacity: 0.72,
+    attribution: '© EUMETSAT 2026 (Meteosat-12, Meteosat-9) · JMA Himawari-9 · NOAA GOES via NASA GIBS',
+    labelAr: 'أقمار صناعية ثابتة حول العالم · صورة كل 10–15 دقيقة',
+    labelEn: 'Geostationary satellites worldwide · image every 10–15 min',
+    maxZoom: 7,
+    noteAr: 'بالنهار ألوان طبيعية، وبالليل الغيوم رمادي فاتح والأرض داكنة. القطبين خارج تغطية الأقمار الثابتة',
+    noteEn: 'Natural colour by day; at night clouds light grey on a dark Earth. The poles are beyond geostationary view',
+    opacity: 0.8,
     supportsForecast: false,
     tileSize: 512,
-    tileUrl: imageTime ? mtgTileUrl('mtg_fd:rgb_geocolour', imageTime) : '',
+    tileUrl: ready ? satelliteTileUrl(times as SatTimes) : '',
     timeKind: 'observation',
-    validTime: imageTime
+    validTime: times?.mtg
   };
 }
 

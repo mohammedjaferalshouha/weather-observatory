@@ -1,0 +1,710 @@
+/**
+ * Whole-world satellite picture from five free geostationary satellites, composited
+ * tile by tile in the browser (MapLibre custom protocol `satmosaic://`).
+ *
+ *   Meteosat-12 (MTG, 0°)       EUMETSAT EUMETView WMS · GeoColour (day + night built in) · 10 min
+ *   Meteosat-9 (IODC, 45.5°E)   EUMETSAT EUMETView WMS · natural colour by day, IR 10.8 at night · 15 min
+ *   Himawari-9 (140.7°E)        JMA (www.jma.go.jp/bosai) · true colour by day, IR B13 at night · 10 min
+ *   GOES-West (137.2°W)         NASA GIBS · GeoColor (day + night built in) · 10 min
+ *   GOES-East (75.2°W)          NASA GIBS · GeoColor (day + night built in) · 10 min
+ *
+ * Each satellite owns a longitude band (seams below, 4° soft blend) and is cut before its
+ * Earth-disc edge (view angle 74–78° fade), so there is no black limb line and no empty
+ * oval: where the owner is near its edge, the nearest other satellite fills in. Above
+ * about 76° latitude no geostationary satellite sees the ground — left transparent.
+ * For Meteosat-9 and Himawari-9 the night side is drawn from infrared in the same style
+ * as GeoColour at night (light clouds over a dark background).
+ */
+export type SatKey = "goesWest" | "goesEast" | "mtg" | "iodc" | "himawari";
+
+export const SATELLITES: Record<
+  SatKey,
+  { lon: number; name: string; agencyAr: string; agencyEn: string }
+> = {
+  goesWest: {
+    lon: -137.2,
+    name: "GOES-West",
+    agencyAr: "نوا/ناسا",
+    agencyEn: "NOAA/NASA",
+  },
+  goesEast: {
+    lon: -75.2,
+    name: "GOES-East",
+    agencyAr: "نوا/ناسا",
+    agencyEn: "NOAA/NASA",
+  },
+  mtg: {
+    lon: 0,
+    name: "Meteosat-12",
+    agencyAr: "يومتسات",
+    agencyEn: "EUMETSAT",
+  },
+  iodc: {
+    lon: 45.5,
+    name: "Meteosat-9",
+    agencyAr: "يومتسات",
+    agencyEn: "EUMETSAT",
+  },
+  himawari: {
+    lon: 140.7,
+    name: "Himawari-9",
+    agencyAr: "الأرصاد اليابانية",
+    agencyEn: "JMA",
+  },
+};
+/** West → east order; seams[i] is the boundary between ORDER[i] and ORDER[i+1] (last wraps to the first). */
+const ORDER: SatKey[] = ["goesWest", "goesEast", "mtg", "iodc", "himawari"];
+// Meteosat-12 gets the widest band (45°W–62°E): it is the newest and sharpest, and the
+// whole Middle East stays on it.
+const SEAMS = [-106, -45, 62, 92, 180];
+const FEATHER = 4;
+const LIMB_FULL = 74;
+const LIMB_ZERO = 78;
+
+export type SatTimes = Partial<Record<SatKey, string>>;
+
+const R = 6378137;
+const HALF = Math.PI * R;
+const DEG = Math.PI / 180;
+const clamp01 = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value);
+const wrap = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
+
+// ---------- image times ----------
+const TIME_TTL = 2 * 60 * 1000;
+let timesCache: { at: number; times: SatTimes } | null = null;
+
+async function eumetsatTime(workspace: string, layer: string) {
+  const response = await fetch(
+    `https://view.eumetsat.int/geoserver/${workspace}/${layer}/ows?service=WMS&version=1.3.0&request=GetCapabilities`,
+  );
+  if (!response.ok) throw new Error(`EUM_${response.status}`);
+  const match = (await response.text()).match(
+    /<Dimension[^>]*name="time"[^>]*default="([^"]+)"/,
+  );
+  if (!match) throw new Error("EUM_TIME");
+  return match[1];
+}
+
+async function gibsTime(layer: string) {
+  const end = new Date();
+  const start = new Date(end.getTime() - 12 * 3600000);
+  const iso = (date: Date) => `${date.toISOString().slice(0, 19)}Z`;
+  const response = await fetch(
+    "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/wmts.cgi?SERVICE=WMTS&REQUEST=DescribeDomains&VERSION=1.0.0" +
+      `&LAYER=${layer}&TILEMATRIXSET=GoogleMapsCompatible_Level7&TIME=${iso(start)}/${iso(end)}`,
+  );
+  if (!response.ok) throw new Error(`GIBS_${response.status}`);
+  const domain =
+    (await response.text()).match(/<Domain>([^<]+)<\/Domain>/)?.[1] ?? "";
+  const times = domain.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g) ?? [];
+  if (!times.length) throw new Error("GIBS_TIME");
+  return times.sort()[times.length - 1];
+}
+
+async function himawariTime() {
+  const response = await fetch(
+    "https://www.jma.go.jp/bosai/himawari/data/satimg/targetTimes_fd.json",
+  );
+  if (!response.ok) throw new Error(`JMA_${response.status}`);
+  const list = (await response.json()) as Array<{
+    basetime: string;
+    validtime: string;
+  }>;
+  const last = list[list.length - 1];
+  if (!last) throw new Error("JMA_TIME");
+  return last.basetime; // yyyymmddHHMMSS (UTC)
+}
+
+const jmaToIso = (stamp: string) =>
+  `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(8, 10)}:${stamp.slice(10, 12)}:00Z`;
+
+/** Newest frame of every satellite (ISO UTC). A satellite whose time cannot be read is left out. */
+export async function latestSatelliteTimes(
+  mtgTime?: string,
+): Promise<SatTimes> {
+  if (
+    timesCache &&
+    Date.now() - timesCache.at < TIME_TTL &&
+    (!mtgTime || timesCache.times.mtg === mtgTime)
+  ) {
+    return timesCache.times;
+  }
+  const settle = <T>(promise: Promise<T>) =>
+    promise.then(
+      (value) => value,
+      () => undefined,
+    );
+  const [mtg, iodc, iodcIr, goesEast, goesWest, himawari] = await Promise.all([
+    mtgTime
+      ? Promise.resolve(mtgTime)
+      : settle(eumetsatTime("mtg_fd", "rgb_geocolour")),
+    settle(eumetsatTime("msg_iodc", "rgb_naturalenhncd")),
+    settle(eumetsatTime("msg_iodc", "ir108")),
+    settle(gibsTime("GOES-East_ABI_GeoColor")),
+    settle(gibsTime("GOES-West_ABI_GeoColor")),
+    settle(himawariTime()),
+  ]);
+  const times: SatTimes = {
+    mtg,
+    // Day and night parts of Meteosat-9 must be the same scan.
+    iodc: iodc && iodcIr ? (iodc < iodcIr ? iodc : iodcIr) : undefined,
+    goesEast,
+    goesWest,
+    himawari: himawari ? jmaToIso(himawari) : undefined,
+  };
+  timesCache = { at: Date.now(), times };
+  return times;
+}
+
+/** Encodes the times into the tile URL so a new frame means new tiles (and cache keys). */
+export const satelliteTileUrl = (times: SatTimes) =>
+  `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
+
+// ---------- geometry ----------
+/** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
+const viewAngle = (cosLat: number, lon: number, satLon: number) =>
+  Math.acos(
+    Math.max(-1, Math.min(1, cosLat * Math.cos((lon - satLon) * DEG))),
+  ) / DEG;
+const limbAlpha = (angle: number) =>
+  clamp01((LIMB_ZERO - angle) / (LIMB_ZERO - LIMB_FULL));
+
+/** Seam weights (sum 1) of the satellites owning this longitude. */
+function seamWeights(lon: number, out: Float32Array) {
+  out.fill(0);
+  for (let i = 0; i < ORDER.length; i += 1) {
+    const west = SEAMS[(i + ORDER.length - 1) % ORDER.length];
+    const east = SEAMS[i];
+    // Distance (°) inside the band [west, east] going eastwards, with wrap-around.
+    const span = (((east - west) % 360) + 360) % 360;
+    const fromWest = (((lon - west) % 360) + 360) % 360;
+    if (fromWest > span + FEATHER / 2 && fromWest < 360 - FEATHER / 2) continue;
+    const inside =
+      fromWest <= span
+        ? Math.min(fromWest, span - fromWest)
+        : -Math.min(fromWest - span, 360 - fromWest);
+    out[i] = clamp01(0.5 + inside / FEATHER);
+  }
+  let sum = 0;
+  for (let i = 0; i < ORDER.length; i += 1) sum += out[i];
+  if (sum > 0) for (let i = 0; i < ORDER.length; i += 1) out[i] /= sum;
+}
+
+/** Final per-satellite weights at one point (owner by seam, nearest other fills near the limb). */
+function pointWeights(
+  lat: number,
+  lon: number,
+  seam: Float32Array,
+  weights: Float32Array,
+  angles: Float32Array,
+) {
+  const cosLat = Math.cos(lat * DEG);
+  seamWeights(lon, seam);
+  let best = -1;
+  for (let i = 0; i < ORDER.length; i += 1) {
+    angles[i] = viewAngle(cosLat, lon, SATELLITES[ORDER[i]].lon);
+    if (angles[i] < LIMB_ZERO && (best < 0 || angles[i] < angles[best]))
+      best = i;
+  }
+  let total = 0;
+  for (let i = 0; i < ORDER.length; i += 1) {
+    weights[i] = seam[i] * limbAlpha(angles[i]);
+    total += weights[i];
+  }
+  if (total < 0.999 && best >= 0) {
+    weights[best] += (1 - total) * limbAlpha(angles[best]);
+  }
+}
+
+/** Satellites that contribute anywhere inside a lon/lat box (sampled). */
+export function satellitesInBox(
+  west: number,
+  south: number,
+  east: number,
+  north: number,
+): SatKey[] {
+  const seam = new Float32Array(ORDER.length);
+  const weights = new Float32Array(ORDER.length);
+  const angles = new Float32Array(ORDER.length);
+  const used = new Set<SatKey>();
+  const steps = 24;
+  const width = east >= west ? east - west : east + 360 - west;
+  for (let a = 0; a <= steps; a += 1) {
+    const lat = south + ((north - south) * a) / steps;
+    for (let b = 0; b <= steps; b += 1) {
+      pointWeights(
+        lat,
+        wrap(west + (width * b) / steps),
+        seam,
+        weights,
+        angles,
+      );
+      ORDER.forEach((key, i) => {
+        if (weights[i] > 0.02) used.add(key);
+      });
+    }
+  }
+  return ORDER.filter((key) => used.has(key));
+}
+
+// ---------- sources ----------
+// Gentle on the free servers: at most 6 downloads at once per host; a failed or throttled
+// download is retried twice (wide screens request many tiles at once, seen 1 Dec 2026).
+const active: Record<string, number> = {};
+const waiting: Record<string, (() => void)[]> = {};
+const slot = async (host: string) => {
+  active[host] = active[host] ?? 0;
+  if (active[host] >= 6)
+    await new Promise<void>((resolve) => (waiting[host] ??= []).push(resolve));
+  active[host] += 1;
+};
+const release = (host: string) => {
+  active[host] -= 1;
+  waiting[host]?.shift()?.();
+};
+
+const loadImage = async (
+  url: string,
+  signal: AbortSignal,
+): Promise<ImageBitmap | null> => {
+  const host = new URL(url).host;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt)
+      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    await slot(host);
+    try {
+      const response = await fetch(url, { signal });
+      if (response.status === 404) return null;
+      if (!response.ok) continue;
+      return await createImageBitmap(await response.blob());
+    } catch (error) {
+      if ((error as Error)?.name === "AbortError") throw error;
+    } finally {
+      release(host);
+    }
+  }
+  throw new Error("satellite image unavailable");
+};
+
+const eumetsatUrl = (
+  layer: string,
+  bbox: number[],
+  size: number,
+  time: string,
+) =>
+  `https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
+  `&format=image/png&transparent=true&width=${size}&height=${size}&srs=EPSG:3857&bbox=${bbox.join(",")}&time=${time}`;
+
+/**
+ * Mosaics 256-px web-mercator XYZ tiles (JMA zoom 3–5, NASA GIBS zoom 0–7) into one canvas
+ * for our 512-px tile. Only tiles whose longitude can hold the satellite's disc are fetched.
+ */
+async function xyzCanvas(
+  tileUrl: (z: number, x: number, y: number) => string,
+  zoomRange: [number, number],
+  disc: { lon: number; halfWidth: number },
+  z: number,
+  x: number,
+  y: number,
+  size: number,
+  signal: AbortSignal,
+) {
+  const jz = Math.max(zoomRange[0], Math.min(zoomRange[1], z + 1));
+  const scale = 2 ** (jz - z);
+  const x0 = Math.floor(x * scale);
+  const x1 = Math.ceil((x + 1) * scale) - 1;
+  const y0 = Math.floor(y * scale);
+  const y1 = Math.ceil((y + 1) * scale) - 1;
+  const canvas = new OffscreenCanvas(size, size);
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  const jobs: Promise<void>[] = [];
+  const n = 2 ** jz;
+  const tileLat = (row: number) =>
+    Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / n))) / DEG;
+  for (let jx = x0; jx <= x1; jx += 1) {
+    const lonW = (jx / n) * 360 - 180;
+    const lonE = ((jx + 1) / n) * 360 - 180;
+    // Longitude distance of the tile from the sub-satellite point (with wrap-around).
+    const centre = (lonW + lonE) / 2;
+    const offset = Math.abs(wrap(centre - disc.lon)) - (lonE - lonW) / 2;
+    if (offset > disc.halfWidth) continue;
+    for (let jy = y0; jy <= y1; jy += 1) {
+      if (jy < 0 || jy >= n) continue;
+      if (tileLat(jy + 1) > 80 || tileLat(jy) < -80) continue;
+      jobs.push(
+        loadImage(tileUrl(jz, jx, jy), signal).then((image) => {
+          if (!image) return;
+          const cell = size / scale;
+          context.drawImage(
+            image,
+            (jx / scale - x) * size,
+            (jy / scale - y) * size,
+            cell,
+            cell,
+          );
+        }),
+      );
+    }
+  }
+  await Promise.all(jobs);
+  return canvas;
+}
+
+const himawariCanvas = (
+  product: "REP/ETC" | "B13/TBB",
+  z: number,
+  x: number,
+  y: number,
+  size: number,
+  time: string,
+  signal: AbortSignal,
+) => {
+  const stamp = time.replace(/[-:TZ]/g, "").slice(0, 14);
+  return xyzCanvas(
+    (jz, jx, jy) =>
+      `https://www.jma.go.jp/bosai/himawari/data/satimg/${stamp}/fd/${stamp}/${product}/${jz}/${jx}/${jy}.jpg`,
+    [3, 5],
+    { lon: SATELLITES.himawari.lon, halfWidth: LIMB_ZERO + 2 },
+    z,
+    x,
+    y,
+    size,
+    signal,
+  );
+};
+
+const gibsCanvas = (
+  key: "goesEast" | "goesWest",
+  z: number,
+  x: number,
+  y: number,
+  size: number,
+  time: string,
+  signal: AbortSignal,
+) => {
+  const layer =
+    key === "goesEast" ? "GOES-East_ABI_GeoColor" : "GOES-West_ABI_GeoColor";
+  return xyzCanvas(
+    (jz, jx, jy) =>
+      `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${time.slice(0, 19)}Z/GoogleMapsCompatible_Level7/${jz}/${jy}/${jx}.png`,
+    [0, 7],
+    { lon: SATELLITES[key].lon, halfWidth: LIMB_ZERO + 2 },
+    z,
+    x,
+    y,
+    size,
+    signal,
+  );
+};
+
+function pixels(source: ImageBitmap | OffscreenCanvas | null, size: number) {
+  if (!source) return null;
+  const canvas = new OffscreenCanvas(size, size);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(source, 0, 0, size, size);
+  return context.getImageData(0, 0, size, size).data;
+}
+
+/** Sun elevation (°), simple formula (±1°) — enough to blend day and night. */
+function sunElevation(lat: number, lon: number, date: Date) {
+  const day =
+    (date.getTime() - Date.UTC(date.getUTCFullYear(), 0, 0)) / 86400000;
+  const declination = -23.44 * Math.cos((2 * Math.PI * (day + 10)) / 365) * DEG;
+  const hourAngle =
+    ((date.getUTCHours() + date.getUTCMinutes() / 60 - 12) * 15 + lon) * DEG;
+  const phi = lat * DEG;
+  return (
+    Math.asin(
+      Math.sin(phi) * Math.sin(declination) +
+        Math.cos(phi) * Math.cos(declination) * Math.cos(hourAngle),
+    ) / DEG
+  );
+}
+
+// GeoColour-style night: infrared clouds (light grey) over a dark navy background.
+const NIGHT_BG = [8, 10, 22];
+const NIGHT_CLOUD = [214, 218, 228];
+
+// ---------- tile ----------
+export async function renderSatelliteTile(
+  url: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> {
+  const match = url.match(/^satmosaic:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
+  if (!match) throw new Error("SAT_URL");
+  const z = Number(match[1]);
+  const x = Number(match[2]);
+  const y = Number(match[3]);
+  const query = new URLSearchParams(match[4]);
+  const times: SatTimes = {};
+  ORDER.forEach((key) => {
+    const value = query.get(key);
+    if (value) times[key] = value;
+  });
+  const size = 512;
+  const n = 2 ** z;
+  const tileSpan = (2 * HALF) / n;
+  const bbox = [
+    -HALF + x * tileSpan,
+    HALF - (y + 1) * tileSpan,
+    -HALF + (x + 1) * tileSpan,
+    HALF - y * tileSpan,
+  ];
+  const lonW = (x / n) * 360 - 180;
+  const lonE = ((x + 1) / n) * 360 - 180;
+  const latOf = (row: number) =>
+    Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + row / size)) / n))) / DEG;
+  const latN = latOf(0);
+  const latS = latOf(size);
+
+  const wanted = satellitesInBox(
+    lonW,
+    Math.max(-85, latS),
+    lonE,
+    Math.min(85, latN),
+  ).filter((key) => times[key]);
+  const out = new OffscreenCanvas(size, size);
+  const outContext = out.getContext("2d");
+  if (!outContext) throw new Error("CANVAS");
+  if (!wanted.length) {
+    return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
+  }
+
+  const sources: Partial<
+    Record<
+      SatKey,
+      { day: Uint8ClampedArray | null; night?: Uint8ClampedArray | null }
+    >
+  > = {};
+  await Promise.all(
+    wanted.map(async (key) => {
+      const time = times[key] as string;
+      try {
+        if (key === "mtg") {
+          sources.mtg = {
+            day: pixels(
+              await loadImage(
+                eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, time),
+                signal,
+              ),
+              size,
+            ),
+          };
+        } else if (key === "iodc") {
+          const [day, night] = await Promise.all([
+            loadImage(
+              eumetsatUrl("msg_iodc:rgb_naturalenhncd", bbox, size, time),
+              signal,
+            ),
+            loadImage(eumetsatUrl("msg_iodc:ir108", bbox, size, time), signal),
+          ]);
+          sources.iodc = { day: pixels(day, size), night: pixels(night, size) };
+        } else if (key === "himawari") {
+          const [day, night] = await Promise.all([
+            himawariCanvas("REP/ETC", z, x, y, size, time, signal),
+            himawariCanvas("B13/TBB", z, x, y, size, time, signal),
+          ]);
+          sources.himawari = {
+            day: pixels(day, size),
+            night: pixels(night, size),
+          };
+        } else {
+          sources[key] = {
+            day: pixels(
+              await gibsCanvas(key, z, x, y, size, time, signal),
+              size,
+            ),
+          };
+        }
+      } catch (error) {
+        // A satellite that stays unreachable is left out; its neighbours fill in where they can.
+        if ((error as Error)?.name === "AbortError") throw error;
+      }
+    }),
+  );
+
+  const image = outContext.createImageData(size, size);
+  const data = image.data;
+  const lonOf = (col: number) =>
+    wrap(lonW + ((lonE - lonW) * (col + 0.5)) / size);
+  // Per column: longitude terms; per row: latitude terms; per pixel: view angle + sun.
+  const index = Object.fromEntries(ORDER.map((key, i) => [key, i])) as Record<
+    SatKey,
+    number
+  >;
+  const colSeam = new Float32Array(size * ORDER.length);
+  const colCos = new Float32Array(size * ORDER.length);
+  const seamTmp = new Float32Array(ORDER.length);
+  const nightKeys = wanted.filter(
+    (key) => key === "iodc" || key === "himawari",
+  );
+  const colCosHour: Record<string, Float32Array> = {};
+  const declination: Record<string, number> = {};
+  nightKeys.forEach((key) => {
+    const date = new Date(times[key] as string);
+    const day =
+      (date.getTime() - Date.UTC(date.getUTCFullYear(), 0, 0)) / 86400000;
+    declination[key] =
+      -23.44 * Math.cos((2 * Math.PI * (day + 10)) / 365) * DEG;
+    colCosHour[key] = new Float32Array(size);
+  });
+  for (let col = 0; col < size; col += 1) {
+    const lon = lonOf(col);
+    seamWeights(lon, seamTmp);
+    for (let i = 0; i < ORDER.length; i += 1) {
+      colSeam[col * ORDER.length + i] = seamTmp[i];
+      colCos[col * ORDER.length + i] = Math.cos(
+        (lon - SATELLITES[ORDER[i]].lon) * DEG,
+      );
+    }
+    nightKeys.forEach((key) => {
+      const date = new Date(times[key] as string);
+      colCosHour[key][col] = Math.cos(
+        ((date.getUTCHours() + date.getUTCMinutes() / 60 - 12) * 15 + lon) *
+          DEG,
+      );
+    });
+  }
+  const weights = new Float32Array(ORDER.length);
+  const angles = new Float32Array(ORDER.length);
+  const available = ORDER.map((key) => !!sources[key]?.day);
+  for (let row = 0; row < size; row += 1) {
+    const lat = latOf(row + 0.5);
+    const cosLat = Math.cos(lat * DEG);
+    const sinLat = Math.sin(lat * DEG);
+    for (let col = 0; col < size; col += 1) {
+      // Weights: owner by seam × limb fade; the nearest other satellite fills the rest.
+      let best = -1;
+      let total = 0;
+      for (let i = 0; i < ORDER.length; i += 1) {
+        // A satellite whose image failed to load counts as "not seeing" this point, so the
+        // nearest one that did load fills in (no hole in the picture).
+        if (!available[i]) {
+          weights[i] = 0;
+          continue;
+        }
+        const c = cosLat * colCos[col * ORDER.length + i];
+        angles[i] = Math.acos(c > 1 ? 1 : c < -1 ? -1 : c) / DEG;
+        if (angles[i] < LIMB_ZERO && (best < 0 || angles[i] < angles[best]))
+          best = i;
+        weights[i] = colSeam[col * ORDER.length + i] * limbAlpha(angles[i]);
+        total += weights[i];
+      }
+      if (total < 0.999 && best >= 0)
+        weights[best] += (1 - total) * limbAlpha(angles[best]);
+      const o = (row * size + col) * 4;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let alpha = 0;
+      for (const key of wanted) {
+        const weight = weights[index[key]];
+        if (weight <= 0.001) continue;
+        const source = sources[key];
+        if (!source?.day) continue;
+        let pr: number;
+        let pg: number;
+        let pb: number;
+        let pa: number;
+        if (key === "iodc" || key === "himawari") {
+          const sinElevation =
+            sinLat * Math.sin(declination[key]) +
+            cosLat * Math.cos(declination[key]) * colCosHour[key][col];
+          const elevation = Math.asin(sinElevation) / DEG;
+          const dayWeight = clamp01((elevation + 2) / 10);
+          const day = source.day;
+          const night = source.night;
+          const dayValid =
+            day[o + 3] > 0 &&
+            (key !== "himawari" ||
+              day[o] + day[o + 1] + day[o + 2] > 6 ||
+              dayWeight < 0.5);
+          // Night: cold (bright in infrared) = cloud.
+          const irValue = night ? night[o] : 0;
+          const irValid =
+            !!night && night[o + 3] > 0 && (key !== "himawari" || irValue > 4);
+          if (!dayValid && !irValid) continue;
+          const cloud =
+            key === "himawari"
+              ? clamp01((irValue - 48) / 100)
+              : clamp01((irValue - 70) / 140);
+          const nr = NIGHT_BG[0] + (NIGHT_CLOUD[0] - NIGHT_BG[0]) * cloud;
+          const ng = NIGHT_BG[1] + (NIGHT_CLOUD[1] - NIGHT_BG[1]) * cloud;
+          const nb = NIGHT_BG[2] + (NIGHT_CLOUD[2] - NIGHT_BG[2]) * cloud;
+          const dw = !irValid ? 1 : !dayValid ? 0 : dayWeight;
+          pr = day[o] * dw + nr * (1 - dw);
+          pg = day[o + 1] * dw + ng * (1 - dw);
+          pb = day[o + 2] * dw + nb * (1 - dw);
+          pa = 255;
+        } else {
+          const day = source.day;
+          pa = day[o + 3];
+          if (pa === 0) continue;
+          pr = day[o];
+          pg = day[o + 1];
+          pb = day[o + 2];
+        }
+        const w = weight * (pa / 255);
+        r += pr * w;
+        g += pg * w;
+        b += pb * w;
+        alpha += w;
+      }
+      if (alpha <= 0.001) continue;
+      data[o] = r / alpha;
+      data[o + 1] = g / alpha;
+      data[o + 2] = b / alpha;
+      data[o + 3] = Math.min(1, alpha) * 255;
+    }
+  }
+  outContext.putImageData(image, 0, 0);
+  return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
+}
+
+let registered = false;
+/** Registers `satmosaic://` once (MapLibre 5 custom protocol). */
+export function registerSatelliteProtocol(maplibre: {
+  addProtocol: (
+    name: string,
+    loader: (
+      params: { url: string },
+      abort: AbortController,
+    ) => Promise<{ data: ArrayBuffer }>,
+  ) => void;
+}) {
+  if (registered) return;
+  registered = true;
+  maplibre.addProtocol("satmosaic", async (params, abort) => ({
+    data: await renderSatelliteTile(params.url, abort.signal),
+  }));
+}
+
+/** e.g. «Meteosat-12 08:20 · Himawari-9 08:30» in local time. */
+export function satelliteListText(
+  keys: SatKey[],
+  times: SatTimes,
+  language: "ar" | "en",
+) {
+  const format = new Intl.DateTimeFormat(
+    language === "ar" ? "ar-JO-u-nu-latn" : "en-GB",
+    { hour: "2-digit", minute: "2-digit" },
+  );
+  return keys
+    .filter((key) => times[key])
+    .map(
+      (key) =>
+        `${SATELLITES[key].name} ${format.format(new Date(times[key] as string))}`,
+    )
+    .join(" · ");
+}
+
+export function oldestSatelliteTime(keys: SatKey[], times: SatTimes) {
+  const list = keys
+    .map((key) => times[key])
+    .filter((value): value is string => !!value)
+    .sort();
+  return list[0];
+}

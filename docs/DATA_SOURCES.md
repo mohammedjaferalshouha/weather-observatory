@@ -64,9 +64,9 @@ Temperature, precipitation, wind, humidity, pressure and daily UV fields from IC
 
 ### EUMETSAT (EUMETView)
 
-صور القمر الصناعي Meteosat-12 (MTG، طبقة mtg_fd:rgb_geocolour) كل 10 دقائق، والغيوم المرصودة عند «الآن» (GeoColour مع الأشعة تحت الحمراء ir105_hrfi)، ورصد الغبار (mtg_fd:rgb_dust)، والبروق المرصودة من مستشعر البروق على MTG كل 5 دقائق. بيانات Core بترخيص CC BY 4.0.
+صور القمر الصناعي Meteosat-12 (MTG، طبقة mtg_fd:rgb_geocolour) كل 10 دقائق، وMeteosat-9 فوق المحيط الهندي (msg_iodc:rgb_naturalenhncd نهارًا وmsg_iodc:ir108 ليلًا) كل 15 دقيقة، والغيوم المرصودة عند «الآن» (GeoColour مع الأشعة تحت الحمراء ir105_hrfi)، ورصد الغبار (mtg_fd:rgb_dust)، والبروق المرصودة من مستشعر البروق على MTG كل 5 دقائق. بيانات Core بترخيص CC BY 4.0.
 
-Meteosat-12 (MTG) GeoColour imagery every 10 min (mtg_fd:rgb_geocolour), observed clouds at "Now" (GeoColour + IR 10.5 ir105_hrfi), Dust RGB (mtg_fd:rgb_dust), and observed lightning from the MTG Lightning Imager every 5 min. Core data under CC BY 4.0 — "Contains modified EUMETSAT Meteosat data 2026".
+Meteosat-12 (MTG) GeoColour imagery every 10 min (mtg_fd:rgb_geocolour), Meteosat-9 IODC (msg_iodc:rgb_naturalenhncd by day, msg_iodc:ir108 at night) every 15 min, observed clouds at "Now" (GeoColour + IR 10.5 ir105_hrfi), Dust RGB (mtg_fd:rgb_dust), and observed lightning from the MTG Lightning Imager every 5 min. Core data under CC BY 4.0 — "Contains modified EUMETSAT Meteosat data 2026".
 
 - https://view.eumetsat.int/geoserver/ows
 
@@ -91,3 +91,10 @@ Active tropical cyclones and global alert information.
 تظل حقوق البيانات والعلامات لكل مزود وفق شروطه الخاصة. قيم المقارنة والتجميع في التطبيق مشتقة من البيانات المتاحة وقت الطلب، وليست بديلًا عن التحذيرات الرسمية.
 
 All data and trademarks remain subject to their respective provider terms. Comparison and blend values are derived from data available at request time and are not a substitute for official warnings.
+
+
+## أقمار العالم الأخرى / Other geostationary satellites (hotfix 1 Dec 2026)
+
+- Himawari-9 (140.7°E), وكالة الأرصاد اليابانية JMA: بلاطات `https://www.jma.go.jp/bosai/himawari/data/satimg/{time}/fd/{time}/REP/ETC|B13/TBB/{z 3–5}/{x}/{y}.jpg`، الوقت من `targetTimes_fd.json`، كل 10 دقائق. Free JMA public tiles, CORS open.
+- GOES-East (75.2°W) وGOES-West (137.2°W)، NOAA عبر NASA GIBS: `GOES-East_ABI_GeoColor` / `GOES-West_ABI_GeoColor` WMTS GoogleMapsCompatible_Level7 مع TIME صريح من DescribeDomains، كل 10 دقائق. Free, no key, CORS open.
+- القطبان (فوق ~76°) خارج رؤية الأقمار الثابتة فيظهر تحتها خريطة الأساس. Poles beyond ~76° are outside geostationary view.

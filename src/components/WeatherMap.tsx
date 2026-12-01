@@ -28,6 +28,15 @@ import {
 } from '../services/weatherMapService';
 import { cachedGridExpiry, cachedGridRunTime, capeStops, cloudStops, gridIndexForHour, loadRegionalGrid, renderGridImage } from '../services/regionalGrid';
 import { latestMtgTime, observedCloudImage } from '../services/mtgImagery';
+import {
+  latestSatelliteTimes,
+  oldestSatelliteTime,
+  registerSatelliteProtocol,
+  satelliteListText,
+  satellitesInBox,
+  type SatKey,
+  type SatTimes
+} from '../services/globalSatellite';
 import { fetchPressureCentres } from '../services/pressureCentres';
 import {
   aerosolRaster,
@@ -203,6 +212,15 @@ const isCompactMapViewport = () =>
   typeof window !== 'undefined'
   && window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)').matches;
 
+// Just inside ±180°: MapLibre 5 throws on setMaxBounds with exactly ±180 (seen 1 Dec 2026).
+const WORLD_BOUNDS: [[number, number], [number, number]] = [[-179.99, -84.9], [179.99, 84.9]];
+/** Lowest zoom at which one world still fills the map width (flat map, 512-px world at z0). */
+let globeActive = false;
+function fitWorldZoom(map: { getContainer: () => HTMLElement; setMinZoom: (zoom: number) => unknown }) {
+  if (globeActive) return;
+  const width = map.getContainer().clientWidth || 512;
+  map.setMinZoom(Math.max(0, Math.log2(width / 512)));
+}
 const webMercatorBounds: [number, number, number, number] = [-180, -85.051129, 180, 85.051129];
 
 const firstBaseLabelLayer = (map: MapLibreMap) =>
@@ -308,6 +326,10 @@ export default function WeatherMap({
   const [selectedFieldReading, setSelectedFieldReading] = useState<{ text: string } | null>(null);
   // Newest Meteosat-12 frame times (ISO), refreshed while a satellite-based layer is on.
   const [mtgTimes, setMtgTimes] = useState<{ geo?: string; dust?: string; lightning?: string }>({});
+  // Whole-world satellite picture: newest frame of each geostationary satellite, and the
+  // satellites inside the current view (named in the source card).
+  const [satTimes, setSatTimes] = useState<SatTimes>({});
+  const [viewSats, setViewSats] = useState<SatKey[]>(['mtg']);
   // Bumped when the cached forecast grid expires while the map stays open.
   const [gridTick, setGridTick] = useState(0);
   const [gridRunTime, setGridRunTime] = useState<string | undefined>(undefined);
@@ -366,6 +388,7 @@ export default function WeatherMap({
       try {
         const maplibregl = await import('maplibre-gl');
         if (!active || !containerRef.current) return;
+        registerSatelliteProtocol(maplibregl);
         if (maplibregl.getRTLTextPluginStatus() === 'unavailable') {
           maplibregl.setRTLTextPlugin(
             'https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js',
@@ -377,13 +400,22 @@ export default function WeatherMap({
           style: 'https://tiles.openfreemap.org/styles/liberty',
           center: [location.lon, location.lat],
           zoom: 5,
+          // One world only: no repeated copies (two Irbid pins / two satellite discs) on wide screens.
+          // (The world bounds and the minimum zoom are set once the map has a size — see the
+          // projection effect.)
+          renderWorldCopies: false,
           attributionControl: false,
           fadeDuration: isCompactMapViewport() ? 0 : 300,
           canvasContextAttributes: { antialias: !isCompactMapViewport() }
         });
         mapRef.current = map;
+        // Test hook for the automated visual checks (only when the test harness sets it).
+        if ((window as unknown as { __mapdebug?: boolean }).__mapdebug) {
+          (window as unknown as { __map?: unknown }).__map = map;
+        }
         resizeObserver = new ResizeObserver(() => {
           map?.resize();
+          if (map) fitWorldZoom(map);
         });
         resizeObserver.observe(containerRef.current);
         map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-left');
@@ -398,6 +430,8 @@ export default function WeatherMap({
         map.on('load', () => {
           if (!map) return;
           mapHasLoaded = true;
+          // Keep the credits folded behind the (i) button so they never run under the legend.
+          containerRef.current?.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
           map.addImage('selected-pin-icon', createMapIcon('pin'), { pixelRatio: 2 });
           map.addImage('cyclone-map-icon', createMapIcon('cyclone'), { pixelRatio: 2 });
           map.addSource('selected-location', {
@@ -516,7 +550,8 @@ export default function WeatherMap({
             setLoading(false);
           }
         });
-      } catch {
+      } catch (initError) {
+        console.error('MAP_INIT', initError);
         setError(t.mapUnavailable);
         setLoading(false);
       }
@@ -600,14 +635,16 @@ export default function WeatherMap({
       type: 'raster',
       source: sourceId,
       paint: {
-        'raster-opacity': satelliteEnabled
+        // Rain is transparent where it is dry, so it keeps full strength over the satellite;
+        // full-cover fields are thinned so the clouds below still show.
+        'raster-opacity': satelliteEnabled && field !== 'precipitation'
           ? Math.min(fieldRaster.opacity, 0.56)
           : fieldRaster.opacity,
         'raster-fade-duration': 0,
         'raster-resampling': 'linear'
       }
     }, firstBaseLabelLayer(map));
-  }, [fieldRaster, forecastHour, gridTick, language, mapReady, mtgTimes.geo, satelliteEnabled]);
+  }, [field, fieldRaster, forecastHour, gridTick, language, mapReady, mtgTimes.geo, satelliteEnabled]);
 
   // Newest Meteosat-12 frame: checked every 2 minutes while a satellite-based layer is on,
   // so a new 10-minute image (5 minutes for lightning) replaces the old one by itself.
@@ -720,7 +757,57 @@ export default function WeatherMap({
     const map = mapRef.current;
     if (!map || !mapReady) return;
     map.setProjection({ type: projection === 'globe' ? 'globe' : 'mercator' });
+    // Flat map: the world can't shrink below the map width (no empty sides, no copies).
+    // Globe: free zoom-out so the whole ball fits.
+    globeActive = projection === 'globe';
+    if (projection === 'globe') {
+      map.setMaxBounds(null);
+      map.setMinZoom(0);
+    } else {
+      map.setMaxBounds(WORLD_BOUNDS);
+      fitWorldZoom(map);
+    }
   }, [mapReady, projection]);
+
+  // Satellites inside the view, for the source card.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !satelliteEnabled) return;
+    const update = () => {
+      const bounds = map.getBounds();
+      // Globe zoomed out: the visible half is about ±90° around the centre; zoomed in, the
+      // view bounds are exact.
+      const globe = projection === 'globe' && map.getZoom() < 2.5;
+      const centre = map.getCenter();
+      // On the globe the visible half is about ±90° around the centre.
+      const west = globe ? centre.lng - 90 : Math.max(-180, bounds.getWest());
+      const east = globe ? centre.lng + 90 : Math.min(180, bounds.getEast());
+      const south = globe ? -80 : Math.max(-85, bounds.getSouth());
+      const north = globe ? 80 : Math.min(85, bounds.getNorth());
+      const wrapLon = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
+      const keys = east - west >= 359 ? satellitesInBox(-180, south, 180, north) : satellitesInBox(wrapLon(west), south, wrapLon(east), north);
+      setViewSats((previous) => (previous.join() === keys.join() ? previous : keys));
+    };
+    update();
+    map.on('moveend', update);
+    return () => { map.off('moveend', update); };
+  }, [mapReady, projection, satelliteEnabled]);
+
+  // Newest frame of every geostationary satellite, checked every 2 minutes while shown.
+  useEffect(() => {
+    if (!satelliteEnabled) return;
+    let cancelled = false;
+    const check = () => {
+      if (document.visibilityState === 'hidden') return;
+      latestSatelliteTimes(mtgTimes.geo).then((times) => {
+        if (cancelled) return;
+        setSatTimes((previous) => (JSON.stringify(previous) === JSON.stringify(times) ? previous : times));
+      }).catch(() => undefined);
+    };
+    check();
+    const timer = window.setInterval(check, 120000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [mtgTimes.geo, satelliteEnabled]);
 
   useEffect(() => {
     if (!mapReady || !radarEnabled || radarFrames.length) return;
@@ -790,7 +877,8 @@ export default function WeatherMap({
         type: 'raster',
         source: sourceId,
         paint: {
-          'raster-opacity': raster.opacity,
+          // Under a weather field the satellite steps back so the field stays readable.
+          'raster-opacity': belowField && fieldRaster ? Math.min(raster.opacity, 0.6) : raster.opacity,
           'raster-fade-duration': 0,
           'raster-resampling': 'linear'
         }
@@ -803,7 +891,7 @@ export default function WeatherMap({
       satelliteEnabled,
       'satellite-source',
       'satellite-layer',
-      satelliteRaster(mtgTimes.geo),
+      satelliteRaster(satTimes),
       true
     );
     configureRaster(
@@ -812,7 +900,7 @@ export default function WeatherMap({
       'aerosol-layer',
       currentAerosolRaster
     );
-  }, [aerosolEnabled, currentAerosolRaster, fieldRaster, mapReady, mtgTimes.geo, satelliteEnabled]);
+  }, [aerosolEnabled, currentAerosolRaster, fieldRaster, mapReady, satTimes, satelliteEnabled]);
 
   // Lightning and thunderstorms: observed flashes (EUMETSAT MTG-LI) for "Now",
   // thunderstorm potential (Open-Meteo CAPE grid) for forecast steps.
@@ -947,7 +1035,14 @@ export default function WeatherMap({
     };
   }, [playing, radarEnabled, radarFrames.length]);
 
-  const mapSourceLabel = radarEnabled
+  // Latin digits, like the legend numbers and readings.
+  const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
+  const clock = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+    : '';
+  const shownSats = viewSats.filter((key) => satTimes[key]);
+  const oldestSat = oldestSatelliteTime(shownSats, satTimes);
+  const baseSourceLabel = radarEnabled
     ? (language === 'ar' ? 'رادار الأمطار · رين فيور' : 'Rain radar · RainViewer')
     : aerosolEnabled
       ? fieldSourceLabel(currentAerosolRaster, language)
@@ -958,10 +1053,17 @@ export default function WeatherMap({
             ? fieldSourceLabel(lightningRaster(), language)
             : (language === 'ar' ? 'توقع احتمال العواصف الرعدية (CAPE) · نموذج ECMWF الأوروبي (أوبن ميتيو)' : 'Thunderstorm-potential forecast (CAPE) · ECMWF model (Open-Meteo)'))
         : satelliteEnabled
-          ? fieldSourceLabel(satelliteRaster(), language)
+          ? (shownSats.length
+            ? `${language === 'ar' ? 'أقمار صناعية' : 'Satellites'}: ${satelliteListText(shownSats, satTimes, language)}`
+            : fieldSourceLabel(satelliteRaster(), language))
           : language === 'ar'
             ? 'خريطة الأساس'
             : 'Base map';
+  // A field drawn over the satellite picture: name the satellites underneath too.
+  const satUnderField = satelliteEnabled && (radarEnabled || aerosolEnabled || !!fieldRaster || lightningEnabled) && oldestSat;
+  const mapSourceLabel = satUnderField
+    ? `${baseSourceLabel} · ${language === 'ar' ? `تحتها صور أقمار صناعية (أقدم صورة ${clock(oldestSat)})` : `over satellite images (oldest ${clock(oldestSat)})`}`
+    : baseSourceLabel;
   const activeFieldOption = fieldOptions.find((option) => option.key === field);
   const activeMapLegend = radarEnabled
     ? radarLegend
@@ -987,11 +1089,6 @@ export default function WeatherMap({
       ? fieldRaster?.noteAr
       : fieldRaster?.noteEn;
 
-  // Latin digits, like the legend numbers and readings.
-  const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
-  const clock = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
-    : '';
   const dayClock = (iso?: string) => iso
     ? new Intl.DateTimeFormat(locale, { weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
     : '';
@@ -1004,6 +1101,11 @@ export default function WeatherMap({
   const satelliteImageText = (iso?: string) => iso
     ? (language === 'ar' ? `صورة القمر: ${clock(iso)}` : `Satellite image: ${clock(iso)}`)
     : (language === 'ar' ? 'جاري جلب آخر صورة…' : 'Loading the latest image…');
+  const satelliteTimeText = oldestSat
+    ? (shownSats.length > 1
+      ? (language === 'ar' ? `أقدم صورة ظاهرة: ${clock(oldestSat)}` : `Oldest image shown: ${clock(oldestSat)}`)
+      : satelliteImageText(oldestSat))
+    : satelliteImageText(undefined);
   const forecastTimeLabel = forecastHour === 0 ? (language === 'ar' ? 'الآن' : 'Now') : `+${forecastHour}h`;
   // Exact rain window in local time, e.g. «من الخميس 04:00 لـ 10:00».
   const rainWindowText = fieldRaster?.timeKind === 'window6h' && fieldRaster.windowStart && fieldRaster.validTime
@@ -1040,7 +1142,7 @@ export default function WeatherMap({
               : satelliteImageText(undefined))
             : `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(gridHourIso)}`)
           : satelliteEnabled
-            ? satelliteImageText(mtgTimes.geo)
+            ? satelliteTimeText
             : `${forecastTimeLabel} · ${dayClock(new Date().toISOString())}`;
   // Model run behind the forecast that is drawn (shown under the legend).
   const runIso = lightningEnabled
