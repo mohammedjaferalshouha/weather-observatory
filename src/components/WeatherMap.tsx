@@ -17,7 +17,7 @@ import {
   FiWind,
   FiX
 } from 'react-icons/fi';
-import type { GeoJSONSource, Map as MapLibreMap } from 'maplibre-gl';
+import type { GeoJSONSource, Map as MapLibreMap, RasterTileSource } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import CountryFlag from './CountryFlag';
 import { translations, weatherModels } from '../constants';
@@ -861,6 +861,18 @@ export default function WeatherMap({
       raster: ReturnType<typeof satelliteRaster>,
       belowField = false
     ) => {
+      const opacity = belowField && fieldRaster ? Math.min(raster.opacity, 0.6) : raster.opacity;
+      const existing = map.getSource(sourceId) as RasterTileSource | undefined;
+      // Same layer, newer image (a satellite published a new frame): swap the tiles in place so
+      // the old picture stays on screen until the new tiles arrive, instead of blanking the map.
+      if (enabled && raster.tileUrl && existing && map.getLayer(layerId) && typeof existing.setTiles === 'function') {
+        const current = (existing as unknown as { tiles?: string[] }).tiles?.[0];
+        if (current !== raster.tileUrl) existing.setTiles([raster.tileUrl]);
+        map.setPaintProperty(layerId, 'raster-opacity', opacity);
+        const beforeId = belowField && map.getLayer('weather-field-layer') ? 'weather-field-layer' : firstBaseLabelLayer(map);
+        if (beforeId && beforeId !== layerId) map.moveLayer(layerId, beforeId);
+        return;
+      }
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       if (!enabled || !raster.tileUrl) return;
@@ -878,7 +890,7 @@ export default function WeatherMap({
         source: sourceId,
         paint: {
           // Under a weather field the satellite steps back so the field stays readable.
-          'raster-opacity': belowField && fieldRaster ? Math.min(raster.opacity, 0.6) : raster.opacity,
+          'raster-opacity': opacity,
           'raster-fade-duration': 0,
           'raster-resampling': 'linear'
         }
