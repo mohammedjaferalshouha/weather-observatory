@@ -36,7 +36,7 @@ export const mtgTileUrl = (layer: MtgLayer, time: string) =>
 const R = 6378137;
 const mercX = (lon: number) => (lon * Math.PI * R) / 180;
 const mercY = (lat: number) => R * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
-const BOX = { lonMin: 18, lonMax: 66, latMin: 8, latMax: 46 };
+const BOX = { lonMin: 10, lonMax: 66, latMin: 8, latMax: 46 };
 export const observedCloudCoordinates = [
   [BOX.lonMin, BOX.latMax], [BOX.lonMax, BOX.latMax], [BOX.lonMax, BOX.latMin], [BOX.lonMin, BOX.latMin]
 ] as [[number, number], [number, number], [number, number], [number, number]];

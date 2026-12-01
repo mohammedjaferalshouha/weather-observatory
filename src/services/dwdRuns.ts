@@ -37,6 +37,9 @@ export function forecastValidTime(hours: number, layer: string, now = Date.now()
   // 6-hour totals: use the window that ends at or after the requested hour.
   const snapped = layer.includes('06H')
     ? Math.ceil(target / stepMs) * stepMs
-    : Math.floor(target / stepMs) * stepMs;
+    : layer === 'UVI_Global_CL'
+      ? Math.floor(target / stepMs) * stepMs
+      // Instant fields: the nearest model step (at 17:54 show 18:00, not 15:00).
+      : Math.round(target / stepMs) * stepMs;
   return iso(new Date(snapped));
 }

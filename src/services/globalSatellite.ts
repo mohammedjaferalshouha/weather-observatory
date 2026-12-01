@@ -114,7 +114,10 @@ async function gibsTime(layer: string) {
   // tile left a plain-map rectangle over the NE Pacific/Alaska. Use the newest frame whose
   // probe tiles on the satellite's disc (zoom 2, both mid-latitude rows) all exist; older
   // frames stay as per-tile fallbacks.
-  const recent = [...new Set(times)].sort().reverse().slice(0, 4);
+  // Frames where a map tile turned out missing are skipped too (see markIncomplete).
+  const all = [...new Set(times)].sort().reverse();
+  const complete = all.filter((t) => !incompleteFrames[layer]?.has(t));
+  const recent = (complete.length ? complete : all).slice(0, 4);
   const probeCols = layer.startsWith("GOES-East") ? [0, 1] : [0];
   for (let i = 0; i < recent.length; i += 1) {
     const time = recent[i];
@@ -165,6 +168,28 @@ async function probeTileOk(url: string) {
 }
 
 const gibsFallbacks: Record<string, string[]> = {};
+
+/**
+ * A GOES frame that passed the probe can still miss single tiles. The tile is then filled
+ * from an older frame, but that showed as a darker square patch off the US west coast
+ * (live shot 1 Dec 2026, 2560 px). So the whole layer moves to one complete older frame:
+ * the frame is marked incomplete and listeners re-check the times at once.
+ */
+const incompleteFrames: Record<string, Set<string>> = {};
+const incompleteListeners = new Set<() => void>();
+let incompleteTimer: ReturnType<typeof setTimeout> | undefined;
+export function onSatelliteFrameIncomplete(listener: () => void) {
+  incompleteListeners.add(listener);
+  return () => { incompleteListeners.delete(listener); };
+}
+function markIncomplete(layer: string, time: string) {
+  const set = (incompleteFrames[layer] ??= new Set());
+  if (set.has(time)) return;
+  set.add(time);
+  timesCache = null;
+  if (incompleteTimer) clearTimeout(incompleteTimer);
+  incompleteTimer = setTimeout(() => incompleteListeners.forEach((listener) => listener()), 800);
+}
 const gibsTileUrl = (
   layer: string,
   time: string,
@@ -230,8 +255,8 @@ export async function latestSatelliteTimes(
 }
 
 /** Encodes the times into the tile URL so a new frame means new tiles (and cache keys). */
-export const satelliteTileUrl = (times: SatTimes) =>
-  `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
+export const satelliteTileUrl = (times: SatTimes, mode: "picture" | "clouds" = "picture") =>
+  `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}`;
 
 // ---------- geometry ----------
 /** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
@@ -361,10 +386,14 @@ const loadImage = async (
 };
 
 /** First URL that returns an image (404 = try the next, older frame of the same tile). */
-const loadFirst = async (urls: string | string[], signal: AbortSignal) => {
-  for (const url of Array.isArray(urls) ? urls : [urls]) {
-    const image = await loadImage(url, signal);
-    if (image) return image;
+const loadFirst = async (urls: string | string[], signal: AbortSignal, onFallback?: () => void) => {
+  const list = Array.isArray(urls) ? urls : [urls];
+  for (let k = 0; k < list.length; k += 1) {
+    const image = await loadImage(list[k], signal);
+    if (image) {
+      if (k > 0) onFallback?.();
+      return image;
+    }
   }
   return null;
 };
@@ -384,6 +413,7 @@ const eumetsatUrl = (
  */
 async function xyzCanvas(
   tileUrl: (z: number, x: number, y: number) => string | string[],
+  onFallback: (() => void) | undefined,
   zoomRange: [number, number],
   disc: { lon: number; halfWidth: number },
   z: number,
@@ -416,7 +446,7 @@ async function xyzCanvas(
       if (jy < 0 || jy >= n) continue;
       if (tileLat(jy + 1) > 80 || tileLat(jy) < -80) continue;
       jobs.push(
-        loadFirst(tileUrl(jz, jx, jy), signal).then((image) => {
+        loadFirst(tileUrl(jz, jx, jy), signal, onFallback).then((image) => {
           if (!image) return;
           const cell = size / scale;
           context.drawImage(
@@ -447,6 +477,7 @@ const himawariCanvas = (
   return xyzCanvas(
     (jz, jx, jy) =>
       `https://www.jma.go.jp/bosai/himawari/data/satimg/${stamp}/fd/${stamp}/${product}/${jz}/${jx}/${jy}.jpg`,
+    undefined,
     [3, 5],
     { lon: SATELLITES.himawari.lon, halfWidth: LIMB_ZERO + 2 },
     z,
@@ -476,6 +507,7 @@ const gibsCanvas = (
         .slice(0, 2)
         .map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
     ],
+    () => markIncomplete(layer, time),
     [0, 7],
     { lon: SATELLITES[key].lon, halfWidth: LIMB_ZERO + 2 },
     z,
@@ -515,6 +547,20 @@ function sunElevation(lat: number, lon: number, date: Date) {
 const NIGHT_BG = [8, 10, 22];
 const NIGHT_CLOUD = [214, 218, 228];
 
+/**
+ * Cloud amount 0–1 from a composite pixel: clouds are bright and grey-white; desert/sand
+ * (red > blue), land, sea and night ground (dark navy) and city lights (saturated) are not.
+ * Same rule as the Meteosat-12 cloud veil used before (mtgImagery.ts). Snow and sea ice also
+ * look white by day and can show as cloud.
+ */
+function cloudAmount(r: number, g: number, b: number) {
+  const max = Math.max(r, g, b) / 255;
+  const min = Math.min(r, g, b) / 255;
+  const saturation = (max - min) / (max + 1e-6);
+  if (saturation >= 0.35 || b < r - 0.03 * 255) return 0;
+  return clamp01((max - 0.38) / 0.35);
+}
+
 // ---------- tile ----------
 export async function renderSatelliteTile(
   url: string,
@@ -531,6 +577,9 @@ export async function renderSatelliteTile(
     const value = query.get(key);
     if (value) times[key] = value;
   });
+  // mode=clouds: the same composite turned into the cloud veil of the clouds field
+  // (whole-world observed clouds at "Now").
+  const cloudsMode = query.get("mode") === "clouds";
   const size = 512;
   const n = 2 ** z;
   const tileSpan = (2 * HALF) / n;
@@ -571,15 +620,23 @@ export async function renderSatelliteTile(
       const time = times[key] as string;
       try {
         if (key === "mtg") {
-          sources.mtg = {
-            day: pixels(
-              await loadImage(
-                eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, time),
-                signal,
-              ),
-              size,
+          // Clouds mode also needs IR 10.5 µm: at night GeoColour misses thin/mid cloud.
+          const [day, ir] = await Promise.all([
+            loadImage(
+              eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, time),
+              signal,
             ),
-          };
+            cloudsMode
+              ? loadImage(
+                  eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, time),
+                  signal,
+                ).catch((error) => {
+                  if ((error as Error)?.name === "AbortError") throw error;
+                  return null;
+                })
+              : Promise.resolve(null),
+          ]);
+          sources.mtg = { day: pixels(day, size), night: pixels(ir, size) };
         } else if (key === "iodc") {
           const [day, night] = await Promise.all([
             loadImage(
@@ -655,6 +712,24 @@ export async function renderSatelliteTile(
       );
     });
   }
+  // Sun position for the clouds veil (any satellite time; frames are minutes apart).
+  const cloudDate = new Date(
+    (times.mtg ?? times.iodc ?? times.himawari ?? times.goesEast ?? times.goesWest) as string,
+  );
+  const cloudDayOfYear =
+    (cloudDate.getTime() - Date.UTC(cloudDate.getUTCFullYear(), 0, 0)) / 86400000;
+  const cloudDecl =
+    -23.44 * Math.cos((2 * Math.PI * (cloudDayOfYear + 10)) / 365) * DEG;
+  const cloudCosHour = new Float32Array(size);
+  if (cloudsMode) {
+    for (let col = 0; col < size; col += 1) {
+      cloudCosHour[col] = Math.cos(
+        ((cloudDate.getUTCHours() + cloudDate.getUTCMinutes() / 60 - 12) * 15 +
+          lonOf(col)) *
+          DEG,
+      );
+    }
+  }
   const weights = new Float32Array(ORDER.length);
   const angles = new Float32Array(ORDER.length);
   const available = ORDER.map((key) => !!sources[key]?.day);
@@ -687,6 +762,9 @@ export async function renderSatelliteTile(
       let g = 0;
       let b = 0;
       let alpha = 0;
+      let irCloudSum = 0;
+      let irWeight = 0;
+      let sunSum = 0;
       for (const key of wanted) {
         const weight = weights[index[key]];
         if (weight <= 0.001) continue;
@@ -735,12 +813,62 @@ export async function renderSatelliteTile(
           pb = day[o + 2];
         }
         const w = weight * (pa / 255);
+        if (cloudsMode) {
+          // Infrared cloud amount (cold tops = bright). Thresholds tuned on 1 Dec 2026 18:30Z
+          // against METAR over the Levant: clear ground at night reads ~45–65 (MTG IR 10.5),
+          // mid cloud 72–90; by day warm ground allows the old, stricter threshold.
+          const sinE =
+            key === "iodc" || key === "himawari"
+              ? sinLat * Math.sin(declination[key]) +
+                cosLat * Math.cos(declination[key]) * colCosHour[key][col]
+              : sinLat * Math.sin(cloudDecl) +
+                cosLat * Math.cos(cloudDecl) * cloudCosHour[col];
+          const elevation = Math.asin(sinE) / DEG;
+          sunSum += elevation * w;
+          const ir = source.night;
+          if (ir && ir[o + 3] > 0 && key !== "goesEast" && key !== "goesWest") {
+            const nightness = clamp01((5 - elevation) / 11); // 1 below −6°, 0 above +5°
+            const [lo, hi] =
+              key === "mtg"
+                ? [107 - 37 * nightness, 184 - 34 * nightness]
+                : key === "iodc"
+                  ? [126 - 44 * nightness, 210 - 33 * nightness]
+                  : [48, 148];
+            irCloudSum += clamp01((ir[o] - lo) / (hi - lo)) * w;
+            irWeight += w;
+          }
+        }
         r += pr * w;
         g += pg * w;
         b += pb * w;
         alpha += w;
       }
       if (alpha <= 0.001) continue;
+      if (cloudsMode) {
+        const cr = r / alpha;
+        const cg = g / alpha;
+        const cb = b / alpha;
+        const sun = sunSum / alpha;
+        // At night GeoColour's grey cloud comes from infrared anyway, and bright city lights
+        // (Amman, Tel Aviv, Cairo) pass the grey-white rule — so the colour rule fades out after
+        // sunset and infrared + the blue low-cloud rule take over.
+        let cloudBase = cloudAmount(cr, cg, cb) * clamp01((sun + 6) / 9);
+        if (sun < -3) {
+          // GeoColour night draws low cloud/fog light blue (too saturated for the day rule).
+          // (Checked vs METAR 18:30Z: El Arish BKN030 caught; Sinai/Tabuk/Sharm CAVOK stay clear.)
+          const blue = cb - cr > 35 && cb > 130 ? clamp01((cb - 120) / 110) : 0;
+          cloudBase = Math.max(cloudBase, blue * clamp01((-3 - sun) / 5));
+        }
+        if (irWeight > 0.001) cloudBase = Math.max(cloudBase, irCloudSum / irWeight);
+        const cloud = cloudBase * Math.min(1, alpha);
+        if (cloud < 0.12) continue;
+        // Same palette as the forecast cloud layer: light grey → dark slate for thick cloud.
+        data[o] = 200 - 110 * cloud;
+        data[o + 1] = 208 - 110 * cloud;
+        data[o + 2] = 222 - 100 * cloud;
+        data[o + 3] = 60 + 170 * cloud;
+        continue;
+      }
       data[o] = r / alpha;
       data[o + 1] = g / alpha;
       data[o + 2] = b / alpha;
