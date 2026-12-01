@@ -26,8 +26,11 @@ import {
   fetchRadarFrames,
   fetchWeatherMapReading
 } from '../services/weatherMapService';
+import { capeStops, cloudStops, gridIndexForHour, loadRegionalGrid, renderGridImage } from '../services/regionalGrid';
+import { fetchPressureCentres } from '../services/pressureCentres';
 import {
   aerosolRaster,
+  lightningRaster,
   fieldSourceLabel,
   radarLegend,
   satelliteRaster,
@@ -289,6 +292,7 @@ export default function WeatherMap({
   const [satelliteEnabled, setSatelliteEnabled] = useState(false);
   const [aerosolEnabled, setAerosolEnabled] = useState(false);
   const [cyclonesEnabled, setCyclonesEnabled] = useState(false);
+  const [lightningEnabled, setLightningEnabled] = useState(false);
   const [layersOpen, setLayersOpen] = useState(() => !isCompactMapViewport());
   const [mapReady, setMapReady] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -404,6 +408,8 @@ export default function WeatherMap({
               'icon-anchor': 'bottom',
               'icon-allow-overlap': true,
               'text-field': ['get', 'reading'],
+              // OpenFreeMap only serves Noto Sans glyphs; the MapLibre default font 404s.
+              'text-font': ['Noto Sans Regular'],
               'text-offset': [0, -3.35],
               'text-size': 13,
               'text-allow-overlap': true
@@ -437,12 +443,37 @@ export default function WeatherMap({
             layout: {
               visibility: 'none',
               'text-field': ['get', 'name'],
+              // OpenFreeMap only serves Noto Sans glyphs; the MapLibre default font 404s.
+              'text-font': ['Noto Sans Regular'],
               'text-offset': [0, 1.8],
               'text-size': 12
             },
             paint: {
               'text-color': '#ffffff',
               'text-halo-color': '#801d2c',
+              'text-halo-width': 2
+            }
+          });
+
+          map.addSource('pressure-centres', {
+            type: 'geojson',
+            data: emptyFeatureCollection,
+            attribution: 'Open-Meteo'
+          });
+          map.addLayer({
+            id: 'pressure-centres-label',
+            type: 'symbol',
+            source: 'pressure-centres',
+            layout: {
+              visibility: 'none',
+              'text-field': ['get', 'label'],
+              'text-size': 15,
+              'text-allow-overlap': true,
+              'text-font': ['Noto Sans Bold']
+            },
+            paint: {
+              'text-color': ['match', ['get', 'kind'], 'low', '#ff3b3b', '#2f7bff'],
+              'text-halo-color': '#ffffff',
               'text-halo-width': 2
             }
           });
@@ -506,6 +537,26 @@ export default function WeatherMap({
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getSource(sourceId)) map.removeSource(sourceId);
     if (!fieldRaster) return;
+    if (fieldRaster.gridVariable) {
+      const variable = fieldRaster.gridVariable;
+      let cancelled = false;
+      loadRegionalGrid()
+        .then((grid) => {
+          const m = mapRef.current;
+          if (cancelled || !m || m.getSource(sourceId)) return;
+          const image = renderGridImage(grid, variable, gridIndexForHour(grid, forecastHour), variable === 'cape' ? capeStops : cloudStops);
+          if (!image) return;
+          m.addSource(sourceId, { type: 'image', url: image.url, coordinates: image.coordinates });
+          m.addLayer({
+            id: layerId,
+            type: 'raster',
+            source: sourceId,
+            paint: { 'raster-opacity': fieldRaster.opacity, 'raster-fade-duration': 0 }
+          }, firstBaseLabelLayer(m));
+        })
+        .catch(() => setError(language === 'ar' ? 'تعذر تحميل طبقة الغيوم الآن' : 'Cloud layer unavailable right now'));
+      return () => { cancelled = true; };
+    }
     map.addSource(sourceId, {
       type: 'raster',
       tiles: [fieldRaster.tileUrl],
@@ -526,7 +577,7 @@ export default function WeatherMap({
         'raster-resampling': 'linear'
       }
     }, firstBaseLabelLayer(map));
-  }, [fieldRaster, mapReady, satelliteEnabled]);
+  }, [fieldRaster, forecastHour, language, mapReady, satelliteEnabled]);
 
   useEffect(() => {
     readingAbortRef.current?.abort();
@@ -687,6 +738,102 @@ export default function WeatherMap({
     );
   }, [aerosolEnabled, currentAerosolRaster, fieldRaster, mapReady, satelliteEnabled]);
 
+  // Lightning and thunderstorms: observed flashes (EUMETSAT MTG-LI) for "Now",
+  // thunderstorm potential (Open-Meteo CAPE grid) for forecast steps.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const sourceId = 'lightning-source';
+    const layerId = 'lightning-layer';
+    if (map.getLayer(layerId)) map.removeLayer(layerId);
+    if (map.getSource(sourceId)) map.removeSource(sourceId);
+    if (!lightningEnabled) return;
+    if (forecastHour === 0) {
+      const raster = lightningRaster();
+      map.addSource(sourceId, {
+        type: 'raster',
+        tiles: [raster.tileUrl],
+        tileSize: raster.tileSize,
+        maxzoom: raster.maxZoom,
+        bounds: webMercatorBounds,
+        attribution: raster.attribution
+      });
+      map.addLayer({
+        id: layerId,
+        type: 'raster',
+        source: sourceId,
+        paint: { 'raster-opacity': raster.opacity, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
+      }, firstBaseLabelLayer(map));
+      // New flash frame every 5 minutes while the layer stays on.
+      const timer = window.setInterval(() => {
+        const source = mapRef.current?.getSource(sourceId) as { setTiles?: (tiles: string[]) => void } | undefined;
+        source?.setTiles?.([lightningRaster().tileUrl]);
+      }, 300000);
+      return () => window.clearInterval(timer);
+    }
+    let cancelled = false;
+    loadRegionalGrid()
+      .then((grid) => {
+        const m = mapRef.current;
+        if (cancelled || !m || m.getSource(sourceId)) return;
+        const image = renderGridImage(grid, 'cape', gridIndexForHour(grid, forecastHour), capeStops);
+        if (!image) return;
+        m.addSource(sourceId, { type: 'image', url: image.url, coordinates: image.coordinates });
+        m.addLayer({
+          id: layerId,
+          type: 'raster',
+          source: sourceId,
+          paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 }
+        }, firstBaseLabelLayer(m));
+      })
+      .catch(() => setError(language === 'ar' ? 'تعذر تحميل احتمال العواصف الرعدية الآن' : 'Thunderstorm potential unavailable right now'));
+    return () => { cancelled = true; };
+  }, [forecastHour, language, lightningEnabled, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const showCentres = field === 'pressure';
+    map.setLayoutProperty('pressure-centres-label', 'visibility', showCentres ? 'visible' : 'none');
+    if (!showCentres) return;
+    const controller = new AbortController();
+    fetchPressureCentres(forecastHour, controller.signal)
+      .then((centres) => {
+        const source = mapRef.current?.getSource('pressure-centres') as GeoJSONSource | undefined;
+        source?.setData({
+          type: 'FeatureCollection',
+          features: centres.map((centre) => ({
+            type: 'Feature' as const,
+            geometry: { type: 'Point' as const, coordinates: [centre.lon, centre.lat] },
+            properties: {
+              kind: centre.kind,
+              label: `${centre.kind === 'low' ? (language === 'ar' ? 'منخفض L' : 'L') : (language === 'ar' ? 'مرتفع H' : 'H')}\n${centre.hPa}`
+            }
+          }))
+        });
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [field, forecastHour, language, mapReady]);
+
+  // A new field, step or overlay starts clean; old tile errors must not linger.
+  useEffect(() => { setError(''); }, [field, forecastHour, satelliteEnabled, lightningEnabled]);
+
+  // Surface tile failures instead of silently showing an empty/stale map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const onError = (event: { sourceId?: string; error?: { name?: string; message?: string } }) => {
+      const aborted = event.error?.name === 'AbortError' || /abort/i.test(event.error?.message ?? '');
+      if (!aborted && event.sourceId && /weather-field|satellite|aerosol|radar|lightning/.test(event.sourceId)
+        && mapRef.current?.getSource(event.sourceId)) {
+        setError(language === 'ar' ? 'تعذر تحميل جزء من طبقة الطقس لهذا الوقت' : 'Part of the weather layer failed for this time');
+      }
+    };
+    map.on('error', onError);
+    return () => { map.off('error', onError); };
+  }, [language, mapReady]);
+
   useEffect(() => {
     if (!mapReady || !cyclonesEnabled) return;
     const controller = new AbortController();
@@ -732,6 +879,10 @@ export default function WeatherMap({
       ? fieldSourceLabel(currentAerosolRaster, language)
       : fieldRaster
         ? fieldSourceLabel(fieldRaster, language)
+        : lightningEnabled
+          ? (forecastHour === 0
+            ? fieldSourceLabel(lightningRaster(), language)
+            : (language === 'ar' ? 'أوبن ميتيو · احتمال العواصف الرعدية (CAPE)' : 'Open-Meteo · thunderstorm potential (CAPE)'))
         : satelliteEnabled
           ? fieldSourceLabel(satelliteRaster(), language)
           : language === 'ar'
@@ -742,16 +893,22 @@ export default function WeatherMap({
     ? radarLegend
     : aerosolEnabled
       ? currentAerosolRaster.legend
-      : fieldRaster?.legend;
+      : lightningEnabled
+        ? lightningRaster().legend
+        : fieldRaster?.legend;
   const activeLegendTitle = radarEnabled
     ? (language === 'ar' ? 'رادار الأمطار' : 'Rain radar')
     : aerosolEnabled
       ? (language === 'ar' ? 'الغبار والهباء الجوي' : 'Dust and aerosol')
+      : lightningEnabled
+        ? t.lightning
       : activeFieldOption
         ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en)
         : '';
   const activeLegendNote = radarEnabled || aerosolEnabled
     ? undefined
+    : lightningEnabled
+      ? (language === 'ar' ? lightningRaster().noteAr : lightningRaster().noteEn)
     : language === 'ar'
       ? fieldRaster?.noteAr
       : fieldRaster?.noteEn;
@@ -762,6 +919,12 @@ export default function WeatherMap({
         minute: '2-digit'
       }).format(new Date(radarFrames[radarFrameIndex].time * 1000))
     : '';
+  // Real valid time of the shown step (local clock), so "Now" is never ambiguous.
+  const validTimeLabel = new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO' : 'en-GB', {
+    weekday: futureHours[forecastHourIndex] >= 24 ? 'short' : undefined,
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(new Date(Date.now() + futureHours[forecastHourIndex] * 3600000));
   const forecastTimeLabel = futureHours[forecastHourIndex] === 0
     ? (language === 'ar' ? 'الآن' : 'Now')
     : `+${futureHours[forecastHourIndex]}h`;
@@ -867,8 +1030,8 @@ export default function WeatherMap({
           <strong>{t.mapCredits}</strong>
           <p>
             {language === 'ar'
-              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول الطقس: الأرصاد الألمانية وكوبرنيكوس · الرادار: رين فيور · صور الأقمار: وكالة الفضاء الأمريكية · الأعاصير: نظام الإنذار العالمي'
-              : 'Base map: open map data · Weather fields: DWD and CAMS · Radar: RainViewer · Satellite: NASA GIBS · Cyclones: GDACS'}
+              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول الطقس: الأرصاد الألمانية (ICON/AICON) · الغيوم واحتمال العواصف ومراكز الضغط وقراءات المواقع: أوبن ميتيو · الرادار: رين فيور · الأقمار والغبار المرصود والبروق: © يومتسات 2026 · الأعاصير: نظام الإنذار العالمي'
+              : 'Base map: open map data · Weather fields: DWD (ICON/AICON) · Clouds, thunderstorm potential, pressure centres and point readings: Open-Meteo · Radar: RainViewer · Satellite, observed dust and lightning: © EUMETSAT 2026 · Cyclones: GDACS'}
           </p>
         </div>
       )}
@@ -904,6 +1067,11 @@ export default function WeatherMap({
                 <FiLayers /> {t.customBlend}
               </button>
             </div>
+            <small className="map-layer-note">
+              {language === 'ar'
+                ? 'هذه الأزرار تغيّر توقعات الموقع المختار فقط؛ طبقات الخريطة من الأرصاد الألمانية وأوبن ميتيو ويومتسات'
+                : 'These buttons change the selected-location forecast only; map layers come from DWD, Open-Meteo and EUMETSAT'}
+            </small>
           </div>
 
           <div className="map-layer-section">
@@ -941,6 +1109,17 @@ export default function WeatherMap({
                 }}
               />
               {t.cyclones}
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={lightningEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setLightningEnabled(event.target.checked);
+                }}
+              />
+              {t.lightning}
             </label>
             <small className="map-layer-note">
               {language === 'ar'
@@ -1007,14 +1186,14 @@ export default function WeatherMap({
             <strong>
               {radarEnabled && radarTime
                 ? radarTime
-                : forecastTimeLabel}
+                : `${forecastTimeLabel} · ${validTimeLabel}`}
             </strong>
           </div>
           <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>
         </div>
       )}
 
-      {(field !== 'none' || radarEnabled || aerosolEnabled) && (
+      {(field !== 'none' || radarEnabled || aerosolEnabled || lightningEnabled) && (
       <div className="map-timeline glass-card">
         {radarEnabled && radarFrames.length > 0 ? (
           <>

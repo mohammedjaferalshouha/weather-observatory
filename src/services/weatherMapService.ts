@@ -5,80 +5,10 @@ import {
   WeatherMapPoint
 } from '../types';
 
-const DWD_WMS_URL = 'https://maps.dwd.de/geoserver/dwd/ows';
-const ECMWF_WMS_URL = 'https://eccharts.ecmwf.int/wms/';
+const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
+const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const READING_CACHE_TTL = 8 * 60 * 1000;
 const readingCache = new Map<string, { expiresAt: number; point: WeatherMapPoint }>();
-
-const dwdReadingLayers: Record<
-  Exclude<WeatherMapField, 'none' | 'uv' | 'dust'>,
-  { elevation?: number; layer: string; style: string }
-> = {
-  temperature: {
-    layer: 'Aicon_reg025_fd_sl_T',
-    style: 'aicon_reg025_fd_sl_t2m_wmc_isoarea'
-  },
-  precipitation: {
-    layer: 'Aicon_reg025_fd_sl_TOTPREC06H',
-    style: 'aicon_reg025_fd_sl_TOTPREC06H_wmc_isoarea'
-  },
-  wind: {
-    layer: 'Aicon_reg025_fd_sl_UV10M',
-    style: 'aicon_reg025_fd_sl_uv10m'
-  },
-  pressure: {
-    layer: 'Aicon_reg025_fd_sl_PMSL',
-    style: 'aicon_reg025_fd_sl_pmsl_isoline_label'
-  },
-  humidity: {
-    elevation: 1000,
-    layer: 'Icon_reg025_fd_pl_RELHUM',
-    style: 'icon_reg025_fd_pl_relhum_wmc_isoarea_scheme'
-  },
-  clouds: {
-    elevation: 700,
-    layer: 'Icon_reg025_fd_pl_RELHUM',
-    style: 'icon_reg025_fd_pl_relhum_wmc_isoarea_scheme'
-  }
-};
-
-const forecastTime = (hours: number) => {
-  const date = new Date(Date.now() + hours * 60 * 60 * 1000);
-  date.setUTCMinutes(0, 0, 0);
-  date.setUTCHours(Math.floor(date.getUTCHours() / 3) * 3);
-  return date.toISOString().replace('.000Z', 'Z');
-};
-
-const featureInfoBase = (
-  url: string,
-  layer: string,
-  style: string,
-  coordinates: { lat: number; lon: number },
-  forecastHour: number
-) => {
-  const request = new URL(url);
-  const bbox = [
-    coordinates.lon - 1,
-    coordinates.lat - 1,
-    coordinates.lon + 1,
-    coordinates.lat + 1
-  ].join(',');
-  request.searchParams.set('service', 'WMS');
-  request.searchParams.set('version', '1.1.1');
-  request.searchParams.set('request', 'GetFeatureInfo');
-  request.searchParams.set('layers', layer);
-  request.searchParams.set('query_layers', layer);
-  request.searchParams.set('styles', style);
-  request.searchParams.set('srs', 'EPSG:4326');
-  request.searchParams.set('bbox', bbox);
-  request.searchParams.set('width', '101');
-  request.searchParams.set('height', '101');
-  request.searchParams.set('x', '50');
-  request.searchParams.set('y', '50');
-  request.searchParams.set('info_format', 'application/json');
-  request.searchParams.set('time', forecastTime(forecastHour));
-  return request;
-};
 
 const labelFor = (
   field: WeatherMapField,
@@ -101,7 +31,7 @@ const labelFor = (
   }
   if (field === 'uv') return value.toFixed(1);
   if (field === 'dust') {
-    return `${value.toFixed(2)} ${language === 'ar' ? 'عمق بصري' : 'AOD'}`;
+    return `${Math.round(value)} ${language === 'ar' ? 'ميكروغرام/م³' : 'µg/m³'}`;
   }
   return String(Math.round(value));
 };
@@ -138,58 +68,53 @@ export async function fetchWeatherMapReading(
   let value: number;
   let direction: number | undefined;
 
-  if (field === 'uv' || field === 'dust') {
-    const layer = field === 'uv' ? 'composition_uvindex' : 'composition_duaod550';
-    const style = field === 'uv' ? 'sh_all_uvindex' : 'sh_Oranges_aod';
-    const url = featureInfoBase(
-      ECMWF_WMS_URL,
-      layer,
-      style,
-      coordinates,
-      forecastHour
-    );
-    url.searchParams.set('token', 'public');
-    const payload = await fetchJson(url, signal);
-    const data = payload.Probes?.[0]?.Value?.Data;
-    if (typeof data !== 'number' || !Number.isFinite(data)) {
-      throw new Error('MAP_READING_EMPTY');
-    }
-    value = data;
+  // Point readings come from Open-Meteo (about 1 s) instead of DWD GetFeatureInfo
+  // (7–15 s per request). The forecast model is DWD ICON, the same one the map draws.
+  const target = new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 13);
+  const airQuality = field === 'uv' || field === 'dust';
+  const variables: Record<Exclude<WeatherMapField, 'none'>, string> = {
+    temperature: 'temperature_2m',
+    precipitation: 'precipitation',
+    clouds: 'cloud_cover',
+    wind: 'wind_speed_10m,wind_direction_10m',
+    humidity: 'relative_humidity_1000hPa',
+    pressure: 'pressure_msl',
+    uv: 'uv_index',
+    dust: 'dust'
+  };
+  const url = new URL(airQuality ? AIR_QUALITY_URL : FORECAST_URL);
+  url.searchParams.set('latitude', coordinates.lat.toFixed(3));
+  url.searchParams.set('longitude', coordinates.lon.toFixed(3));
+  url.searchParams.set('hourly', variables[field]);
+  url.searchParams.set('forecast_days', '4');
+  url.searchParams.set('timezone', 'UTC');
+  if (!airQuality) url.searchParams.set('models', 'icon_seamless');
+  const payload = await fetchJson(url, signal);
+  const times: string[] = payload.hourly?.time ?? [];
+  const index = times.findIndex((time) => time.startsWith(target));
+  if (index < 0) throw new Error('MAP_READING_EMPTY');
+  const series = (name: string): Array<number | null> => payload.hourly?.[name] ?? [];
+  const pick = (name: string) => {
+    const data = series(name)[index];
+    if (typeof data !== 'number' || !Number.isFinite(data)) throw new Error('MAP_READING_EMPTY');
+    return data;
+  };
+  if (field === 'precipitation') {
+    // Same 6-hour window the map shows (TOTPREC06H ending at the next 00/06/12/18 UTC).
+    // Open-Meteo hourly precipitation is the total of the preceding hour.
+    const sixHours = 6 * 3600000;
+    const windowEnd = new Date(Math.ceil((Date.now() + forecastHour * 3600000) / sixHours) * sixHours)
+      .toISOString().slice(0, 13);
+    const end = times.findIndex((time) => time.startsWith(windowEnd));
+    if (end < 5) throw new Error('MAP_READING_EMPTY');
+    value = series('precipitation').slice(end - 5, end + 1)
+      .reduce<number>((sum, item) => sum + (typeof item === 'number' ? item : 0), 0);
+  } else if (field === 'wind') {
+    value = pick('wind_speed_10m');
+    // Meteorological direction (where the wind comes from), as the previous DWD reading did.
+    direction = pick('wind_direction_10m');
   } else {
-    const layer = dwdReadingLayers[field];
-    const url = featureInfoBase(
-      DWD_WMS_URL,
-      `dwd:${layer.layer}`,
-      layer.style,
-      coordinates,
-      forecastHour
-    );
-    if (layer.elevation !== undefined) {
-      url.searchParams.set('elevation', String(layer.elevation));
-    }
-    const payload = await fetchJson(url, signal);
-    const properties = (payload.features?.[0]?.properties ?? {}) as Record<string, unknown>;
-    if (field === 'wind') {
-      const u = Number(properties.u);
-      const v = Number(properties.v);
-      if (!Number.isFinite(u) || !Number.isFinite(v)) {
-        throw new Error('MAP_READING_EMPTY');
-      }
-      value = Math.hypot(u, v) * 3.6;
-      direction = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360;
-    } else {
-      const numericProperty = Object.entries(properties).find(
-        ([key, candidate]) => key !== 'ELEVATION'
-          && typeof candidate === 'number'
-          && Number.isFinite(candidate)
-      );
-      if (!numericProperty) {
-        if (field === 'precipitation') value = 0;
-        else throw new Error('MAP_READING_EMPTY');
-      } else {
-        value = numericProperty[1] as number;
-      }
-    }
+    value = pick(variables[field]);
   }
 
   const point: WeatherMapPoint = {

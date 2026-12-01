@@ -24,7 +24,18 @@ export const handler = async (event: any, context: any) => {
     return { statusCode: 204, headers: corsHeaders, body: '' };
   }
 
-  if (origin && !allowedOrigins.includes(origin)) {
+
+  // Browsers do not send Origin on same-origin GET requests, so also accept the
+  // Referer or Sec-Fetch-Site headers. Bare requests (curl, scripts) are refused
+  // so nobody can drain the provider quota from outside the site.
+  const referer = event.headers?.referer || event.headers?.Referer || '';
+  let refererOrigin = '';
+  try { refererOrigin = referer ? new URL(referer).origin : ''; } catch { refererOrigin = ''; }
+  const fetchSite = event.headers?.['sec-fetch-site'] || '';
+  const requestAllowed = origin
+    ? allowedOrigins.includes(origin)
+    : (refererOrigin ? allowedOrigins.includes(refererOrigin) : fetchSite === 'same-origin');
+  if (!requestAllowed) {
     return {
       statusCode: 403,
       headers: corsHeaders,
@@ -64,6 +75,7 @@ export const handler = async (event: any, context: any) => {
       headers: {
         ...corsHeaders,
         'Content-Type': 'application/json',
+        'Cache-Control': 'public, max-age=600',
       },
       body: JSON.stringify(data),
     };

@@ -32,10 +32,12 @@ export interface WeatherRasterLayer {
   supportsForecast: boolean;
   tileSize: number;
   tileUrl: string;
+  /** When set, the layer is drawn from the cached Open-Meteo regional grid instead of tiles. */
+  gridVariable?: 'cloud_cover' | 'cape';
 }
 
 const dwdBase = 'https://maps.dwd.de/geoserver/dwd/ows';
-const ecmwfBase = 'https://eccharts.ecmwf.int/wms/';
+const eumetsatBase = 'https://view.eumetsat.int/geoserver/ows';
 
 const makeBands = (colors: string[], labels: string[]): LegendBand[] =>
   colors.map((color, index) => ({ color, label: labels[index] ?? '' }));
@@ -96,17 +98,24 @@ const humidityLegend: MapLegend = {
   )
 };
 
-const ecmwfLegend = (
-  layer: string,
-  style: string,
-  unitAr: string,
-  unitEn: string
-): MapLegend => ({
-  imageUrl: `${ecmwfBase}?token=public&request=GetLegend&layers=${layer}&styles=${style}&width=350&height=50`,
-  kind: 'image',
-  unitAr,
-  unitEn
-});
+const cloudLegend: MapLegend = {
+  kind: 'bands',
+  unitAr: 'غطاء سحابي ٪',
+  unitEn: 'Cloud cover %',
+  bands: makeBands(['#C9D0DB', '#A7B1C2', '#7F8BA1', '#5A6680'], ['10 – 30', '30 – 60', '60 – 90', '> 90'])
+};
+
+export const lightningLegend: MapLegend = {
+  kind: 'bands',
+  primaryLabelAr: 'بروق مرصودة (آخر 5 دقائق)',
+  primaryLabelEn: 'Observed lightning (last 5 min)',
+  bands: makeBands(['#FFF3B0', '#FFC94A', '#FF7A1A', '#D7191C'], ['قليلة / light', 'متوسطة / moderate', 'كثيفة / dense', 'شديدة / intense']),
+  secondaryLabelAr: 'احتمال العواصف الرعدية (CAPE)',
+  secondaryLabelEn: 'Thunderstorm potential (CAPE)',
+  secondaryBands: makeBands(['#FFF578', '#FFC828', '#FF7800', '#DC143C', '#9600A0'], ['250', '500', '1000', '2000', '3000+']),
+  unitAr: 'جول/كغ',
+  unitEn: 'J/kg'
+};
 
 export const radarLegend: MapLegend = {
   kind: 'bands',
@@ -142,12 +151,7 @@ export const radarLegend: MapLegend = {
   )
 };
 
-const forecastTime = (hours: number, intervalHours = 3) => {
-  const date = new Date(Date.now() + hours * 60 * 60 * 1000);
-  date.setUTCMinutes(0, 0, 0);
-  date.setUTCHours(Math.floor(date.getUTCHours() / intervalHours) * intervalHours);
-  return date.toISOString().replace('.000Z', 'Z');
-};
+import { dwdReferenceTime, forecastValidTime } from './dwdRuns';
 
 const dwdTile = (
   layer: string,
@@ -160,18 +164,8 @@ const dwdTile = (
   + '&format=image/png&transparent=true&width=512&height=512'
   + '&interpolations=bilinear'
   + '&srs=EPSG:3857&bbox={bbox-epsg-3857}'
-  + `&time=${forecastTime(hours)}${extra}`;
-
-const ecmwfTile = (
-  layer: string,
-  style: string,
-  hours: number
-) =>
-  `${ecmwfBase}?service=WMS&version=1.1.1&token=public&request=GetMap`
-  + `&layers=${layer}&styles=${style}`
-  + '&format=image/png&transparent=true&width=512&height=512'
-  + '&srs=EPSG:3857&bbox={bbox-epsg-3857}'
-  + `&time=${forecastTime(hours)}`;
+  + `&time=${forecastValidTime(hours, layer)}`
+  + `&dim_reference_time=${dwdReferenceTime(layer)}${extra}`;
 
 export function weatherRasterForField(
   field: Exclude<WeatherMapField, 'none'>,
@@ -197,12 +191,12 @@ export function weatherRasterForField(
   if (field === 'precipitation') {
     return {
       ...commonDwd,
-      labelAr: 'الأرصاد الألمانية · أمطار 6 ساعات',
+      labelAr: 'الأرصاد الألمانية · ICON · أمطار 6 ساعات',
       labelEn: 'DWD · 6-hour precipitation',
       legend: precipitationLegend,
       tileUrl: dwdTile(
-        'Aicon_reg025_fd_sl_TOTPREC06H',
-        'aicon_reg025_fd_sl_TOTPREC06H_wmc_isoarea',
+        'Icon_reg025_fd_sl_TOTPREC06H',
+        'icon_reg025_fd_sl_totprec06h_wmc_isoarea',
         forecastHour
       )
     };
@@ -259,76 +253,108 @@ export function weatherRasterForField(
   }
   if (field === 'clouds') {
     return {
-      ...commonDwd,
-      labelAr: 'الأرصاد الألمانية · مؤشر السحب',
-      labelEn: 'DWD · cloud-layer indicator',
-      legend: {
-        ...humidityLegend,
-        noteAr: 'هذا مؤشر رطوبة طبقة 700 هكتوباسكال للسحب المتوسطة، وليس نسبة الغطاء السحابي الكلي',
-        noteEn: 'This is 700 hPa humidity used as a mid-level cloud indicator, not total cloud cover'
-      },
-      noteAr: 'يعرض رطوبة طبقة 700 هكتوباسكال بوصفها مؤشرًا متصلًا لمناطق السحب المتوسطة',
-      noteEn: 'Shows 700 hPa humidity as a continuous indicator of mid-level cloud regions',
-      tileUrl: dwdTile(
-        'Icon_reg025_fd_pl_RELHUM',
-        'icon_reg025_fd_pl_relhum_wmc_isoarea_scheme',
-        forecastHour,
-        '&elevation=700'
-      )
+      attribution: 'Open-Meteo (ICON/ECMWF/GFS best match)',
+      gridVariable: 'cloud_cover',
+      labelAr: 'أوبن ميتيو · الغطاء السحابي الكلي',
+      labelEn: 'Open-Meteo · total cloud cover',
+      legend: cloudLegend,
+      maxZoom: 10,
+      noteAr: 'نسبة الغطاء السحابي الكلي الحقيقية لكل ساعة (منطقة الشرق الأوسط). لرؤية الغيوم المرصودة الآن فعّل الأقمار الصناعية',
+      noteEn: 'Real total cloud cover per hour (Middle East). Turn on satellite for observed clouds now',
+      opacity: 0.85,
+      supportsForecast: true,
+      tileSize: 512,
+      tileUrl: ''
     };
   }
   if (field === 'uv') {
     return {
-      attribution: 'CAMS · ECMWF',
-      labelAr: 'كوبرنيكوس · المركز الأوروبي',
-      labelEn: 'CAMS · ECMWF',
-      legend: ecmwfLegend('composition_uvindex', 'sh_all_uvindex', 'مؤشر الأشعة فوق البنفسجية', 'UV index'),
-      maxZoom: 10,
-      opacity: 0.78,
+      attribution: 'DWD · UV index',
+      labelAr: 'الأرصاد الألمانية · مؤشر الأشعة اليومي',
+      labelEn: 'DWD · daily UV index',
+      legend: {
+        kind: 'bands',
+        unitAr: 'مؤشر الأشعة فوق البنفسجية',
+        unitEn: 'UV index',
+        // Colours sampled from DWD's own GetLegendGraphic for UVI_Global_CL.
+        bands: makeBands(
+          ['#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
+          ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
+        )
+      },
+      maxZoom: 8,
+      noteAr: 'قيمة يومية قصوى (ظهرًا مع سماء صافية)؛ تتغير كل يوم وليس كل ساعة',
+      noteEn: 'Daily clear-sky noon maximum; changes per day, not per hour',
+      opacity: 0.7,
       supportsForecast: true,
       tileSize: 512,
-      tileUrl: ecmwfTile('composition_uvindex', 'sh_all_uvindex', forecastHour)
+      tileUrl: `${dwdBase}?service=WMS&version=1.1.1&request=GetMap&layers=dwd:UVI_Global_CL&styles=`
+        + '&format=image/png&transparent=true&width=512&height=512&srs=EPSG:3857&bbox={bbox-epsg-3857}'
+        + `&time=${forecastValidTime(forecastHour, 'UVI_Global_CL')}`
     };
   }
+  return eumetsatDustRaster();
+}
+
+const eumetsatTile = (layer: string) =>
+  `${eumetsatBase}?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=`
+  + '&format=image/png&transparent=true&width=512&height=512&srs=EPSG:3857&bbox={bbox-epsg-3857}'
+  // Round to 10 minutes so the browser cache is reused and a new frame is fetched each cycle.
+  + `&_t=${Math.floor(Date.now() / 600000)}`;
+
+function eumetsatDustRaster(): WeatherRasterLayer {
   return {
-    attribution: 'CAMS · ECMWF',
-    labelAr: 'كوبرنيكوس · غبار عالمي',
-    labelEn: 'CAMS · global dust',
-    legend: ecmwfLegend('composition_duaod550', 'sh_Oranges_aod', 'العمق البصري للغبار', 'Dust AOD'),
-    maxZoom: 10,
-    noteAr: 'يعرض العمق البصري لغبار الغلاف الجوي؛ اللون الأقوى يعني حمولة غبار أعلى',
-    noteEn: 'Shows dust aerosol optical depth; stronger colour means a higher dust load',
-    opacity: 0.8,
-    supportsForecast: true,
+    attribution: '© EUMETSAT 2026 · Meteosat IODC Dust RGB',
+    labelAr: 'يومتسات · رصد الغبار (آخر 15 دقيقة)',
+    labelEn: 'EUMETSAT · dust RGB (latest 15 min)',
+    maxZoom: 8,
+    noteAr: 'رصد حقيقي وليس توقعًا: اللون الوردي/الأرجواني الفاتح = غبار، الأحمر الداكن = غيوم عالية سميكة',
+    noteEn: 'Observation, not forecast: pink/magenta = dust, dark red = thick high cloud',
+    opacity: 0.75,
+    supportsForecast: false,
     tileSize: 512,
-    tileUrl: ecmwfTile('composition_duaod550', 'sh_Oranges_aod', forecastHour)
+    tileUrl: eumetsatTile('msg_iodc:rgb_dust')
   };
 }
 
 export function satelliteRaster(): WeatherRasterLayer {
   return {
-    attribution: 'NASA EOSDIS GIBS · VIIRS',
-    labelAr: 'وكالة الفضاء الأمريكية · أحدث رصد متاح',
-    labelEn: 'NASA · latest available observation',
-    maxZoom: 9,
-    opacity: 0.66,
+    attribution: '© EUMETSAT 2026 · Meteosat IODC',
+    labelAr: 'يومتسات · قمر ميتيوسات فوق المحيط الهندي · كل 15 دقيقة',
+    labelEn: 'EUMETSAT · Meteosat IODC · every 15 min',
+    maxZoom: 8,
+    noteAr: 'صورة الأشعة تحت الحمراء: الأبيض الساطع = غيوم عالية/عواصف، تعمل ليلًا ونهارًا',
+    noteEn: 'Infrared: bright white = high cloud/storms; works day and night',
+    opacity: 0.72,
     supportsForecast: false,
-    tileSize: 256,
-    tileUrl: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg'
+    tileSize: 512,
+    tileUrl: eumetsatTile('msg_iodc:ir108')
   };
 }
 
-export function aerosolRaster(forecastHour: number): WeatherRasterLayer {
+export function aerosolRaster(_forecastHour: number): WeatherRasterLayer {
+  return eumetsatDustRaster();
+}
+
+/**
+ * Observed lightning: EUMETSAT MTG-I1 Lightning Imager, Accumulated Flash Area,
+ * new frame every 5 minutes, covers lon −70…70 / lat −70…70 (whole Middle East).
+ */
+export function lightningRaster(): WeatherRasterLayer {
   return {
-    attribution: 'CAMS · ECMWF',
-    labelAr: 'كوبرنيكوس · الهباء الجوي العالمي',
-    labelEn: 'CAMS · global aerosol',
-    legend: ecmwfLegend('composition_aod550', 'sh_BuYlRd_aod', 'العمق البصري للهباء الجوي', 'Aerosol AOD'),
-    maxZoom: 10,
-    opacity: 0.74,
-    supportsForecast: true,
+    attribution: '© EUMETSAT 2026 · MTG Lightning Imager',
+    labelAr: 'يومتسات · مستشعر البروق MTG · كل 5 دقائق',
+    labelEn: 'EUMETSAT · MTG Lightning Imager · every 5 min',
+    legend: lightningLegend,
+    maxZoom: 8,
+    noteAr: 'الآن: بروق رصدها القمر الصناعي فعليًا. التوقعات (+6 فما فوق): احتمال العواصف الرعدية من طاقة عدم الاستقرار CAPE',
+    noteEn: 'Now: lightning actually observed by satellite. Forecast steps: thunderstorm potential from CAPE',
+    opacity: 0.95,
+    supportsForecast: false,
     tileSize: 512,
-    tileUrl: ecmwfTile('composition_aod550', 'sh_BuYlRd_aod', forecastHour)
+    tileUrl: `${eumetsatBase}?service=WMS&version=1.1.1&request=GetMap&layers=mtg_fd:li_afa&styles=`
+      + '&format=image/png&transparent=true&width=512&height=512&srs=EPSG:3857&bbox={bbox-epsg-3857}'
+      + `&_t=${Math.floor(Date.now() / 300000)}`
   };
 }
 

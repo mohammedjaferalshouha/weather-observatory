@@ -28,6 +28,8 @@ export interface VisualCrossingData {
   }[];
 }
 
+// Visual Crossing icon set 2 names -> WMO weather codes. Unknown icons fall back to
+// "overcast" (3) instead of "clear" (0) so bad data never shows a false sunny icon.
 function getWeatherCodeFromIcon(icon: string): number {
   const mapping: Record<string, number> = {
     'clear-day': 0,
@@ -35,15 +37,23 @@ function getWeatherCodeFromIcon(icon: string): number {
     'partly-cloudy-day': 2,
     'partly-cloudy-night': 2,
     'cloudy': 3,
+    'wind': 3,
     'fog': 45,
-    'wind': 0,
+    'showers-day': 80,
+    'showers-night': 80,
     'rain': 61,
     'sleet': 66,
     'snow': 71,
+    'snow-showers-day': 85,
+    'snow-showers-night': 85,
     'hail': 77,
+    'thunder': 95,
+    'thunder-rain': 95,
+    'thunder-showers-day': 95,
+    'thunder-showers-night': 95,
     'thunderstorm': 95,
   };
-  return mapping[icon] || 0;
+  return mapping[icon] ?? 3;
 }
 
 export async function fetchVisualCrossingData(coords: Coordinates): Promise<VisualCrossingData | null> {
@@ -62,6 +72,7 @@ export async function fetchVisualCrossingData(coords: Coordinates): Promise<Visu
       console.error('Visual Crossing response not OK:', res.status);
       return null;
     }
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return null;
     const data = await res.json();
 
     if (!data.currentConditions) {

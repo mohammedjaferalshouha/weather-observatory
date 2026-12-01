@@ -48,19 +48,35 @@ Rendering engine for the flat map and globe.
 
 ### RainViewer
 
-إطارات رادار الهطول السابقة.
+إطارات رادار الهطول السابقة (للاستخدام الشخصي والتعليمي، حتى تكبير 7؛ التغطية فوق الأردن الداخلي محدودة).
 
 Historical precipitation radar frames.
 
 - https://www.rainviewer.com/api.html
 
-### NASA GIBS
+### DWD Open Data (Deutscher Wetterdienst)
 
-صور الأقمار الصناعية وطبقات الهباء الجوي.
+حقول الحرارة والهطول والرياح والرطوبة والضغط ومؤشر الأشعة اليومي من نموذجي ICON و AICON عبر خدمة WMS. كل طلب مثبت على آخر دورة رئيسية مكتملة (00/06/12/18 UTC وعمرها 8 ساعات على الأقل) حتى لا تظهر بلاطات فارغة.
 
-Satellite imagery and aerosol observation layers.
+Temperature, precipitation, wind, humidity, pressure and daily UV fields from ICON/AICON via WMS. Every request is pinned to the latest complete main run (00/06/12/18 UTC, at least 8 h old).
 
-- https://www.earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs
+- https://maps.dwd.de/geoserver/dwd/ows
+
+### EUMETSAT (EUMETView)
+
+صور القمر الصناعي ميتيوسات بالأشعة تحت الحمراء كل 15 دقيقة، ورصد الغبار (Dust RGB)، والبروق المرصودة من مستشعر البروق على MTG كل 5 دقائق. بيانات Core بترخيص CC BY 4.0.
+
+Meteosat infrared imagery every 15 min, Dust RGB, and observed lightning from the MTG Lightning Imager every 5 min. Core data under CC BY 4.0 — "Contains modified EUMETSAT Meteosat data 2026".
+
+- https://view.eumetsat.int/geoserver/ows
+
+### Open-Meteo (خرائط ومؤشرات)
+
+شبكة إقليمية للغطاء السحابي الكلي، واحتمال العواصف الرعدية (CAPE)، وضغط سطح البحر لتحديد المنخفضات والمرتفعات (L/H)، وقراءات المواقع على الخريطة، ومؤشر الأشعة والغبار من واجهة جودة الهواء.
+
+Regional grid for total cloud cover, thunderstorm potential (CAPE) and sea-level pressure centres (L/H), map point readings, plus UV and dust from the air-quality API.
+
+- https://open-meteo.com/
 
 ### GDACS
 

@@ -6,6 +6,18 @@ const FUNCTIONS_BASE = (
 ).replace(/\/$/, '');
 const NETLIFY_FUNCTION_URL = `${FUNCTIONS_BASE}/getWeatherAPI`;
 
+// WeatherAPI.com condition codes -> WMO weather codes used everywhere else in the app.
+// (codes from WeatherAPI.com's published condition list)
+const WEATHERAPI_TO_WMO: Record<number, number> = {
+  1000: 0, 1003: 2, 1006: 3, 1009: 3, 1030: 45, 1063: 61, 1066: 71, 1069: 66, 1072: 56,
+  1087: 95, 1114: 73, 1117: 75, 1135: 45, 1147: 48, 1150: 51, 1153: 51, 1168: 56, 1171: 57,
+  1180: 61, 1183: 61, 1186: 63, 1189: 63, 1192: 65, 1195: 65, 1198: 66, 1201: 67, 1204: 66,
+  1207: 67, 1210: 71, 1213: 71, 1216: 73, 1219: 73, 1222: 75, 1225: 75, 1237: 77, 1240: 80,
+  1243: 81, 1246: 82, 1249: 85, 1252: 86, 1255: 85, 1258: 86, 1261: 77, 1264: 77, 1273: 95,
+  1276: 95, 1279: 96, 1282: 99
+};
+const toWmo = (code: unknown) => WEATHERAPI_TO_WMO[Number(code)] ?? 3;
+
 export interface WeatherApiComData {
   current: {
     time: string;
@@ -44,6 +56,7 @@ export async function fetchWeatherApiComData(coords: Coordinates): Promise<Weath
       console.error('WeatherAPI.com response not OK:', res.status);
       return null;
     }
+    if (!(res.headers.get('content-type') ?? '').includes('json')) return null;
     const data = await res.json();
 
     // التحقق من وجود البيانات بالهيكل الصحيح
@@ -65,7 +78,7 @@ export async function fetchWeatherApiComData(coords: Coordinates): Promise<Weath
         return {
           time: hour.time,
           temperature_2m: hour.temp_c,
-          weathercode: hour.condition?.code || 0,
+          weathercode: toWmo(hour.condition?.code),
           windspeed_10m: hour.wind_kph,
           relativehumidity_2m: hour.humidity || 0,
           precipitation: hour.precip_mm || 0,
@@ -76,7 +89,7 @@ export async function fetchWeatherApiComData(coords: Coordinates): Promise<Weath
 
       return {
         date: day.date + 'T12:00:00Z',
-        weathercode: day.day?.condition?.code || 0,
+        weathercode: toWmo(day.day?.condition?.code),
         temperature_2m_max: day.day?.maxtemp_c || 0,
         temperature_2m_min: day.day?.mintemp_c || 0,
         precipitation_sum: day.day?.totalprecip_mm || 0,
@@ -88,7 +101,7 @@ export async function fetchWeatherApiComData(coords: Coordinates): Promise<Weath
       current: {
         time: currentData.last_updated,
         temperature_2m: currentData.temp_c,
-        weathercode: currentData.condition?.code || 0,
+        weathercode: toWmo(currentData.condition?.code),
         windspeed_10m: currentData.wind_kph,
         relativehumidity_2m: currentData.humidity || 0,
         precipitation: currentData.precip_mm || 0,

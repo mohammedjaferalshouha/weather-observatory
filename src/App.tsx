@@ -1375,8 +1375,9 @@ function App() {
               <div className="map-source-strip glass-card">
                 <span>{language === 'ar' ? 'خدمات الخرائط والرصد المفتوحة' : 'Open mapping and observation services'}</span>
                 <b>OpenFreeMap</b>
+                <b>DWD</b>
+                <b>EUMETSAT</b>
                 <b>RainViewer</b>
-                <b>NASA GIBS</b>
                 <b>GDACS</b>
               </div>
             </section>
