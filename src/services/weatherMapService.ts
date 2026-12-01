@@ -59,7 +59,9 @@ export async function fetchWeatherMapReading(
   forecastHour = 0,
   signal?: AbortSignal,
   /** Valid time the map actually draws (DWD 3-hourly steps); the reading uses the same hour. */
-  validTime?: string
+  validTime?: string,
+  /** Open-Meteo model the map draws for this field ('dwd' = DWD tiles → ICON, 1000 hPa humidity). */
+  mapModel = 'dwd'
 ): Promise<WeatherMapPoint | null> {
   if (field === 'none') return null;
   const cacheKey = [
@@ -68,7 +70,8 @@ export async function fetchWeatherMapReading(
     field,
     language,
     forecastHour,
-    validTime ?? ''
+    validTime ?? '',
+    mapModel
   ].join('|');
   const cached = readingCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.point;
@@ -85,7 +88,8 @@ export async function fetchWeatherMapReading(
     precipitation: 'precipitation',
     clouds: 'cloud_cover',
     wind: 'wind_speed_10m,wind_direction_10m',
-    humidity: 'relative_humidity_1000hPa',
+    // DWD's humidity map is at 1000 hPa; the model grids draw 2 m humidity.
+    humidity: mapModel === 'dwd' ? 'relative_humidity_1000hPa' : 'relative_humidity_2m',
     pressure: 'pressure_msl',
     uv: 'uv_index_clear_sky',
     dust: 'dust'
@@ -96,8 +100,8 @@ export async function fetchWeatherMapReading(
   url.searchParams.set('hourly', variables[field]);
   url.searchParams.set('forecast_days', '4');
   url.searchParams.set('timezone', 'UTC');
-  // Clouds: same model as the cloud-forecast map (ECMWF); the other fields follow DWD ICON.
-  if (!airQuality) url.searchParams.set('models', field === 'clouds' ? 'ecmwf_ifs025' : 'icon_seamless');
+  // Same model the map draws: the selected model's grid, or ICON for DWD's tiles.
+  if (!airQuality) url.searchParams.set('models', mapModel === 'dwd' ? 'icon_seamless' : mapModel);
   if (!airQuality) url.searchParams.set('wind_speed_unit', 'kn');
   const payload = await fetchJson(url, signal);
   const times: string[] = payload.hourly?.time ?? [];

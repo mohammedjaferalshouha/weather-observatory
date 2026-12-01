@@ -1,23 +1,54 @@
 /**
- * One cached Open-Meteo multi-point request over the Middle East that feeds:
- *  - pressure centres (L/H markers)          -> pressure_msl
- *  - thunderstorm potential forecast layer     -> cape
- *  - total cloud-cover forecast layer (+6…+72) -> cloud_cover
- * Model: ECMWF IFS 0.25° (best match with the MTG satellite cloud over the Levant in our
- * 1 Dec 2026 check). Grid: 1.5°, lat 19.5–42, lon 24–57 = 16 × 23 = 368 points.
- * Open-Meteo counts one call per point (x-ratelimit-cost header = number of points), so
- * one load ≈ 368 of the free 10,000 calls/day per IP. Cached 60 minutes and refreshed
- * while the map stays open (only when the tab is visible).
+ * Cached Open-Meteo multi-point grids over the Middle East, one per forecast model.
+ * They feed the map when a model button is selected (temperature, 6-hour rain, cloud
+ * forecast, wind, humidity, pressure + isobars + L/H tracks, thunderstorm potential).
+ *
+ * Grid: 1.5°, lat 19.5–42, lon 15–57 = 16 × 29 = 464 points (west edge moved from 24° to 15° on
+ * 1 Dec 2026: at 1920 px the Levant view reaches ~15°E and the old edge showed as a hard cut).
+ * Open-Meteo counts one call per point (x-ratelimit-cost = number of points, up to 10
+ * variables), so one model load ≈ 464 of the free 10,000 calls/day per IP. A model is
+ * only loaded when it is actually needed (lazy), and kept 60 minutes.
  */
-export type GridVariable = 'pressure_msl' | 'cape' | 'cloud_cover';
+export type GridVariable =
+  | 'temperature_2m'
+  | 'precipitation'
+  | 'cloud_cover'
+  | 'wind_speed_10m'
+  | 'wind_direction_10m'
+  | 'relative_humidity_2m'
+  | 'pressure_msl'
+  | 'cape';
 
-export const GRID_MODEL = 'ecmwf_ifs025';
-export const GRID_DOMAIN = { latMin: 19.5, latMax: 42, lonMin: 24, lonMax: 57, step: 1.5 };
+export type GridModelKey = 'ecmwf' | 'gfs' | 'icon' | 'gem' | 'jma';
+
+export const GRID_MODELS: Record<GridModelKey, { api: string; meta: string; ar: string; en: string }> = {
+  ecmwf: { api: 'ecmwf_ifs025', meta: 'ecmwf_ifs025', ar: 'الأوروبي ECMWF', en: 'European ECMWF' },
+  gfs: { api: 'gfs_seamless', meta: 'ncep_gfs025', ar: 'الأمريكي GFS', en: 'American GFS' },
+  icon: { api: 'icon_seamless', meta: 'dwd_icon', ar: 'الألماني ICON', en: 'German ICON' },
+  gem: { api: 'gem_global', meta: 'cmc_gem_gdps', ar: 'الكندي GEM', en: 'Canadian GEM' },
+  jma: { api: 'jma_gsm', meta: 'jma_gsm', ar: 'الياباني JMA', en: 'Japanese JMA' }
+};
+
+/** Backwards-compatible: the default grid (clouds, CAPE, L/H for the blend) is ECMWF. */
+export const GRID_MODEL = GRID_MODELS.ecmwf.api;
+export const GRID_DOMAIN = { latMin: 19.5, latMax: 42, lonMin: 15, lonMax: 57, step: 1.5 };
+export const EDGE_FADE = 2;
 export const GRID_CACHE_TTL = 60 * 60 * 1000;
-const CACHE_TTL = GRID_CACHE_TTL;
-const VARIABLES: GridVariable[] = ['pressure_msl', 'cape', 'cloud_cover'];
+const VARIABLES: GridVariable[] = [
+  'temperature_2m',
+  'precipitation',
+  'cloud_cover',
+  'wind_speed_10m',
+  'wind_direction_10m',
+  'relative_humidity_2m',
+  'pressure_msl',
+  'cape'
+];
+/** Hours before "now" included, so the 6-hour rain total at "Now" is complete. */
+const PAST_HOURS = 6;
 
 export interface RegionalGrid {
+  model: GridModelKey;
   expiresAt: number;
   /** Model run (initialisation) time, ISO, when Open-Meteo reports it. */
   runTime?: string;
@@ -28,11 +59,12 @@ export interface RegionalGrid {
   values: Record<GridVariable, number[][][]>;
 }
 
-let cache: RegionalGrid | null = null;
+const cache = new Map<GridModelKey, RegionalGrid>();
+const pending = new Map<GridModelKey, Promise<RegionalGrid>>();
 
-async function fetchRunTime(): Promise<string | undefined> {
+async function fetchRunTime(model: GridModelKey): Promise<string | undefined> {
   try {
-    const response = await fetch(`https://api.open-meteo.com/data/${GRID_MODEL}/static/meta.json`);
+    const response = await fetch(`https://api.open-meteo.com/data/${GRID_MODELS[model].meta}/static/meta.json`);
     if (!response.ok) return undefined;
     const meta = await response.json();
     return typeof meta.last_run_initialisation_time === 'number'
@@ -42,9 +74,22 @@ async function fetchRunTime(): Promise<string | undefined> {
     return undefined;
   }
 }
-let pending: Promise<RegionalGrid> | null = null;
 
-async function requestGrid(): Promise<RegionalGrid> {
+/** Fills isolated missing points with the mean of their neighbours (models like GEM have a few gaps). */
+function fillGaps(field: number[][]) {
+  return field.map((row, i) => row.map((value, j) => {
+    if (Number.isFinite(value)) return value;
+    let sum = 0;
+    let count = 0;
+    for (let di = -1; di <= 1; di += 1) for (let dj = -1; dj <= 1; dj += 1) {
+      const neighbour = field[i + di]?.[j + dj];
+      if (Number.isFinite(neighbour)) { sum += neighbour; count += 1; }
+    }
+    return count >= 3 ? sum / count : Number.NaN;
+  }));
+}
+
+async function requestGrid(model: GridModelKey): Promise<RegionalGrid> {
   const lats: number[] = [];
   const lons: number[] = [];
   for (let lat = GRID_DOMAIN.latMin; lat <= GRID_DOMAIN.latMax; lat += GRID_DOMAIN.step) lats.push(lat);
@@ -56,40 +101,63 @@ async function requestGrid(): Promise<RegionalGrid> {
   url.searchParams.set('latitude', pointLats.join(','));
   url.searchParams.set('longitude', pointLons.join(','));
   url.searchParams.set('hourly', VARIABLES.join(','));
-  url.searchParams.set('models', GRID_MODEL);
+  url.searchParams.set('models', GRID_MODELS[model].api);
+  url.searchParams.set('past_hours', String(PAST_HOURS));
   url.searchParams.set('forecast_hours', '80');
+  url.searchParams.set('wind_speed_unit', 'kn');
   url.searchParams.set('timezone', 'UTC');
-  const [response, runTime] = await Promise.all([fetch(url), fetchRunTime()]);
+  const [response, runTime] = await Promise.all([fetch(url), fetchRunTime(model)]);
   if (!response.ok) throw new Error(`REGIONAL_GRID_${response.status}`);
   const payload = await response.json();
   const list = Array.isArray(payload) ? payload : [payload];
   const times: string[] = list[0]?.hourly?.time ?? [];
   const values = {} as Record<GridVariable, number[][][]>;
   VARIABLES.forEach((variable) => {
-    values[variable] = times.map((_, t) => lats.map((__, i) => lons.map((___, j) => {
+    values[variable] = times.map((_, t) => fillGaps(lats.map((__, i) => lons.map((___, j) => {
       const value = list[i * lons.length + j]?.hourly?.[variable]?.[t];
       return typeof value === 'number' ? value : Number.NaN;
-    })));
+    }))));
   });
-  return { expiresAt: Date.now() + CACHE_TTL, runTime, lats, lons, times, values };
+  return { model, expiresAt: Date.now() + GRID_CACHE_TTL, runTime, lats, lons, times, values };
 }
 
+export async function loadModelGrid(model: GridModelKey = 'ecmwf'): Promise<RegionalGrid> {
+  const cached = cache.get(model);
+  if (cached && cached.expiresAt > Date.now()) return cached;
+  // One in-flight request per model, shared by every layer that needs it.
+  let request = pending.get(model);
+  if (!request) {
+    request = requestGrid(model)
+      .then((grid) => { cache.set(model, grid); return grid; })
+      .finally(() => { pending.delete(model); });
+    pending.set(model, request);
+  }
+  return request;
+}
+
+/** The ECMWF grid (kept for the existing callers). */
 export async function loadRegionalGrid(signal?: AbortSignal): Promise<RegionalGrid> {
-  if (cache && cache.expiresAt > Date.now()) return cache;
-  // Share one in-flight request between the pressure, cloud and thunderstorm layers.
-  // No abort signal here: an aborted caller must not cancel the request other layers share.
   void signal;
-  pending ??= requestGrid().then((grid) => { cache = grid; return grid; }).finally(() => { pending = null; });
-  return pending;
+  return loadModelGrid('ecmwf');
 }
 
+/** Index of the grid hour for now + forecastHour (nearest whole hour: at 19:46 → 20:00). */
 export function gridIndexForHour(grid: RegionalGrid, forecastHour: number) {
-  const target = new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 13);
+  const target = new Date(Math.round((Date.now() + forecastHour * 3600000) / 3600000) * 3600000).toISOString().slice(0, 13);
   return Math.max(0, grid.times.findIndex((time) => time.startsWith(target)));
 }
 
-export const cachedGridRunTime = () => cache?.runTime;
-export const cachedGridExpiry = () => cache?.expiresAt ?? 0;
+/** Index of the grid hour at an exact ISO time (whole hour), or -1. */
+export function gridIndexForTime(grid: RegionalGrid, iso: string) {
+  return grid.times.findIndex((time) => time.startsWith(iso.slice(0, 13)));
+}
+
+export const cachedGridRunTime = (model: GridModelKey = 'ecmwf') => cache.get(model)?.runTime;
+/** Earliest expiry of the grids loaded so far (0 = none). */
+export const cachedGridExpiry = () => {
+  const expiries = [...cache.values()].map((grid) => grid.expiresAt);
+  return expiries.length ? Math.min(...expiries) : 0;
+};
 
 /** Valid time (ISO) of the grid hour drawn for this step. */
 export function gridValidTime(grid: RegionalGrid, forecastHour: number) {
@@ -97,18 +165,85 @@ export function gridValidTime(grid: RegionalGrid, forecastHour: number) {
   return time ? `${time}:00Z` : undefined;
 }
 
+/** True when a variable is really provided for this hour (≥ 90 % of the grid has values). */
+export function gridHasField(grid: RegionalGrid, variable: GridVariable, t: number) {
+  const field = grid.values[variable]?.[t];
+  if (!field) return false;
+  let finite = 0;
+  let total = 0;
+  field.forEach((row) => row.forEach((value) => { total += 1; if (Number.isFinite(value)) finite += 1; }));
+  return total > 0 && finite / total >= 0.9;
+}
+
+/**
+ * 6-hour rain window, same rule as the DWD map and the point reading: the window ends at
+ * the next 00/06/12/18 UTC at or after now + step. Returns the summed field and the window.
+ */
+export function rainWindow(grid: RegionalGrid, forecastHour: number) {
+  const sixHours = 6 * 3600000;
+  const end = new Date(Math.ceil((Date.now() + forecastHour * 3600000) / sixHours) * sixHours);
+  const endIndex = gridIndexForTime(grid, end.toISOString());
+  if (endIndex < 5) return null;
+  const hours = grid.values.precipitation.slice(endIndex - 5, endIndex + 1);
+  if (hours.length < 6) return null;
+  const complete = hours.every((_, k) => gridHasField(grid, 'precipitation', endIndex - 5 + k));
+  const field = grid.lats.map((_, i) => grid.lons.map((__, j) =>
+    hours.reduce((sum, hour) => sum + (Number.isFinite(hour[i][j]) ? hour[i][j] : 0), 0)));
+  return {
+    field,
+    complete,
+    windowEnd: end.toISOString(),
+    windowStart: new Date(end.getTime() - sixHours).toISOString()
+  };
+}
+
 export interface ColourStop { value: number; color: [number, number, number, number] }
 
 const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
 
+/** Parses #RRGGBB, #RRGGBBAA or rgba(r, g, b, a) into 0–255 RGBA. */
+export function parseColour(colour: string): [number, number, number, number] {
+  const rgba = colour.match(/rgba?\(([^)]+)\)/);
+  if (rgba) {
+    const [r, g, b, a = '1'] = rgba[1].split(',').map((part) => part.trim());
+    return [Number(r), Number(g), Number(b), Math.round(Number(a) * 255)];
+  }
+  const hex = colour.replace('#', '');
+  const value = (k: number) => parseInt(hex.slice(k, k + 2), 16);
+  return [value(0), value(2), value(4), hex.length >= 8 ? value(6) : 255];
+}
+
+const catmull = (p0: number, p1: number, p2: number, p3: number, t: number) =>
+  p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+
 /**
- * Renders one grid field as a smooth PNG (bilinear interpolation, rows resampled in
- * Web-Mercator so it lines up with the map) for a MapLibre `image` source.
+ * Bicubic (Catmull-Rom) value between grid points, clamped to the four surrounding values so
+ * it never invents rain that is not there. Banded fields (rain) drawn with plain bilinear
+ * interpolation showed diamond-shaped blobs (seen 1 Dec 2026); bicubic gives rounded shapes
+ * with the same values at the grid points.
  */
-export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: number, stops: ColourStop[]) {
-  const field = grid.values[variable][t];
-  const width = 480;
-  const height = 420;
+function bicubicSample(field: number[][], i0: number, j0: number, di: number, dj: number) {
+  const rows = field.length;
+  const cols = field[0].length;
+  const at = (i: number, j: number) => {
+    const v = field[Math.min(rows - 1, Math.max(0, i))][Math.min(cols - 1, Math.max(0, j))];
+    return Number.isFinite(v) ? v : 0;
+  };
+  const row = (i: number) => catmull(at(i, j0 - 1), at(i, j0), at(i, j0 + 1), at(i, j0 + 2), dj);
+  const v = catmull(row(i0 - 1), row(i0), row(i0 + 1), row(i0 + 2), di);
+  const a = at(i0, j0), b = at(i0, j0 + 1), c = at(i0 + 1, j0), d = at(i0 + 1, j0 + 1);
+  return Math.min(Math.max(a, b, c, d), Math.max(Math.min(a, b, c, d), v));
+}
+
+/**
+ * Renders a 2-D field (lat × lon on the grid) as a smooth PNG for a MapLibre `image`
+ * source: bilinear interpolation, rows resampled in Web-Mercator so it lines up.
+ * `discrete` = colour bands exactly like the legend (no blending between bands).
+ */
+export function renderFieldImage(grid: RegionalGrid, field: number[][], stops: ColourStop[], discrete = false) {
+  // Banded fields (rain) get a finer image so band edges stay smooth at Levant zoom.
+  const width = discrete ? 1080 : 720;
+  const height = discrete ? 840 : 560;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -117,11 +252,11 @@ export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: n
   const image = context.createImageData(width, height);
   const yTop = mercY(GRID_DOMAIN.latMax);
   const yBottom = mercY(GRID_DOMAIN.latMin);
-  const colour = (value: number) => {
+  const colour = (value: number): number[] => {
     if (!Number.isFinite(value) || value < stops[0].value) return [0, 0, 0, 0];
     for (let k = stops.length - 1; k >= 0; k -= 1) if (value >= stops[k].value) {
       const next = stops[k + 1];
-      if (!next) return stops[k].color;
+      if (discrete || !next) return stops[k].color;
       const f = (value - stops[k].value) / (next.value - stops[k].value);
       return stops[k].color.map((c, n) => c + (next.color[n] - c) * f);
     }
@@ -138,16 +273,37 @@ export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: n
       const fj = (lon - GRID_DOMAIN.lonMin) / GRID_DOMAIN.step;
       const j0 = Math.min(grid.lons.length - 2, Math.max(0, Math.floor(fj)));
       const dj = Math.min(1, Math.max(0, fj - j0));
-      const v = field[i0][j0] * (1 - di) * (1 - dj) + field[i0][j0 + 1] * (1 - di) * dj
-        + field[i0 + 1][j0] * di * (1 - dj) + field[i0 + 1][j0 + 1] * di * dj;
+      const v = discrete
+        ? bicubicSample(field, i0, j0, di, dj)
+        : field[i0][j0] * (1 - di) * (1 - dj) + field[i0][j0 + 1] * (1 - di) * dj
+          + field[i0 + 1][j0] * di * (1 - dj) + field[i0 + 1][j0 + 1] * di * dj;
       const [r, g, b, a] = colour(v);
+      // Soft edge: the grid covers the Middle East only; fade the last ~2° so the edge of the
+      // drawn area does not look like a broken, hard-cut layer (seen 1 Dec 2026 at 1920 px).
+      const edge = Math.min(lat - GRID_DOMAIN.latMin, GRID_DOMAIN.latMax - lat, lon - GRID_DOMAIN.lonMin, GRID_DOMAIN.lonMax - lon);
+      const fade = edge >= EDGE_FADE ? 1 : Math.max(0, edge / EDGE_FADE);
       const o = (py * width + px) * 4;
-      image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b; image.data[o + 3] = a;
+      image.data[o] = r; image.data[o + 1] = g; image.data[o + 2] = b; image.data[o + 3] = a * fade;
     }
   }
   context.putImageData(image, 0, 0);
+  // Continuous fields (clouds) from a 1.5° grid showed square cell edges, worst for GFS whose
+  // cloud cover jumps 0↔100 (seen 1 Dec 2026). A light blur (~half a grid cell) removes the
+  // blocks without moving any feature.
+  let output = canvas;
+  if (!discrete) {
+    const smooth = document.createElement('canvas');
+    smooth.width = width;
+    smooth.height = height;
+    const smoothContext = smooth.getContext('2d');
+    if (smoothContext && 'filter' in smoothContext) {
+      smoothContext.filter = 'blur(10px)';
+      smoothContext.drawImage(canvas, 0, 0);
+      output = smooth;
+    }
+  }
   return {
-    url: canvas.toDataURL('image/png'),
+    url: output.toDataURL('image/png'),
     coordinates: [
       [GRID_DOMAIN.lonMin, GRID_DOMAIN.latMax],
       [GRID_DOMAIN.lonMax, GRID_DOMAIN.latMax],
@@ -155,6 +311,12 @@ export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: n
       [GRID_DOMAIN.lonMin, GRID_DOMAIN.latMin]
     ] as [[number, number], [number, number], [number, number], [number, number]]
   };
+}
+
+/** Kept for the existing callers: one variable at grid hour t. */
+export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: number, stops: ColourStop[]) {
+  const field = grid.values[variable][t];
+  return field ? renderFieldImage(grid, field, stops) : null;
 }
 
 /** CAPE (J/kg) → thunderstorm potential colours. */

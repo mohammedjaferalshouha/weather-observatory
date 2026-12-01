@@ -70,11 +70,21 @@ Meteosat-12 (MTG) GeoColour imagery every 10 min (mtg_fd:rgb_geocolour), Meteosa
 
 - https://view.eumetsat.int/geoserver/ows
 
+### ECMWF open data (توقع الغيوم للعالم كله)
+
+توقع الغطاء السحابي الكلي (tcc) من نموذج ECMWF IFS بدقة 0.25° للعالم كله، كل 3 ساعات لغاية +96. مهمة GitHub Actions (`.github/workflows/ecmwf-clouds.yml` و`scripts/ecmwf_clouds.py`) تشتغل كل 3 ساعات: إذا نزل تشغيل جديد كامل تنزّل رسالة tcc فقط من كل ملف (طلبات Range من ملفات ‎.index)، وترسم صور PNG شفافة بألوان طبقة الغيوم، وتنشرها مع `manifest.json` على فرع `cloud-data` (بدون تاريخ). الموقع يقرأها من raw.githubusercontent.com. لا حساب ولا مفتاح، ولا حصة على الزوار. لو توقفت المهمة تضل آخر صور ظاهرة مع وقت تشغيلها. لنماذج GFS/ICON/GEM/JMA: داخل الشرق الأوسط من شبكة النموذج، وباقي العالم من ECMWF. «الآن» = غيوم مرصودة من تجميعة الأقمار الخمسة.
+
+Whole-world total cloud cover (tcc) from ECMWF IFS 0.25°, 3-hourly to +96 h. A GitHub Actions job renders transparent PNGs + `manifest.json` every 3 h when a new complete run is out, force-pushed to the `cloud-data` branch and read from raw.githubusercontent.com. No account, no key, no per-visitor quota. Licence CC-BY 4.0 (© ECMWF). Other models: their grid inside the Middle East, ECMWF elsewhere. "Now" = observed clouds from the five-satellite composite.
+
+- https://data.ecmwf.int/forecasts
+
 ### Open-Meteo (خرائط ومؤشرات)
 
 شبكة إقليمية للغطاء السحابي الكلي، واحتمال العواصف الرعدية (CAPE)، وضغط سطح البحر لتحديد المنخفضات والمرتفعات (L/H)، وقراءات المواقع على الخريطة، ومؤشر الأشعة والغبار من واجهة جودة الهواء.
 
-Regional grid (ECMWF IFS, 1.5°, 368 points, cached 60 min) for the cloud-cover forecast (+6 h onwards), thunderstorm potential (CAPE) and sea-level pressure centres (L/H), map point readings, plus UV and dust from the air-quality API.
+Regional grids per model (ECMWF IFS, GFS, ICON, GEM, JMA GSM; 1.5°, 464 points, lon 15–57°E, lat 19.5–42°N, cached 60 min, loaded only when that model's button is used) for the model-driven map fields (2 m temperature, 6-hour rain, cloud cover, 10 m wind, 2 m humidity, sea-level pressure, CAPE), the L/H centres, tracks and isobars, map point readings, plus UV and dust from the air-quality API. Each grid load counts as about 464 of Open-Meteo's 10,000 free daily calls per IP. Known gaps (checked 1 Dec 2026): JMA has no CAPE, GEM has a few missing hours; the map then falls back to ECMWF and says so.
+
+شبكة لكل نموذج (ECMWF وGFS وICON وGEM وJMA) تُحمّل فقط عند الضغط على زر النموذج، وتغذي حقول الخريطة ومراكز الضغط ومساراتها وخطوط تساوي الضغط. كل تحميل يعادل نحو 464 من 10,000 طلب مجاني يوميًا لكل عنوان IP.
 
 - https://open-meteo.com/
 

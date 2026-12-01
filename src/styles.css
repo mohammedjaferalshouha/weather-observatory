@@ -3726,10 +3726,10 @@ footer > p {
     inset-inline-start: 12px;
     inset-inline-end: auto;
     bottom: 75px;
-    width: min(230px, calc(100% - 24px));
+    width: min(330px, calc(100% - 24px));
     padding: 6px 9px;
-    justify-content: space-between;
-    gap: 10px;
+    flex-direction: column;
+    gap: 4px;
     border-radius: 11px;
   }
 
@@ -3742,10 +3742,13 @@ footer > p {
   }
 
   .map-status strong {
-    max-width: 150px;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
 
   .map-credits-popover {
@@ -4166,4 +4169,27 @@ footer > p {
   .modal-hours {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* One-line notice under the map source: what follows the model buttons / what was used instead. */
+.map-status .map-source-notice {
+  display: block;
+  max-width: 300px;
+  color: var(--muted);
+  font-size: .62rem;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+/* "Layer still loading" line in the source card (DWD tiles can take several seconds). */
+.map-field-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.map-field-loading .mini-loader {
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+  flex: 0 0 auto;
 }
