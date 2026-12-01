@@ -96,10 +96,83 @@ async function gibsTime(layer: string) {
   if (!response.ok) throw new Error(`GIBS_${response.status}`);
   const domain =
     (await response.text()).match(/<Domain>([^<]+)<\/Domain>/)?.[1] ?? "";
-  const times = domain.match(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g) ?? [];
+  // The domain is a list of intervals "start/end/PT10M" (seen 1 Dec 2026:
+  // "03:50Z/15:10Z/PT10M"), not a list of frames, so expand it. Taking the newest-but-one
+  // *endpoint* would have picked 03:50Z, a frame 11 hours old.
+  const times: string[] = [];
+  for (const part of domain.split(",")) {
+    const [first, last, period] = part.trim().split("/");
+    if (!first) continue;
+    const minutes = Number(period?.match(/PT(\d+)M/)?.[1] ?? 10) || 10;
+    const end = Date.parse(last ?? first);
+    let at = Math.max(Date.parse(first), end - 6 * minutes * 60000);
+    for (; at <= end; at += minutes * 60000) times.push(iso(new Date(at)));
+  }
   if (!times.length) throw new Error("GIBS_TIME");
-  return times.sort()[times.length - 1];
+  // GIBS lists a new frame before every tile of it is published (seen live 1 Dec 2026:
+  // GOES-West 14:30Z, 15:00Z and 15:10Z tiles returned 404 for over half an hour); a missing
+  // tile left a plain-map rectangle over the NE Pacific/Alaska. Use the newest frame whose
+  // probe tiles on the satellite's disc (zoom 2, both mid-latitude rows) all exist; older
+  // frames stay as per-tile fallbacks.
+  const recent = [...new Set(times)].sort().reverse().slice(0, 4);
+  const probeCols = layer.startsWith("GOES-East") ? [0, 1] : [0];
+  for (let i = 0; i < recent.length; i += 1) {
+    const time = recent[i];
+    const results = await Promise.all(
+      probeCols.flatMap((px) =>
+        [1, 2].map((py) =>
+          probeTileOk(gibsTileUrl(layer, time, 2, px, py)),
+        ),
+      ),
+    );
+    if (results.every(Boolean)) {
+      gibsFallbacks[layer] = recent.slice(i + 1);
+      return time;
+    }
+  }
+  gibsFallbacks[layer] = recent.slice(2);
+  return recent[Math.min(1, recent.length - 1)];
 }
+
+/**
+ * A probe tile is good when it exists and has no full-width stripe of flat cyan: GIBS
+ * sometimes publishes a GOES frame with a bright cyan band across it (seen 1 Dec 2026,
+ * GOES-East 15:10Z over the USA at ~36–42°N) before the frame is finished.
+ */
+async function probeTileOk(url: string) {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return false;
+    const bitmap = await createImageBitmap(await response.blob());
+    const size = 128;
+    const canvas = new OffscreenCanvas(size, size);
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return true;
+    context.drawImage(bitmap, 0, 0, size, size);
+    const data = context.getImageData(0, 0, size, size).data;
+    for (let row = 0; row < size; row += 1) {
+      let cyan = 0;
+      for (let col = 0; col < size; col += 1) {
+        const o = (row * size + col) * 4;
+        if (data[o + 3] > 200 && data[o] < 170 && data[o + 1] > 180 && data[o + 2] > 235) cyan += 1;
+      }
+      if (cyan > size * 0.45) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const gibsFallbacks: Record<string, string[]> = {};
+const gibsTileUrl = (
+  layer: string,
+  time: string,
+  z: number,
+  x: number,
+  y: number,
+) =>
+  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${time.slice(0, 19)}Z/GoogleMapsCompatible_Level7/${z}/${y}/${x}.png`;
 
 async function himawariTime() {
   const response = await fetch(
@@ -287,6 +360,15 @@ const loadImage = async (
   throw new Error("satellite image unavailable");
 };
 
+/** First URL that returns an image (404 = try the next, older frame of the same tile). */
+const loadFirst = async (urls: string | string[], signal: AbortSignal) => {
+  for (const url of Array.isArray(urls) ? urls : [urls]) {
+    const image = await loadImage(url, signal);
+    if (image) return image;
+  }
+  return null;
+};
+
 const eumetsatUrl = (
   layer: string,
   bbox: number[],
@@ -301,7 +383,7 @@ const eumetsatUrl = (
  * for our 512-px tile. Only tiles whose longitude can hold the satellite's disc are fetched.
  */
 async function xyzCanvas(
-  tileUrl: (z: number, x: number, y: number) => string,
+  tileUrl: (z: number, x: number, y: number) => string | string[],
   zoomRange: [number, number],
   disc: { lon: number; halfWidth: number },
   z: number,
@@ -334,7 +416,7 @@ async function xyzCanvas(
       if (jy < 0 || jy >= n) continue;
       if (tileLat(jy + 1) > 80 || tileLat(jy) < -80) continue;
       jobs.push(
-        loadImage(tileUrl(jz, jx, jy), signal).then((image) => {
+        loadFirst(tileUrl(jz, jx, jy), signal).then((image) => {
           if (!image) return;
           const cell = size / scale;
           context.drawImage(
@@ -387,8 +469,13 @@ const gibsCanvas = (
   const layer =
     key === "goesEast" ? "GOES-East_ABI_GeoColor" : "GOES-West_ABI_GeoColor";
   return xyzCanvas(
-    (jz, jx, jy) =>
-      `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${time.slice(0, 19)}Z/GoogleMapsCompatible_Level7/${jz}/${jy}/${jx}.png`,
+    (jz, jx, jy) => [
+      gibsTileUrl(layer, time, jz, jx, jy),
+      ...(gibsFallbacks[layer] ?? [])
+        .filter((t) => t < time)
+        .slice(0, 2)
+        .map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
+    ],
     [0, 7],
     { lon: SATELLITES[key].lon, halfWidth: LIMB_ZERO + 2 },
     z,
