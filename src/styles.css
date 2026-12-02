@@ -2370,6 +2370,26 @@ main {
   box-shadow: var(--shadow);
 }
 
+.weather-map-shell:fullscreen,
+.weather-map-shell.is-css-fullscreen {
+  width: 100vw;
+  height: 100dvh;
+  min-height: 0;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.weather-map-shell.is-css-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+}
+
+.weather-map-shell.is-fullscreen .map-layers-panel {
+  max-height: calc(100dvh - 168px);
+}
+
 .weather-map-shell > .weather-map {
   position: absolute;
   inset: 0;
@@ -2554,8 +2574,40 @@ main {
   inset-inline-start: 16px;
   width: min(340px, calc(100% - 32px));
   max-height: 490px;
-  padding: 16px;
+  padding: 14px 16px 16px;
   overflow-y: auto;
+}
+
+.map-layers-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+}
+
+.map-layers-header strong {
+  font-size: .8rem;
+}
+
+.map-panel-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 8px;
+  background: rgba(255,255,255,.07);
+  color: inherit;
+  cursor: pointer;
+}
+
+.map-panel-close:hover {
+  background: rgba(255,255,255,.16);
 }
 
 .map-layer-section {
@@ -2626,12 +2678,74 @@ main {
 .map-status {
   top: 84px;
   inset-inline-end: 16px;
+  max-width: min(560px, calc(100% - 32px));
   padding: 10px 14px;
   display: flex;
-  gap: 20px;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.weather-map-shell.has-layers-open .map-status {
+  max-width: min(500px, calc(100% - 388px));
+}
+
+.map-status.is-collapsed {
+  max-width: min(380px, calc(100% - 32px));
+  padding: 7px 11px;
+  align-items: center;
+  gap: 10px;
+}
+
+.map-status-collapsed-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-status-collapsed-summary strong,
+.map-status-collapsed-summary span {
+  font-size: .68rem;
+}
+
+.map-status-collapsed-summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-status-collapsed-summary .mini-loader {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+  flex: 0 0 auto;
+}
+
+.map-status-toggle,
+.map-legend-collapse {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 7px;
+  background: rgba(255,255,255,.08);
+  color: inherit;
+  cursor: pointer;
+}
+
+.map-status-toggle:hover,
+.map-legend-collapse:hover {
+  background: rgba(255,255,255,.16);
 }
 
 .map-status > div {
+  min-width: 0;
   display: grid;
   gap: 2px;
 }
@@ -2639,6 +2753,11 @@ main {
 .map-status span,
 .map-status strong {
   font-size: .68rem;
+}
+
+.map-status strong {
+  overflow-wrap: anywhere;
+  line-height: 1.38;
 }
 
 .map-status span {
@@ -2679,11 +2798,25 @@ main {
   pointer-events: auto;
 }
 
+.map-color-legend.is-collapsed {
+  width: auto;
+  max-width: min(320px, calc(100% - 32px));
+  padding: 7px 11px;
+}
+
 .map-color-legend-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.map-legend-actions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 
 .map-color-legend-heading strong {
@@ -2855,7 +2988,30 @@ main {
 .map-instruction {
   top: 158px;
   inset-inline-end: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   background: rgba(5,18,31,.78);
+}
+
+.map-instruction-close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-inline-start: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.map-instruction-close:hover {
+  background: rgba(255,255,255,.12);
+  color: var(--text);
 }
 
 .map-error {
@@ -3680,15 +3836,24 @@ footer > p {
     max-height: none;
   }
 
+  .weather-map-shell:fullscreen,
+  .weather-map-shell.is-css-fullscreen {
+    height: 100dvh;
+    min-height: 0;
+  }
+
   .map-toolbar {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     align-items: stretch;
+    gap: 6px;
     overflow: visible;
   }
 
   .map-toolbar button {
     width: 100%;
+    min-width: 0;
+    padding: 7px 4px;
   }
 
   .projection-switch {
@@ -3719,7 +3884,8 @@ footer > p {
     display: none;
   }
 
-  .map-status {
+  .map-status,
+  .weather-map-shell.has-layers-open .map-status {
     top: auto;
     right: auto;
     left: auto;
@@ -3727,10 +3893,32 @@ footer > p {
     inset-inline-end: auto;
     bottom: 75px;
     width: min(330px, calc(100% - 24px));
+    max-width: calc(100% - 24px);
     padding: 6px 9px;
+    padding-inline-end: 36px;
     flex-direction: column;
     gap: 4px;
     border-radius: 11px;
+  }
+
+  .map-status .map-status-toggle {
+    position: absolute;
+    top: 6px;
+    inset-inline-end: 6px;
+  }
+
+  .map-status.is-collapsed,
+  .weather-map-shell.has-layers-open .map-status.is-collapsed {
+    width: auto;
+    max-width: calc(100% - 24px);
+    padding: 6px 10px;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .map-status.is-collapsed .map-status-toggle {
+    position: static;
   }
 
   .map-status > div:nth-child(3) {
@@ -3798,6 +3986,12 @@ footer > p {
     bottom: 126px;
     width: min(350px, calc(100% - 24px));
     padding: 8px 10px;
+  }
+
+  .map-color-legend.is-collapsed {
+    width: auto;
+    max-width: calc(100% - 24px);
+    padding: 6px 10px;
   }
 
   .map-legend-band-list {
@@ -4196,7 +4390,6 @@ footer > p {
 
 /* Phone legend: compact strip by default (details on tap). */
 .map-legend-more {
-  margin-inline-start: auto;
   padding: 2px 8px;
   border: 1px solid rgba(255,255,255,.18);
   border-radius: 8px;
@@ -4210,3 +4403,11 @@ footer > p {
 .map-color-legend.is-compact small,
 .map-color-legend.is-compact .map-legend-series ~ .map-legend-series,
 .map-color-legend.is-compact .map-symbol-legend ~ .map-legend-series { display: none; }
+
+@media (max-width: 1120px) and (min-width: 781px) {
+  .weather-map-shell:not(.is-fullscreen) .map-credits-toggle .compact-label,
+  .weather-map-shell:not(.is-fullscreen) .map-clean-toggle .compact-label,
+  .weather-map-shell:not(.is-fullscreen) .map-fullscreen-toggle .compact-label {
+    display: none;
+  }
+}

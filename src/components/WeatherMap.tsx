@@ -3,14 +3,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FiActivity,
   FiCheck,
+  FiChevronDown,
+  FiChevronUp,
   FiCloud,
   FiCrosshair,
   FiDroplet,
+  FiEye,
+  FiEyeOff,
   FiGlobe,
   FiInfo,
   FiLayers,
   FiMap,
   FiMapPin,
+  FiMaximize2,
+  FiMinimize2,
   FiPause,
   FiPlay,
   FiSun,
@@ -193,70 +199,93 @@ const MapLegendCard = ({
   // Phone: the full legend (two strips, notes, the field strip under lightning) covered half
   // the map (PC review 1 Dec 2026) — start as one compact strip, details one tap away.
   const [compact, setCompact] = useState(() => isCompactMapViewport());
+  const [collapsed, setCollapsed] = useState(false);
   const hasMore = !!(secondaryBands.length || extra || legendNote || note || legend.kind === 'bands');
+  const collapseLabel = collapsed
+    ? (language === 'ar' ? 'إظهار مفتاح الألوان' : 'Expand legend')
+    : (language === 'ar' ? 'طي مفتاح الألوان' : 'Collapse legend');
 
   return (
-    <section className={`map-color-legend glass-card${compact ? ' is-compact' : ''}`} aria-label={title}>
+    <section
+      className={`map-color-legend glass-card${compact && !collapsed ? ' is-compact' : ''}${collapsed ? ' is-collapsed' : ''}`}
+      aria-label={title}
+    >
       <div className="map-color-legend-heading">
         <strong>{title}</strong>
         {unit && <span>{unit}</span>}
-        {isCompactMapViewport() && hasMore && (
-          <button type="button" className="map-legend-more" aria-expanded={!compact} onClick={() => setCompact((c) => !c)}>
-            {compact ? (language === 'ar' ? 'تفاصيل ▾' : 'More ▾') : (language === 'ar' ? 'إخفاء ▴' : 'Less ▴')}
+        <div className="map-legend-actions">
+          {!collapsed && isCompactMapViewport() && hasMore && (
+            <button type="button" className="map-legend-more" aria-expanded={!compact} onClick={() => setCompact((c) => !c)}>
+              {compact ? (language === 'ar' ? 'تفاصيل ▾' : 'More ▾') : (language === 'ar' ? 'إخفاء ▴' : 'Less ▴')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="map-legend-collapse"
+            aria-expanded={!collapsed}
+            aria-label={collapseLabel}
+            title={collapseLabel}
+            onClick={() => setCollapsed((c) => !c)}
+          >
+            {collapsed ? <FiChevronUp /> : <FiChevronDown />}
           </button>
-        )}
+        </div>
       </div>
 
-      {legend.kind === 'bands' && bands.length > 0 && (
+      {!collapsed && (
         <>
-          <LegendStrip bands={bands} label={primaryLabel} />
-          {secondaryBands.length > 0 && (
-            <LegendStrip bands={secondaryBands} label={secondaryLabel} />
+          {legend.kind === 'bands' && bands.length > 0 && (
+            <>
+              <LegendStrip bands={bands} label={primaryLabel} />
+              {secondaryBands.length > 0 && (
+                <LegendStrip bands={secondaryBands} label={secondaryLabel} />
+              )}
+              <details className="map-legend-details">
+                <summary>
+                  {language === 'ar' ? 'عرض جميع الفواصل الدقيقة' : 'Show all exact intervals'}
+                </summary>
+                {primaryLabel && <strong className="map-legend-detail-label">{primaryLabel}</strong>}
+                <LegendBandList bands={bands} />
+                {secondaryBands.length > 0 && (
+                  <>
+                    {secondaryLabel && <strong className="map-legend-detail-label">{secondaryLabel}</strong>}
+                    <LegendBandList bands={secondaryBands} />
+                  </>
+                )}
+              </details>
+            </>
           )}
-          <details className="map-legend-details">
-            <summary>
-              {language === 'ar' ? 'عرض جميع الفواصل الدقيقة' : 'Show all exact intervals'}
-            </summary>
-            {primaryLabel && <strong className="map-legend-detail-label">{primaryLabel}</strong>}
-            <LegendBandList bands={bands} />
-            {secondaryBands.length > 0 && (
-              <>
-                {secondaryLabel && <strong className="map-legend-detail-label">{secondaryLabel}</strong>}
-                <LegendBandList bands={secondaryBands} />
-              </>
-            )}
-          </details>
+
+          {legend.kind === 'image' && legend.imageUrl && (
+            <div className="map-official-legend-image" dir="ltr">
+              <img src={legend.imageUrl} alt={title} />
+            </div>
+          )}
+
+          {legend.kind === 'wind' && (
+            <div className="map-symbol-legend" dir="ltr">
+              <svg viewBox="0 0 120 42" aria-hidden="true">
+                <path d="M18 34 L83 8 M83 8 L108 11 M76 11 L99 17 M68 15 L88 21" />
+              </svg>
+              <span>{language === 'ar' ? 'اتجاه وسرعة الرياح' : 'Wind direction and speed'}</span>
+            </div>
+          )}
+
+          {legend.kind === 'pressure' && (
+            <div className="map-symbol-legend map-pressure-legend" dir="ltr">
+              <span className="map-isobar-sample" />
+              <b>1015 hPa</b>
+            </div>
+          )}
+
+          {extra && extra.legend.kind === 'bands' && (extra.legend.bands?.length ?? 0) > 0 && (
+            <LegendStrip bands={extra.legend.bands ?? []} label={`${extra.title}${(language === 'ar' ? extra.legend.unitAr : extra.legend.unitEn) ? ` (${language === 'ar' ? extra.legend.unitAr : extra.legend.unitEn})` : ''}`} />
+          )}
+
+          {legendNote && <small>{legendNote}</small>}
+          {note && note !== legendNote && <small>{note}</small>}
         </>
       )}
-
-      {legend.kind === 'image' && legend.imageUrl && (
-        <div className="map-official-legend-image" dir="ltr">
-          <img src={legend.imageUrl} alt={title} />
-        </div>
-      )}
-
-      {legend.kind === 'wind' && (
-        <div className="map-symbol-legend" dir="ltr">
-          <svg viewBox="0 0 120 42" aria-hidden="true">
-            <path d="M18 34 L83 8 M83 8 L108 11 M76 11 L99 17 M68 15 L88 21" />
-          </svg>
-          <span>{language === 'ar' ? 'اتجاه وسرعة الرياح' : 'Wind direction and speed'}</span>
-        </div>
-      )}
-
-      {legend.kind === 'pressure' && (
-        <div className="map-symbol-legend map-pressure-legend" dir="ltr">
-          <span className="map-isobar-sample" />
-          <b>1015 hPa</b>
-        </div>
-      )}
-
-      {extra && extra.legend.kind === 'bands' && (extra.legend.bands?.length ?? 0) > 0 && (
-        <LegendStrip bands={extra.legend.bands ?? []} label={`${extra.title}${(language === 'ar' ? extra.legend.unitAr : extra.legend.unitEn) ? ` (${language === 'ar' ? extra.legend.unitAr : extra.legend.unitEn})` : ''}`} />
-      )}
-
-      {legendNote && <small>{legendNote}</small>}
-      {note && note !== legendNote && <small>{note}</small>}
     </section>
   );
 };
@@ -399,7 +428,12 @@ export default function WeatherMap({
   const [aerosolEnabled, setAerosolEnabled] = useState(false);
   const [cyclonesEnabled, setCyclonesEnabled] = useState(false);
   const [lightningEnabled, setLightningEnabled] = useState(false);
-  const [layersOpen, setLayersOpen] = useState(() => !isCompactMapViewport());
+  const [layersOpen, setLayersOpen] = useState(false);
+  const [statusCollapsed, setStatusCollapsed] = useState(false);
+  const [overlaysHidden, setOverlaysHidden] = useState(false);
+  const [hintDismissed, setHintDismissed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [cssFullscreen, setCssFullscreen] = useState(false);
   const [mapReady, setMapReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -870,6 +904,7 @@ export default function WeatherMap({
               source: 'coordinates'
             };
             setPendingLocation(nextLocation);
+            setHintDismissed(true);
             setLayersOpen(false);
             setCreditsOpen(false);
             const source = map?.getSource('selected-location') as GeoJSONSource | undefined;
@@ -878,6 +913,10 @@ export default function WeatherMap({
               geometry: { type: 'Point', coordinates: [nextLocation.lon, nextLocation.lat] },
               properties: { reading: '' }
             });
+          });
+          map.on('dragstart', () => {
+            setLayersOpen(false);
+            setCreditsOpen(false);
           });
           setMapReady(true);
           setLoading(false);
@@ -1971,11 +2010,17 @@ export default function WeatherMap({
           }
         }
       }
-      if (status && status !== observedStatus) { if (observedStatus) resize.unobserve(observedStatus); resize.observe(status); observedStatus = status; }
+      if (status !== observedStatus) {
+        if (observedStatus) resize.unobserve(observedStatus);
+        if (status) resize.observe(status);
+        observedStatus = status;
+      }
       // The «tap any point» hint and the error line sat at a fixed 158/198 px and ran into the
       // source card once it grew to 3–4 lines (preview QA 1 Dec 2026): stack them under the card.
-      if (status) {
-        const below = Math.round(status.getBoundingClientRect().bottom - shell.getBoundingClientRect().top + 8);
+      const toolbar = shell.querySelector('.map-toolbar') as HTMLElement | null;
+      const anchor = status ?? toolbar;
+      if (anchor) {
+        const below = Math.round(anchor.getBoundingClientRect().bottom - shell.getBoundingClientRect().top + 8);
         const hint = shell.querySelector('.map-instruction') as HTMLElement | null;
         const errorLine = shell.querySelector('.map-error') as HTMLElement | null;
         if (hint) hint.style.top = `${below}px`;
@@ -1997,12 +2042,101 @@ export default function WeatherMap({
     return () => { mutation.disconnect(); resize.disconnect(); window.removeEventListener('resize', update); };
   }, []);
 
+  const toggleFullscreen = async () => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    if (document.fullscreenElement === shell) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        setIsFullscreen(false);
+      }
+      return;
+    }
+    if (cssFullscreen) {
+      setCssFullscreen(false);
+      setIsFullscreen(false);
+      return;
+    }
+    if (typeof shell.requestFullscreen === 'function') {
+      try {
+        await shell.requestFullscreen();
+        return;
+      } catch {
+        // Fall back to viewport-fixed fullscreen if Fullscreen API is rejected.
+      }
+    }
+    setCssFullscreen(true);
+    setIsFullscreen(true);
+  };
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      const nativeActive = document.fullscreenElement === shellRef.current;
+      if (nativeActive) {
+        setCssFullscreen(false);
+        setIsFullscreen(true);
+      } else if (!cssFullscreen) {
+        setIsFullscreen(false);
+      }
+      requestAnimationFrame(() => mapRef.current?.resize());
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, [cssFullscreen]);
+
+  useEffect(() => {
+    if (!cssFullscreen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    requestAnimationFrame(() => mapRef.current?.resize());
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      requestAnimationFrame(() => mapRef.current?.resize());
+    };
+  }, [cssFullscreen]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (cssFullscreen) {
+        setCssFullscreen(false);
+        setIsFullscreen(false);
+        return;
+      }
+      if (layersOpen) setLayersOpen(false);
+      if (creditsOpen) setCreditsOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cssFullscreen, layersOpen, creditsOpen]);
+
   const cancelPendingLocation = () => {
     setPendingLocation(null);
   };
 
+  const layerLoadingActive = (fieldLoading || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)) && field !== 'none';
+  const cleanToggleLabel = overlaysHidden
+    ? (language === 'ar' ? 'إظهار البطاقات' : 'Show cards')
+    : (language === 'ar' ? 'إخفاء البطاقات' : 'Hide cards');
+  const fullscreenToggleLabel = isFullscreen
+    ? (language === 'ar' ? 'إنهاء ملء الشاشة' : 'Exit fullscreen')
+    : (language === 'ar' ? 'ملء الشاشة' : 'Fullscreen');
+  const statusToggleLabel = statusCollapsed
+    ? (language === 'ar' ? 'إظهار تفاصيل المصدر والزمن' : 'Expand source and time')
+    : (language === 'ar' ? 'طي بطاقة المصدر والزمن' : 'Collapse source and time');
+
   return (
-    <div className="weather-map-shell" ref={shellRef}>
+    <div
+      className={[
+        'weather-map-shell',
+        isFullscreen ? 'is-fullscreen' : '',
+        cssFullscreen ? 'is-css-fullscreen' : '',
+        layersOpen ? 'has-layers-open' : '',
+        overlaysHidden ? 'is-clean-view' : ''
+      ].filter(Boolean).join(' ')}
+      ref={shellRef}
+    >
       <div className="map-toolbar glass-card">
         <div className="projection-switch">
           <button
@@ -2020,7 +2154,14 @@ export default function WeatherMap({
             <FiGlobe /> {t.globe}
           </button>
         </div>
-        <button type="button" className="layers-toggle" aria-label={t.layers} onClick={() => setLayersOpen((value) => !value)}>
+        <button
+          type="button"
+          className={`layers-toggle${layersOpen ? ' active' : ''}`}
+          aria-label={t.layers}
+          aria-expanded={layersOpen}
+          title={t.layers}
+          onClick={() => setLayersOpen((value) => !value)}
+        >
           <FiLayers /> <span className="compact-label">{t.layers}</span>
         </button>
         <button
@@ -2028,6 +2169,7 @@ export default function WeatherMap({
           className="map-live-button"
           aria-label={locating ? t.locating : t.liveLocation}
           aria-busy={locating}
+          title={locating ? t.locating : t.liveLocation}
           disabled={locating}
           onClick={onUseCurrentLocation}
         >
@@ -2038,6 +2180,7 @@ export default function WeatherMap({
           type="button"
           className="map-center-button"
           aria-label={location.name}
+          title={location.name}
           onClick={() => {
             setPendingLocation(null);
             mapRef.current?.flyTo({ center: [location.lon, location.lat], zoom: 7 });
@@ -2047,12 +2190,48 @@ export default function WeatherMap({
         </button>
         <button
           type="button"
-          className="map-credits-toggle"
+          className={`map-credits-toggle${creditsOpen ? ' active' : ''}`}
           aria-label={creditsOpen ? t.hideMapCredits : t.mapCredits}
           aria-expanded={creditsOpen}
+          title={creditsOpen ? t.hideMapCredits : t.mapCredits}
           onClick={() => setCreditsOpen((value) => !value)}
         >
           <FiInfo /> <span className="compact-label">{t.mapCredits}</span>
+        </button>
+        <button
+          type="button"
+          className={`map-clean-toggle${overlaysHidden ? ' active' : ''}`}
+          aria-label={cleanToggleLabel}
+          aria-pressed={overlaysHidden}
+          title={cleanToggleLabel}
+          onClick={() => {
+            setOverlaysHidden((value) => {
+              const next = !value;
+              if (next) {
+                setLayersOpen(false);
+                setCreditsOpen(false);
+              }
+              return next;
+            });
+          }}
+        >
+          {overlaysHidden ? <FiEye /> : <FiEyeOff />}
+          <span className="compact-label">{cleanToggleLabel}</span>
+        </button>
+        <button
+          type="button"
+          className={`map-fullscreen-toggle${isFullscreen ? ' active' : ''}`}
+          aria-label={fullscreenToggleLabel}
+          aria-pressed={isFullscreen}
+          title={fullscreenToggleLabel}
+          onClick={toggleFullscreen}
+        >
+          {isFullscreen ? <FiMinimize2 /> : <FiMaximize2 />}
+          <span className="compact-label">
+            {isFullscreen
+              ? (language === 'ar' ? 'تصغير' : 'Exit')
+              : (language === 'ar' ? 'ملء الشاشة' : 'Fullscreen')}
+          </span>
         </button>
       </div>
 
@@ -2069,6 +2248,17 @@ export default function WeatherMap({
 
       {layersOpen && (
         <aside className="map-layers-panel glass-card">
+          <div className="map-layers-header">
+            <strong>{t.layers}</strong>
+            <button
+              type="button"
+              className="map-panel-close"
+              aria-label={language === 'ar' ? 'إغلاق طبقات الخريطة' : 'Close map layers'}
+              onClick={() => setLayersOpen(false)}
+            >
+              <FiX />
+            </button>
+          </div>
           <div className="map-layer-section">
             <strong>{language === 'ar' ? 'مصدر التوقعات (الموقع والخريطة)' : 'Forecast source (location and map)'}</strong>
             <div className="map-model-options">
@@ -2163,7 +2353,7 @@ export default function WeatherMap({
 
       <div className="weather-map" ref={containerRef} />
 
-      {activeMapLegend && activeLegendTitle && !pendingLocation && (
+      {!overlaysHidden && activeMapLegend && activeLegendTitle && !pendingLocation && (
         <MapLegendCard
           language={language}
           legend={activeMapLegend}
@@ -2210,24 +2400,45 @@ export default function WeatherMap({
         </div>
       )}
 
-      {!pendingLocation && (
-        <div className="map-status glass-card">
-          <div>
-            <span>{language === 'ar' ? 'المصدر' : 'Source'}</span>
-            <strong>{mapSourceLabel}</strong>
-            {alsoDrawnText && <small className="map-source-notice map-source-also">{alsoDrawnText}</small>}
-            {sourceNoticeText && <small className="map-source-notice">{sourceNoticeText}</small>}
-            {(fieldLoading || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)) && field !== 'none' && (
-              <small className="map-source-notice map-field-loading"><span className="mini-loader" />{language === 'ar' ? 'جاري تحميل الطبقة…' : 'Loading the layer…'}</small>
-            )}
-          </div>
-          <div>
-            <span>{language === 'ar' ? 'الزمن' : 'Time'}</span>
-            <strong>
-              {mapTimeText}
-            </strong>
-          </div>
-          <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>
+      {!overlaysHidden && !pendingLocation && (
+        <div className={`map-status glass-card${statusCollapsed ? ' is-collapsed' : ''}`}>
+          {statusCollapsed ? (
+            <div className="map-status-collapsed-summary">
+              {layerLoadingActive && <span className="mini-loader" />}
+              <strong>{location.name}</strong>
+              <span>·</span>
+              <span>{mapTimeText}</span>
+            </div>
+          ) : (
+            <>
+              <div>
+                <span>{language === 'ar' ? 'المصدر' : 'Source'}</span>
+                <strong>{mapSourceLabel}</strong>
+                {alsoDrawnText && <small className="map-source-notice map-source-also">{alsoDrawnText}</small>}
+                {sourceNoticeText && <small className="map-source-notice">{sourceNoticeText}</small>}
+                {layerLoadingActive && (
+                  <small className="map-source-notice map-field-loading"><span className="mini-loader" />{language === 'ar' ? 'جاري تحميل الطبقة…' : 'Loading the layer…'}</small>
+                )}
+              </div>
+              <div>
+                <span>{language === 'ar' ? 'الزمن' : 'Time'}</span>
+                <strong>
+                  {mapTimeText}
+                </strong>
+              </div>
+              <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>
+            </>
+          )}
+          <button
+            type="button"
+            className="map-status-toggle"
+            aria-expanded={!statusCollapsed}
+            aria-label={statusToggleLabel}
+            title={statusToggleLabel}
+            onClick={() => setStatusCollapsed((value) => !value)}
+          >
+            {statusCollapsed ? <FiChevronDown /> : <FiChevronUp />}
+          </button>
         </div>
       )}
 
@@ -2279,7 +2490,20 @@ export default function WeatherMap({
       </div>
       )}
 
-      <div className="map-instruction"><FiMapPin /> {t.selectOnMap}</div>
+      {!overlaysHidden && !hintDismissed && !pendingLocation && (
+        <div className="map-instruction">
+          <FiMapPin />
+          <span>{t.selectOnMap}</span>
+          <button
+            type="button"
+            className="map-instruction-close"
+            aria-label={language === 'ar' ? 'إغلاق التلميح' : 'Dismiss hint'}
+            onClick={() => setHintDismissed(true)}
+          >
+            <FiX />
+          </button>
+        </div>
+      )}
       {error && <div className="map-error">{error}</div>}
     </div>
   );
