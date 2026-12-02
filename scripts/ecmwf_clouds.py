@@ -48,41 +48,37 @@ def fetch(url: str, headers: dict | None = None, timeout: int = 60) -> bytes:
         return response.read()
 
 
-def stream_of(hour: int) -> str:
-    # 00/12 UTC runs are "oper"; 06/18 UTC runs are "scda" (to +90 h).
-    return "oper" if hour in (0, 12) else "scda"
-
-
-def index_url(run: dt.datetime, step: int) -> str:
+def index_url(run: dt.datetime, step: int, stream: str) -> str:
     day = run.strftime("%Y%m%d")
     hh = run.strftime("%H")
-    stream = stream_of(run.hour)
     return f"{BASE}/{day}/{hh}z/ifs/0p25/{stream}/{day}{hh}0000-{step}h-{stream}-fc.index"
 
 
-def tcc_range(run: dt.datetime, step: int) -> tuple[str, int, int] | None:
+def tcc_range(run: dt.datetime, step: int, stream: str) -> tuple[str, int, int] | None:
+    url = index_url(run, step, stream)
     try:
-        text = fetch(index_url(run, step)).decode()
+        text = fetch(url).decode()
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
         return None
     for line in text.splitlines():
         entry = json.loads(line)
         if entry.get("param") == "tcc":
-            return index_url(run, step).replace(".index", ".grib2"), entry["_offset"], entry["_length"]
+            return url.replace(".index", ".grib2"), entry["_offset"], entry["_length"]
     return None
 
 
-def newest_complete_run(now: dt.datetime) -> tuple[dt.datetime, list[int]]:
+def newest_complete_run(now: dt.datetime) -> tuple[dt.datetime, str, list[int]]:
     """Newest run (00/06/12/18 UTC) whose tcc exists for every step we need."""
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
     for back in range(0, 8):
         run = start - dt.timedelta(hours=6 * back)
-        last_step = 90 if stream_of(run.hour) == "scda" else 96
-        steps = [s for s in STEPS if s <= last_step]
-        # The last step is published last: if it is there, the run is complete.
-        if tcc_range(run, steps[-1]) and tcc_range(run, steps[0]):
-            return run, steps
+        for stream in ("oper", "scda"):
+            last_step = 90 if stream == "scda" else 96
+            steps = [s for s in STEPS if s <= last_step]
+            # The last step is published last: if it is there, the run is complete.
+            if tcc_range(run, steps[-1], stream) and tcc_range(run, steps[0], stream):
+                return run, stream, steps
     raise SystemExit("no complete ECMWF run found in the last 48 h")
 
 
@@ -168,7 +164,7 @@ def main() -> int:
             with open(path) as handle:
                 previous = json.load(handle)
     now = dt.datetime.now(dt.timezone.utc)
-    run, steps = newest_complete_run(now)
+    run, stream, steps = newest_complete_run(now)
     run_iso = run.strftime("%Y-%m-%dT%H:%M:%SZ")
     if previous and previous.get("run") == run_iso:
         print(f"run {run_iso} already published")
@@ -177,7 +173,7 @@ def main() -> int:
     rgb, alpha = palette()
     frames = []
     for step in steps:
-        found = tcc_range(run, step)
+        found = tcc_range(run, step, stream)
         if not found:
             raise SystemExit(f"tcc missing for step {step}")
         url, offset, length = found
