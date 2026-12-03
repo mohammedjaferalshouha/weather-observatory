@@ -1195,7 +1195,7 @@ export default function WeatherMap({
     map.on('sourcedata', check);
     map.on('idle', check);
     return () => { map.off('sourcedata', check); map.off('idle', check); };
-  }, [mapReady, field, forecastHour, tileRaster]);
+  }, [mapReady, field, forecastHour, tileRaster, useShaderField]);
 
   // DWD tiles / satellite observation / whole-world ECMWF image for the selected field.
   const observedCloudsTileUrl = tileRaster?.observedClouds && Object.keys(satTimes).length
@@ -1291,10 +1291,17 @@ export default function WeatherMap({
     const cached = getCachedGlobalGridImage(cloudManifest, globalGridFile);
     let cancelled = false;
 
+    const prefetchNext = () => {
+      const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
+      if (shaderMainField === 'clouds' && nextHour === 0) return;
+      prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), shaderMainField);
+    };
+
     if (cached) {
       shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
       prevShaderFieldRef.current = shaderMainField;
       setShaderFieldLoading(false);
+      prefetchNext();
     } else {
       if (prevShaderFieldRef.current !== shaderMainField) {
         shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
@@ -1306,6 +1313,7 @@ export default function WeatherMap({
           shader.setState({ field: shaderMainField, image, imageKey, opacity });
           prevShaderFieldRef.current = shaderMainField;
           setShaderFieldLoading(false);
+          prefetchNext();
         })
         .catch(() => {
           if (cancelled) return;
@@ -1314,16 +1322,6 @@ export default function WeatherMap({
           setShaderFailed(true);
         });
     }
-
-    // Prefetch next steps so timeline stepping / playback stays instant.
-    const nextSteps = [
-      futureHours[(forecastHourIndex + 1) % futureHours.length],
-      futureHours[(forecastHourIndex + 2) % futureHours.length]
-    ];
-    nextSteps.forEach((hour) => {
-      if (shaderMainField === 'clouds' && hour === 0) return;
-      prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, hour), shaderMainField);
-    });
 
     return () => { cancelled = true; };
   }, [cloudManifest, field, forecastHourIndex, globalGridFile, mapReady, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
@@ -1977,13 +1975,21 @@ export default function WeatherMap({
       const imageKey = `${cloudManifest.run}:${gridBFile}`;
       const cached = getCachedGlobalGridImage(cloudManifest, gridBFile);
       let cancelled = false;
+      const prefetchNextCape = () => {
+        const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
+        if (nextHour > 0) {
+          prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape');
+        }
+      };
       if (cached) {
         capeShader.setState({ field: 'cape', image: cached, imageKey, opacity: 0.85 });
+        prefetchNextCape();
       } else {
         loadGlobalGridImage(cloudManifest, gridBFile)
           .then((image) => {
             if (cancelled) return;
             capeShader.setState({ field: 'cape', image, imageKey, opacity: 0.85 });
+            prefetchNextCape();
           })
           .catch(() => {
             if (cancelled) return;
@@ -1992,10 +1998,6 @@ export default function WeatherMap({
               setImage(globalFileUrl(cloudManifest, globalCapeFrame.cape), cloudImageCoordinates(cloudManifest));
             }
           });
-      }
-      const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
-      if (nextHour > 0) {
-        prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape');
       }
       return () => { cancelled = true; };
     }
