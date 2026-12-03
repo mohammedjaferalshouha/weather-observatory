@@ -974,10 +974,16 @@ export async function renderMtgDustTile(
     ) / DEG;
   if (minAngle >= 78) return emptyTileBuffer();
 
-  const bitmap = await loadImage(
-    eumetsatUrl("mtg_fd:rgb_dust", bbox, size, time),
-    signal,
-  );
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await loadImage(
+      eumetsatUrl("mtg_fd:rgb_dust", bbox, size, time),
+      signal,
+    );
+  } catch (error) {
+    if ((error as Error)?.name === "AbortError") throw error;
+    return emptyTileBuffer();
+  }
   if (!bitmap) return emptyTileBuffer();
 
   const canvas = new OffscreenCanvas(size, size);
