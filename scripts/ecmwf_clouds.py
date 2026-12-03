@@ -16,7 +16,7 @@ HTTP Range requests, and publishes static web-ready layers to the `cloud-data` b
   - msl_tracks.json  : global L/H centre tracks across the forecast
   - grid_a_XXX.png   : raw RGB 1440×721 grid (R: 2m temp, G: 2m RH, B: total cloud cover)
   - grid_b_XXX.png   : raw RGB 1440×721 grid (R: 6h rain log, G: 10m wind sqrt, B: CAPE sqrt)
-  - grid_c_XXX.png   : raw RGB 1440×721 grid (R: GEFS Dust AOD log, G: DWD UV index linear, B: 0)
+  - grid_c_XXX.png   : raw RGB 1440×721 grid (R: GEFS Dust AOD log, G: DWD UV index linear, B: GEFS Total Aerosol AOD log)
   - sat_world.webp   : verified 2048×2048 Web Mercator 5-satellite global mosaic (hybrid base)
   - sat_clouds_world.webp : verified 2048×2048 observed satellite cloud veil (hybrid base)
   - manifest.json    : backwards-compatible index (keeps `file` = tcc_XXX.png)
@@ -55,7 +55,7 @@ SIZE = 1440  # 0.25° per pixel along the equator
 SAT_SIZE = 2048  # zoom 3 (8×8 tiles of 256 px) global satellite mosaic
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 4
+FIELDS_VERSION = 5
 
 # Raw numeric RGB grid encoding ranges (native 0.25° 1440×721 grid, +90° to -90°).
 TEMP_MIN = -65.0
@@ -691,40 +691,51 @@ def gefs_find_run(now: dt.datetime) -> dt.datetime | None:
     return None
 
 
-def gefs_fetch_dust_step(run: dt.datetime, step: int) -> np.ndarray | None:
-    """Fetch 550 nm Dust dry AOTK (entire atmosphere, 0.25° global 1440×721) via HTTP Range."""
-    idx_u = gefs_idx_url(run, step)
-    try:
-        lines = fetch(idx_u, timeout=30).decode("utf-8", errors="replace").splitlines()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
-        return None
-    start_byte: int | None = None
-    end_byte: int | None = None
+def _gefs_find_range(lines: list[str], aerosol_key: str) -> tuple[int, int | None] | None:
     for idx, line in enumerate(lines):
         parts = line.split(":")
         if (
             len(parts) >= 7
             and parts[3] == "AOTK"
             and "entire atmosphere" in parts[4]
-            and "aerosol=Dust dry" in line
+            and f"aerosol={aerosol_key}" in line
             and "5.45e-07" in line
         ):
             start_byte = int(parts[1])
+            end_byte: int | None = None
             for nxt in lines[idx + 1 :]:
                 if nxt.strip():
                     end_byte = int(nxt.split(":")[1]) - 1
                     break
-            break
-    if start_byte is None:
-        return None
-    grib_u = idx_u[:-4]  # strip .idx
-    range_hdr = f"bytes={start_byte}-{end_byte}" if end_byte is not None else f"bytes={start_byte}-"
+            return start_byte, end_byte
+    return None
+
+
+def gefs_fetch_aerosols_step(
+    run: dt.datetime, step: int
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Fetch 550 nm Dust dry & Total aerosol AOTK (0.25° global 1440×721) via HTTP Range."""
+    idx_u = gefs_idx_url(run, step)
     try:
-        grib = fetch(grib_u, {"Range": range_hdr}, timeout=60)
-        return np.maximum(0.0, np.nan_to_num(decode(grib), nan=0.0))
-    except Exception as exc:
-        print(f"warning: GEFS dust step f{step:03d} failed: {exc}", file=sys.stderr)
-        return None
+        lines = fetch(idx_u, timeout=30).decode("utf-8", errors="replace").splitlines()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+        return None, None
+    grib_u = idx_u[:-4]  # strip .idx
+
+    def grab(aerosol_key: str) -> np.ndarray | None:
+        br = _gefs_find_range(lines, aerosol_key)
+        if br is None:
+            return None
+        start_byte, end_byte = br
+        range_hdr = f"bytes={start_byte}-{end_byte}" if end_byte is not None else f"bytes={start_byte}-"
+        try:
+            grib = fetch(grib_u, {"Range": range_hdr}, timeout=60)
+            return np.maximum(0.0, np.nan_to_num(decode(grib), nan=0.0))
+        except Exception as exc:
+            print(f"warning: GEFS {aerosol_key} step f{step:03d} failed: {exc}", file=sys.stderr)
+            return None
+
+    return grab("Dust dry"), grab("Total aerosol")
 
 
 # ---------------------------------------------------------------- DWD WCS global UV (0.25°, daily)
@@ -1368,7 +1379,7 @@ def main() -> int:
 
     gefs_run = gefs_find_run(now)
     gefs_run_iso = gefs_run.strftime("%Y-%m-%dT%H:%M:%SZ") if gefs_run else None
-    gefs_cache: dict[int, np.ndarray | None] = {}
+    gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
     print(f"GEFS aerosols run: {gefs_run_iso or 'unavailable'}")
     uv_days = fetch_dwd_uv_days()
     sorted_uv_days = sorted(uv_days.keys())
@@ -1395,15 +1406,15 @@ def main() -> int:
                 raw_h = (valid_dt - gefs_run).total_seconds() / 3600.0
                 gefs_step = max(0, min(120, int(round(raw_h / 3.0)) * 3))
                 if gefs_step not in gefs_cache:
-                    gefs_fut = pool.submit(gefs_fetch_dust_step, gefs_run, gefs_step)
+                    gefs_fut = pool.submit(gefs_fetch_aerosols_step, gefs_run, gefs_step)
 
             data = {param: fut.result() for param, fut in futures.items()}
             if gefs_step is not None:
                 if gefs_fut is not None:
                     gefs_cache[gefs_step] = gefs_fut.result()
-                dust_aod = gefs_cache.get(gefs_step)
+                dust_aod, total_aod = gefs_cache.get(gefs_step, (None, None))
             else:
-                dust_aod = None
+                dust_aod, total_aod = None, None
 
             if "tcc" not in data:
                 raise SystemExit(f"tcc missing for step {step}")
@@ -1551,7 +1562,7 @@ def main() -> int:
                     uv_day_used = sorted_uv_days[-1]
                 uv_arr = uv_days[uv_day_used]
 
-            if dust_aod is not None or uv_arr is not None:
+            if dust_aod is not None or uv_arr is not None or total_aod is not None:
                 r_c = (
                     encode_u8(
                         np.log1p(np.clip(np.nan_to_num(dust_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE)
@@ -1565,11 +1576,21 @@ def main() -> int:
                     if uv_arr is not None and uv_arr.shape == tcc.shape
                     else zeros_u8
                 )
+                b_c = (
+                    encode_u8(
+                        np.log1p(np.clip(np.nan_to_num(total_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE)
+                        / DUST_LOG_DENOM
+                    )
+                    if total_aod is not None and total_aod.shape == tcc.shape
+                    else zeros_u8
+                )
                 grid_c_name = f"grid_c_{step:03d}.png"
-                save_rgb_png(r_c, g_c, zeros_u8, os.path.join(out, grid_c_name))
+                save_rgb_png(r_c, g_c, b_c, os.path.join(out, grid_c_name))
                 frame["gridC"] = grid_c_name
                 if dust_aod is not None and dust_aod.shape == tcc.shape:
                     frame["hasDust"] = True
+                if total_aod is not None and total_aod.shape == tcc.shape:
+                    frame["hasAerosol"] = True
                 if uv_day_used:
                     frame["uvDay"] = uv_day_used
 

@@ -161,12 +161,13 @@ const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1
 
 /** Notice for fields/overlays that have one source only and don't follow the model buttons. */
 export function singleSourceNotice(
-  kind: 'uv' | 'dust' | 'dustGlobal' | 'satellite' | 'polarSatellite' | 'radar' | 'cloudsNow' | 'lightningNow',
+  kind: 'uv' | 'dust' | 'dustGlobal' | 'aerosolGlobal' | 'satellite' | 'polarSatellite' | 'radar' | 'cloudsNow' | 'lightningNow',
   source: ForecastSource
 ): Notice | undefined {
   const selected = isModel(source);
   if (kind === 'uv') return { ar: 'للأشعة مصدر واحد (الأرصاد الألمانية)، ولا تتغير مع زر النموذج', en: 'UV has a single source (DWD) and does not follow the model buttons' };
   if (kind === 'dustGlobal') return { ar: 'الغبار العالمي من نموذج GEFS (NOAA · دقة 0.25°)، ولا يتغير مع زر النموذج', en: 'Global dust comes from NOAA GEFS-Aerosols (0.25°) and does not follow the model buttons' };
+  if (kind === 'aerosolGlobal') return { ar: 'إجمالي الهباء الجوي العالمي (غبار ودخان وملوثات) من نموذج GEFS (NOAA · دقة 0.25°)، ولا يتغير مع زر النموذج', en: 'Global total aerosols (dust, smoke, haze) come from NOAA GEFS-Aerosols (0.25°) and do not follow the model buttons' };
   if (kind === 'dust') return { ar: 'الغبار المرصود من القمر الصناعي Meteosat-12، ولا يتغير مع زر النموذج', en: 'Observed dust comes from Meteosat-12 and does not follow the model buttons' };
   if (kind === 'satellite') return { ar: 'صورة حقيقية من الأقمار الصناعية، ولا تتغير مع زر النموذج', en: 'Real satellite image; does not follow the model buttons' };
   if (kind === 'polarSatellite') return { ar: 'صور يومية من القمر القطبي (ناسا VIIRS)، وتغطي القطبين والعالم', en: 'Daily polar-orbiting imagery (NASA VIIRS) covering both poles and the globe' };

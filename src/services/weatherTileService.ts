@@ -384,6 +384,35 @@ export const globalDustLegend: MapLegend = {
   )
 };
 
+export const globalAerosolLegend: MapLegend = {
+  kind: 'bands',
+  unitAr: 'عمق بصري للهباء الجوي (AOD 550 نانومتر)',
+  unitEn: 'Total aerosol optical depth (AOD 550 nm)',
+  bands: makeBands(
+    ['#B8DDF2', '#7EC4CF', '#E8C65B', '#E07A2F', '#B8293D', '#6E146B', '#330742'],
+    ['0.12', '0.24', '0.45', '0.8', '1.35', '2.2', '3.5+']
+  )
+};
+
+export function globalAerosolRaster(runTime?: string, validTime?: string): WeatherRasterLayer {
+  return {
+    legend: globalAerosolLegend,
+    attribution: 'NOAA GEFS-Aerosols · 0.25° global',
+    labelAr: 'إجمالي الهباء الجوي العالمي (غبار ودخان وملوثات) · NOAA GEFS · دقة 0.25°',
+    labelEn: 'Global total aerosols (dust, smoke, haze) · NOAA GEFS · 0.25°',
+    maxZoom: 10,
+    noteAr: 'عمق بصري لإجمالي الهباء الجوي (غبار، دخان حرائق، عوالق وملوثات) للعالم كله كل 3 ساعات',
+    noteEn: 'Total aerosol optical depth (dust, wildfire smoke, haze and pollutants) globally every 3 hours',
+    opacity: 0.78,
+    runTime,
+    supportsForecast: true,
+    tileSize: 512,
+    tileUrl: '',
+    timeKind: 'instant',
+    validTime
+  };
+}
+
 const dustLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'رصد بالألوان (وليس أرقامًا)',

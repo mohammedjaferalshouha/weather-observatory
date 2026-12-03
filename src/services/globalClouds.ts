@@ -26,6 +26,7 @@ export interface CloudFrame {
   gridB?: string;
   gridC?: string;
   hasDust?: boolean;
+  hasAerosol?: boolean;
   uvDay?: string;
 }
 
