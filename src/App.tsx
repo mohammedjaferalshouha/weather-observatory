@@ -787,6 +787,42 @@ function App() {
       )
     : null;
 
+  const mapSection = (
+    <section className="content-section map-section" id="map">
+      <div className="section-heading">
+        <div><span>{t.mapTagline}</span><h2>{t.weatherMap}</h2></div>
+        <small>{t.selectOnMap}</small>
+      </div>
+      {!mapActivated ? (
+        <button type="button" className="map-launcher glass-card" onClick={() => setMapActivated(true)}>
+          <span><FiGlobe /><FiMap /></span>
+          <strong>{language === 'ar' ? 'تشغيل الخريطة العالمية التفاعلية' : 'Launch the global interactive map'}</strong>
+          <small>
+            {language === 'ar'
+              ? 'خريطة مسطحة وكرة أرضية وطبقات الطقس والنماذج، وتُحمّل عند الطلب للحفاظ على سرعة الهاتف'
+              : 'Flat map, globe, weather layers and models, loaded on demand for mobile speed'}
+          </small>
+        </button>
+      ) : (
+        <Suspense fallback={<div className="map-loading glass-card"><div className="weather-loader"><i /><i /><i /></div><span>{t.mapLoading}</span></div>}>
+          <WeatherMap
+            language={language}
+            location={location}
+            forecastSource={forecastSource}
+            customBlendModels={customBlendModels}
+            onForecastSourceChange={setForecastSource}
+            onUseCurrentLocation={useMyLocation}
+            locating={locating}
+            onLocationSelect={(nextLocation) => {
+              loadLocation(nextLocation);
+              window.setTimeout(() => document.querySelector('#overview')?.scrollIntoView({ behavior: 'smooth' }), 80);
+            }}
+          />
+        </Suspense>
+      )}
+    </section>
+  );
+
   return (
     <div className={`app theme-${theme}`}>
       <WeatherScene theme={theme} reducedMotion={settings.reducedMotion} />
@@ -849,11 +885,14 @@ function App() {
         )}
 
         {error && !loading && (
-          <section className="error-state">
-            <WiCloudy />
-            <h2>{error}</h2>
-            <button type="button" onClick={() => loadLocation(location)}><FiRefreshCw /> {t.retry}</button>
-          </section>
+          <>
+            <section className="error-state">
+              <WiCloudy />
+              <h2>{error}</h2>
+              <button type="button" onClick={() => loadLocation(location)}><FiRefreshCw /> {t.retry}</button>
+            </section>
+            {!(current && primary && today && todayForecast) && mapSection}
+          </>
         )}
 
         {!loading && current && primary && today && todayForecast && (
@@ -1271,39 +1310,7 @@ function App() {
               </div>
             </section>
 
-            <section className="content-section map-section" id="map">
-              <div className="section-heading">
-                <div><span>{t.mapTagline}</span><h2>{t.weatherMap}</h2></div>
-                <small>{t.selectOnMap}</small>
-              </div>
-              {!mapActivated ? (
-                <button type="button" className="map-launcher glass-card" onClick={() => setMapActivated(true)}>
-                  <span><FiGlobe /><FiMap /></span>
-                  <strong>{language === 'ar' ? 'تشغيل الخريطة العالمية التفاعلية' : 'Launch the global interactive map'}</strong>
-                  <small>
-                    {language === 'ar'
-                      ? 'خريطة مسطحة وكرة أرضية وطبقات الطقس والنماذج، وتُحمّل عند الطلب للحفاظ على سرعة الهاتف'
-                      : 'Flat map, globe, weather layers and models, loaded on demand for mobile speed'}
-                  </small>
-                </button>
-              ) : (
-                <Suspense fallback={<div className="map-loading glass-card"><div className="weather-loader"><i /><i /><i /></div><span>{t.mapLoading}</span></div>}>
-                  <WeatherMap
-                    language={language}
-                    location={location}
-                    forecastSource={forecastSource}
-                    customBlendModels={customBlendModels}
-                    onForecastSourceChange={setForecastSource}
-                    onUseCurrentLocation={useMyLocation}
-                    locating={locating}
-                    onLocationSelect={(nextLocation) => {
-                      loadLocation(nextLocation);
-                      window.setTimeout(() => document.querySelector('#overview')?.scrollIntoView({ behavior: 'smooth' }), 80);
-                    }}
-                  />
-                </Suspense>
-              )}
-            </section>
+            {mapSection}
 
             <section className="content-section" id="details">
               <div className="section-heading">
