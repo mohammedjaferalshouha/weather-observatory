@@ -2386,6 +2386,10 @@ main {
   z-index: 9999;
 }
 
+body.map-css-fullscreen main {
+  z-index: 9999;
+}
+
 .weather-map-shell.is-fullscreen .map-layers-panel {
   max-height: calc(100dvh - 168px);
 }
@@ -2469,15 +2473,10 @@ main {
   position: absolute;
   z-index: 8;
   top: 84px;
-  inset-inline-start: 50%;
-  width: min(460px, calc(100% - 32px));
+  inset-inline-start: 16px;
+  width: min(420px, calc(100% - 32px));
   padding: 14px 16px;
-  transform: translateX(-50%);
   border-radius: 14px;
-}
-
-[dir="rtl"] .map-credits-popover {
-  transform: translateX(50%);
 }
 
 .map-credits-popover p {
@@ -2831,6 +2830,16 @@ main {
 
 .map-legend-series {
   margin-top: 8px;
+}
+
+.map-legend-extra-block {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255,255,255,.1);
+}
+
+.map-legend-extra-block > .map-legend-series:first-child {
+  margin-top: 0;
 }
 
 .map-legend-series-label,
@@ -4400,6 +4409,7 @@ footer > p {
   cursor: pointer;
 }
 .map-color-legend.is-compact .map-legend-details,
+.map-color-legend.is-compact .map-legend-extra-block,
 .map-color-legend.is-compact small,
 .map-color-legend.is-compact .map-legend-series ~ .map-legend-series,
 .map-color-legend.is-compact .map-symbol-legend ~ .map-legend-series { display: none; }

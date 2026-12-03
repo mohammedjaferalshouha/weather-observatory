@@ -262,8 +262,8 @@ export function weatherRasterForField(
         unitAr: 'عقدة',
         unitEn: 'kn'
       },
-      noteAr: 'الريشة تشير لجهة حركة الريح، وكل خط طويل على الذيل = 10 عقدة، القصير = 5، والمثلث = 50 (العقدة ≈ 1.85 كم/س)',
-      noteEn: 'The barb points where the wind blows; long feather = 10 kn, short = 5, flag = 50 (1 kn ≈ 1.85 km/h)',
+      noteAr: 'رياح من الأرصاد الألمانية',
+      noteEn: 'Wind from DWD',
       opacity: 0.92,
       tileUrl: icon
         ? dwdTile(layer, 'icon_reg025_fd_sl_uv10m_wmc_windbarbs', forecastHour)
