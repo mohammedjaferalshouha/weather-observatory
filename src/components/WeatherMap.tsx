@@ -2474,8 +2474,21 @@ export default function WeatherMap({
     }
     if (typeof shell.requestFullscreen === 'function') {
       try {
-        await shell.requestFullscreen();
-        if (document.fullscreenElement === shell) return;
+        await Promise.race([
+          shell.requestFullscreen(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 180))
+        ]);
+        const rect = shell.getBoundingClientRect();
+        if (
+          document.fullscreenElement === shell
+          && rect.width >= window.innerWidth - 4
+          && rect.height >= window.innerHeight - 4
+        ) {
+          return;
+        }
+        if (document.fullscreenElement === shell) {
+          await document.exitFullscreen().catch(() => undefined);
+        }
       } catch {
         // Fall back to viewport-fixed fullscreen if Fullscreen API is rejected or ignored.
       }
@@ -2503,12 +2516,14 @@ export default function WeatherMap({
     if (!cssFullscreen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    document.body.classList.add('map-css-fullscreen');
     const resizeNow = () => mapRef.current?.resize();
     requestAnimationFrame(resizeNow);
     const t = window.setTimeout(resizeNow, 120);
     return () => {
       window.clearTimeout(t);
       document.body.style.overflow = previousOverflow;
+      document.body.classList.remove('map-css-fullscreen');
       requestAnimationFrame(resizeNow);
       window.setTimeout(resizeNow, 120);
     };
@@ -2679,8 +2694,8 @@ export default function WeatherMap({
           <strong>{t.mapCredits}</strong>
           <p>
             {language === 'ar'
-              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول الطقس: الأرصاد الألمانية (ICON/AICON)، أو النموذج المختار (ECMWF، GFS، ICON، GEM، JMA) عبر أوبن ميتيو · الضغط ومسارات المنخفضات واحتمال العواصف: النموذج المختار (ECMWF للتجميع) عبر أوبن ميتيو · توقع الغيوم للعالم كله: بيانات ECMWF المفتوحة (CC-BY 4.0) · قراءات المواقع: أوبن ميتيو · الرادار: رين فيور · القمر الصناعي والغيوم المرصودة: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · الغبار والبروق: © يومتسات 2026 (Meteosat-12) · الأعاصير: نظام الإنذار العالمي'
-              : 'Base map: open map data · Weather fields: DWD (ICON/AICON) or the selected model (ECMWF, GFS, ICON, GEM, JMA) via Open-Meteo · Pressure, low tracks and thunderstorm potential: the selected model (ECMWF for the blend) via Open-Meteo · Whole-world cloud forecast: ECMWF open data (CC-BY 4.0) · Point readings: Open-Meteo · Radar: RainViewer · Satellite and observed clouds: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Dust and lightning: © EUMETSAT 2026 (Meteosat-12) · Cyclones: GDACS'}
+              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول التوقع العالمية (الحرارة، الهطول، الغيوم، الرياح، الرطوبة، الضغط ومسارات المنخفضات، احتمال العواصف الرعدية): بيانات ECMWF المفتوحة (IFS 0.25° · CC-BY 4.0) · الأشعة ونموذج ICON والبدائل: الأرصاد الألمانية (DWD) والنماذج الأخرى (GFS، GEM، JMA) عبر أوبن ميتيو · قراءات المواقع: أوبن ميتيو · الرادار: رين فيور · القمر الصناعي والغيوم المرصودة: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · الغبار والبروق المرصودة: © يومتسات 2026 (Meteosat-12) · الأعاصير: نظام الإنذار العالمي'
+              : 'Base map: open map data · Whole-world forecast layers (temperature, rain, clouds, wind, humidity, pressure & tracks, thunderstorm potential): ECMWF open data (IFS 0.25° · CC-BY 4.0) · UV, ICON and model fallbacks: DWD and other models (GFS, GEM, JMA) via Open-Meteo · Point readings: Open-Meteo · Radar: RainViewer · Satellite and observed clouds: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Dust and observed lightning: © EUMETSAT 2026 (Meteosat-12) · Cyclones: GDACS'}
           </p>
         </div>
       )}

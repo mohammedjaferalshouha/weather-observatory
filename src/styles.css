@@ -2386,6 +2386,10 @@ main {
   z-index: 9999;
 }
 
+body.map-css-fullscreen main {
+  z-index: 9999;
+}
+
 .weather-map-shell.is-fullscreen .map-layers-panel {
   max-height: calc(100dvh - 168px);
 }
