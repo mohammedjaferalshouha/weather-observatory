@@ -34,15 +34,21 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: pip install --quiet eccodes numpy pillow
-      - name: Previous manifest
+        run: pip install --quiet eccodes numpy pillow tifffile
+      - name: Previous snapshot
         run: |
-          curl -fsS "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/cloud-data/manifest.json" -o previous.json || echo '{}' > previous.json
+          if git clone --depth 1 --single-branch --branch cloud-data "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" prev_out 2>/dev/null; then
+            rm -rf prev_out/.git
+            cp prev_out/manifest.json previous.json 2>/dev/null || echo '{}' > previous.json
+          else
+            mkdir -p prev_out
+            curl -fsS "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/cloud-data/manifest.json" -o previous.json || echo '{}' > previous.json
+          fi
       - name: Render
         id: render
         run: |
           set +e
-          python scripts/ecmwf_clouds.py out --previous-manifest previous.json
+          python scripts/ecmwf_clouds.py out --previous-manifest previous.json --previous-dir prev_out
           code=$?
           set -e
           if [ "$code" = "3" ]; then echo "fresh=no" >> "$GITHUB_OUTPUT"; exit 0; fi

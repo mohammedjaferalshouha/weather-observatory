@@ -167,7 +167,7 @@ export const radarLegend: MapLegend = {
 
 import { dwdReferenceTime, forecastValidTime } from './dwdRuns';
 import { mtgTileUrl } from './mtgImagery';
-import { satelliteTileUrl, type SatTimes } from './globalSatellite';
+import { mtgDustTileUrl, satelliteTileUrl, type SatTimes } from './globalSatellite';
 
 const dwdTiming = (layer: string, hours: number) => ({
   runTime: dwdReferenceTime(layer),
@@ -232,6 +232,7 @@ export function weatherRasterForField(
   if (field === 'precipitation') {
     return {
       ...commonDwd,
+      opacity: 0.72,
       ...dwdTiming('Icon_reg025_fd_sl_TOTPREC06H', forecastHour),
       windowStart: new Date(Date.parse(forecastValidTime(forecastHour, 'Icon_reg025_fd_sl_TOTPREC06H')) - 6 * 3600000).toISOString(),
       labelAr: 'الأرصاد الألمانية · نموذج ICON · مجموع المطر كل 6 ساعات',
@@ -348,22 +349,11 @@ export function weatherRasterForField(
       runTime: undefined,
       timeKind: 'daily',
       validTime: forecastValidTime(forecastHour, 'UVI_Global_CL'),
-      legend: {
-        kind: 'bands',
-        unitAr: 'مؤشر الأشعة فوق البنفسجية',
-        unitEn: 'UV index',
-        // Colours sampled from DWD's own GetLegendGraphic for UVI_Global_CL. DWD draws index
-        // below 1 (thick cloud, low sun) in black: shown as its own band so the dark squares
-        // over the Alborz/Caspian are explained (checked 1 Dec 2026 on a raw DWD tile).
-        bands: makeBands(
-          ['#000000', '#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
-          ['< 1', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
-        )
-      },
+      legend: uvLegend,
       maxZoom: 8,
       noteAr: 'أعلى قيمة في اليوم (وقت الظهر إذا كانت السماء صافية)؛ تتغير مع اليوم لا مع الساعة',
       noteEn: 'Highest value of the day (around noon, clear sky); changes per day, not per hour',
-      opacity: 0.7,
+      opacity: 0.72,
       supportsForecast: true,
       tileSize: 512,
       tileUrl: `${dwdBase}?service=WMS&version=1.1.1&request=GetMap&layers=dwd:UVI_Global_CL&styles=`
@@ -373,6 +363,26 @@ export function weatherRasterForField(
   }
   return eumetsatDustRaster(dustImageTime);
 }
+
+export const uvLegend: MapLegend = {
+  kind: 'bands',
+  unitAr: 'مؤشر الأشعة فوق البنفسجية',
+  unitEn: 'UV index',
+  bands: makeBands(
+    ['#2E7D14', '#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
+    ['< 1', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
+  )
+};
+
+export const globalDustLegend: MapLegend = {
+  kind: 'bands',
+  unitAr: 'عمق بصري للغبار (AOD 550 نانومتر)',
+  unitEn: 'Dust optical depth (AOD 550 nm)',
+  bands: makeBands(
+    ['#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
+    ['0.1', '0.2', '0.35', '0.6', '1.0', '1.8', '3.0+']
+  )
+};
 
 const dustLegend: MapLegend = {
   kind: 'bands',
@@ -393,9 +403,59 @@ function eumetsatDustRaster(imageTime?: string): WeatherRasterLayer {
     opacity: 0.75,
     supportsForecast: false,
     tileSize: 512,
-    tileUrl: imageTime ? mtgTileUrl('mtg_fd:rgb_dust', imageTime) : '',
+    tileUrl: imageTime ? mtgDustTileUrl(imageTime) : '',
     timeKind: 'observation',
     validTime: imageTime
+  };
+}
+
+let cachedPolarDate: { at: number; date: string } | null = null;
+const POLAR_DATE_TTL = 30 * 60 * 1000;
+
+/**
+ * Newest globally complete UTC calendar date for NASA GIBS VIIRS NOAA-20 daily polar-orbiting imagery.
+ * Yesterday UTC is always a complete global mosaic (today UTC fills in gradually as orbits complete).
+ */
+export async function latestPolarDate(): Promise<string> {
+  if (cachedPolarDate && Date.now() - cachedPolarDate.at < POLAR_DATE_TTL) {
+    return cachedPolarDate.date;
+  }
+  const now = Date.now();
+  for (let backDays = 1; backDays <= 3; backDays += 1) {
+    const dateStr = new Date(now - backDays * 86400000).toISOString().slice(0, 10);
+    try {
+      const probe = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${dateStr}/GoogleMapsCompatible_Level9/2/1/1.jpg`;
+      const resp = await fetch(probe, { method: 'HEAD' });
+      if (resp.ok) {
+        cachedPolarDate = { at: Date.now(), date: dateStr };
+        return dateStr;
+      }
+    } catch {
+      // Try an older date.
+    }
+  }
+  const fallback = new Date(now - 86400000).toISOString().slice(0, 10);
+  cachedPolarDate = { at: Date.now(), date: fallback };
+  return fallback;
+}
+
+/** Optional daily NASA VIIRS NOAA-20 polar-orbiting true-color satellite layer (covers Arctic & Antarctic poles). */
+export function polarSatelliteRaster(dateStr?: string): WeatherRasterLayer {
+  return {
+    attribution: 'NASA GIBS · VIIRS NOAA-20 Corrected Reflectance (daily)',
+    labelAr: 'ناسا · القمر القطبي VIIRS NOAA-20 (يغطي القطبين · يومي)',
+    labelEn: 'NASA · VIIRS NOAA-20 polar satellite (covers poles · daily)',
+    maxZoom: 8,
+    noteAr: 'صور مرئية يومية من القمر القطبي لتغطية القطبين الشمالي والجنوبي (خارج مدى الأقمار الثابتة)',
+    noteEn: 'Daily visible imagery from polar-orbiting NOAA-20 covering the Arctic and Antarctic poles',
+    opacity: 0.85,
+    supportsForecast: false,
+    tileSize: 256,
+    tileUrl: dateStr
+      ? `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${dateStr}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`
+      : '',
+    timeKind: 'daily',
+    validTime: dateStr ? `${dateStr}T12:00:00Z` : undefined
   };
 }
 

@@ -24,6 +24,16 @@ export interface CloudFrame {
   msl?: string;
   gridA?: string;
   gridB?: string;
+  gridC?: string;
+  hasDust?: boolean;
+  uvDay?: string;
+}
+
+export interface SatWorldManifest {
+  picture: string;
+  clouds: string;
+  updatedAt: string;
+  times: Partial<Record<'goesWest' | 'goesEast' | 'mtg' | 'iodc' | 'himawari', string>>;
 }
 
 export interface CloudManifest {
@@ -32,6 +42,9 @@ export interface CloudManifest {
   maxLat: number;
   fieldsVersion?: number;
   mslTracks?: string;
+  gefsRun?: string;
+  uvDays?: string[];
+  satWorld?: SatWorldManifest;
   frames: CloudFrame[];
 }
 
@@ -112,6 +125,14 @@ export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>
 export const cloudFrameUrl = (manifest: CloudManifest, frame: CloudFrame) =>
   globalFileUrl(manifest, frame.file);
 
+export const satWorldUrl = (manifest: CloudManifest | null, kind: 'picture' | 'clouds'): string => {
+  const sw = manifest?.satWorld;
+  if (!sw) return '';
+  const fileName = kind === 'picture' ? sw.picture : sw.clouds;
+  if (!fileName) return '';
+  return `${CLOUD_DATA_BASE}/${fileName}?t=${encodeURIComponent(sw.updatedAt || manifest.generated)}`;
+};
+
 export const cloudImageCoordinates = (manifest: CloudManifest) => {
   const lat = manifest.maxLat || 85.05112878;
   return [[-180, lat], [180, lat], [180, -lat], [-180, -lat]] as [
@@ -162,7 +183,10 @@ export function gridFileForField(
   field: ShaderField
 ): string | undefined {
   if (!frame) return undefined;
-  return SHADER_FIELD_SPEC[field].slot === 'gridA' ? frame.gridA : frame.gridB;
+  const slot = SHADER_FIELD_SPEC[field].slot;
+  if (slot === 'gridA') return frame.gridA;
+  if (slot === 'gridB') return frame.gridB;
+  return frame.gridC;
 }
 
 export function getCachedGlobalGridImage(

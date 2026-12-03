@@ -19,9 +19,11 @@ export type ShaderField =
   | 'clouds'
   | 'wind'
   | 'humidity'
-  | 'cape';
+  | 'cape'
+  | 'dust'
+  | 'uv';
 
-export type ShaderGridSlot = 'gridA' | 'gridB';
+export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC';
 
 export const SHADER_FIELD_SPEC: Record<
   ShaderField,
@@ -32,7 +34,9 @@ export const SHADER_FIELD_SPEC: Record<
   clouds: { slot: 'gridA', channel: [0, 0, 1] },
   precipitation: { slot: 'gridB', channel: [1, 0, 0] },
   wind: { slot: 'gridB', channel: [0, 1, 0] },
-  cape: { slot: 'gridB', channel: [0, 0, 1] }
+  cape: { slot: 'gridB', channel: [0, 0, 1] },
+  dust: { slot: 'gridC', channel: [1, 0, 0] },
+  uv: { slot: 'gridC', channel: [0, 1, 0] }
 };
 
 const ALL_SHADER_FIELDS: ShaderField[] = [
@@ -41,7 +45,9 @@ const ALL_SHADER_FIELDS: ShaderField[] = [
   'clouds',
   'wind',
   'humidity',
-  'cape'
+  'cape',
+  'dust',
+  'uv'
 ];
 
 // Encoding constants — must stay identical to scripts/ecmwf_clouds.py.
@@ -52,6 +58,10 @@ const RAIN_MAX = 350.0;
 const RAIN_LOG_DENOM = Math.log1p(RAIN_MAX / RAIN_SCALE);
 const WIND_MAX_KN = 80.0;
 const CAPE_MAX = 5000.0;
+const DUST_SCALE = 0.15;
+const DUST_MAX = 4.0;
+const DUST_LOG_DENOM = Math.log1p(DUST_MAX / DUST_SCALE);
+const UV_MAX = 16.0;
 
 type Rgba = [number, number, number, number];
 interface RampStop {
@@ -162,6 +172,34 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 2000.0, rgba: [220, 20, 60, 210] },
     { value: 3000.0, rgba: [150, 0, 160, 225] },
     { value: 5000.0, rgba: [130, 0, 155, 235] }
+  ],
+  dust: [
+    { value: 0.04, rgba: hex('#F6E2B3', 0) },
+    { value: 0.08, rgba: hex('#F6E2B3', 105) },
+    { value: 0.16, rgba: hex('#F3C876', 175) },
+    { value: 0.32, rgba: hex('#E89B3C', 215) },
+    { value: 0.60, rgba: hex('#D46622', 235) },
+    { value: 1.05, rgba: hex('#B52F1E', 245) },
+    { value: 1.85, rgba: hex('#821445', 252) },
+    { value: 3.40, rgba: hex('#4A0838', 255) }
+  ],
+  uv: [
+    { value: 0.0, rgba: hex('#4EB400', 0) },
+    { value: 0.15, rgba: hex('#4EB400', 95) },
+    { value: 1.0, rgba: hex('#4EB400', 230) },
+    { value: 2.0, rgba: hex('#A0CE00', 245) },
+    { value: 3.0, rgba: hex('#F7E400', 255) },
+    { value: 4.0, rgba: hex('#F8B600', 255) },
+    { value: 5.0, rgba: hex('#F88700', 255) },
+    { value: 6.0, rgba: hex('#F85900', 255) },
+    { value: 7.0, rgba: hex('#E82C0E', 255) },
+    { value: 8.0, rgba: hex('#D8001D', 255) },
+    { value: 9.0, rgba: hex('#FF0099', 255) },
+    { value: 10.0, rgba: hex('#B54CFF', 255) },
+    { value: 11.0, rgba: hex('#998CFF', 255) },
+    { value: 12.0, rgba: hex('#D58CBC', 255) },
+    { value: 13.0, rgba: hex('#EAA8D3', 255) },
+    { value: 14.5, rgba: hex('#F4C8E5', 255) }
   ]
 };
 
@@ -170,6 +208,8 @@ function decodeEncodedValue(field: ShaderField, u: number): number {
   if (field === 'humidity' || field === 'clouds') return u * 100.0;
   if (field === 'precipitation') return RAIN_SCALE * (Math.exp(u * RAIN_LOG_DENOM) - 1.0);
   if (field === 'wind') return WIND_MAX_KN * u * u;
+  if (field === 'dust') return DUST_SCALE * (Math.exp(u * DUST_LOG_DENOM) - 1.0);
+  if (field === 'uv') return UV_MAX * u;
   return CAPE_MAX * u * u;
 }
 
