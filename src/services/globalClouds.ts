@@ -1,5 +1,6 @@
 import { mapStepTime } from './dwdRuns';
 import type { PressureCentre } from './pressureCentres';
+import { SHADER_FIELD_SPEC, type ShaderField } from './globalFieldShader';
 
 /**
  * Whole-world ECMWF open-data forecast layers (IFS 0.25°, 3-hourly, CC-BY 4.0).
@@ -21,6 +22,19 @@ export interface CloudFrame {
   rh?: string;
   cape?: string;
   msl?: string;
+  gridA?: string;
+  gridB?: string;
+  gridC?: string;
+  hasDust?: boolean;
+  hasAerosol?: boolean;
+  uvDay?: string;
+}
+
+export interface SatWorldManifest {
+  picture: string;
+  clouds: string;
+  updatedAt: string;
+  times: Partial<Record<'goesWest' | 'goesEast' | 'mtg' | 'iodc' | 'himawari', string>>;
 }
 
 export interface CloudManifest {
@@ -29,6 +43,9 @@ export interface CloudManifest {
   maxLat: number;
   fieldsVersion?: number;
   mslTracks?: string;
+  gefsRun?: string;
+  uvDays?: string[];
+  satWorld?: SatWorldManifest;
   frames: CloudFrame[];
 }
 
@@ -66,6 +83,9 @@ let pending: Promise<CloudManifest> | null = null;
 
 const jsonCache = new Map<string, unknown>();
 const jsonPending = new Map<string, Promise<unknown>>();
+const imageCache = new Map<string, HTMLImageElement>();
+const imagePending = new Map<string, Promise<HTMLImageElement>>();
+const MAX_CACHED_IMAGES = 48;
 
 export async function loadCloudManifest(): Promise<CloudManifest> {
   if (cache && Date.now() - cache.at < TTL) return cache.manifest;
@@ -77,7 +97,10 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
       if (!response.ok) throw new Error(`CLOUD_MANIFEST_${response.status}`);
       const manifest = (await response.json()) as CloudManifest;
       if (!manifest?.frames?.length || !manifest.run) throw new Error('CLOUD_MANIFEST_EMPTY');
-      if (cache && cache.manifest.run !== manifest.run) jsonCache.clear();
+      if (cache && cache.manifest.run !== manifest.run) {
+        jsonCache.clear();
+        imageCache.clear();
+      }
       cache = { at: Date.now(), manifest };
       return manifest;
     })
@@ -102,6 +125,14 @@ export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>
 
 export const cloudFrameUrl = (manifest: CloudManifest, frame: CloudFrame) =>
   globalFileUrl(manifest, frame.file);
+
+export const satWorldUrl = (manifest: CloudManifest | null, kind: 'picture' | 'clouds'): string => {
+  const sw = manifest?.satWorld;
+  if (!sw) return '';
+  const fileName = kind === 'picture' ? sw.picture : sw.clouds;
+  if (!fileName) return '';
+  return `${CLOUD_DATA_BASE}/${fileName}?t=${encodeURIComponent(sw.updatedAt || manifest.generated)}`;
+};
 
 export const cloudImageCoordinates = (manifest: CloudManifest) => {
   const lat = manifest.maxLat || 85.05112878;
@@ -146,6 +177,80 @@ export function loadGlobalWindVectors(
 ): Promise<GlobalWindVector[]> {
   if (!frame.windVec) return Promise.resolve([]);
   return fetchCachedJson<GlobalWindVector[]>(globalFileUrl(manifest, frame.windVec));
+}
+
+export function gridFileForField(
+  frame: CloudFrame | undefined,
+  field: ShaderField
+): string | undefined {
+  if (!frame) return undefined;
+  const slot = SHADER_FIELD_SPEC[field].slot;
+  if (slot === 'gridA') return frame.gridA;
+  if (slot === 'gridB') return frame.gridB;
+  return frame.gridC;
+}
+
+export function getCachedGlobalGridImage(
+  manifest: CloudManifest,
+  fileName: string
+): HTMLImageElement | undefined {
+  const url = globalFileUrl(manifest, fileName);
+  const existing = imageCache.get(url);
+  if (existing) {
+    // Refresh LRU order.
+    imageCache.delete(url);
+    imageCache.set(url, existing);
+  }
+  return existing;
+}
+
+export function loadGlobalGridImage(
+  manifest: CloudManifest,
+  fileName: string
+): Promise<HTMLImageElement> {
+  const url = globalFileUrl(manifest, fileName);
+  const cached = getCachedGlobalGridImage(manifest, fileName);
+  if (cached) return Promise.resolve(cached);
+
+  let req = imagePending.get(url);
+  if (!req) {
+    req = new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        const finish = () => {
+          imageCache.set(url, image);
+          if (imageCache.size > MAX_CACHED_IMAGES) {
+            const oldest = imageCache.keys().next().value as string | undefined;
+            if (oldest) imageCache.delete(oldest);
+          }
+          resolve(image);
+        };
+        if (typeof image.decode === 'function') {
+          image.decode().then(finish, finish);
+        } else {
+          finish();
+        }
+      };
+      image.onerror = () => reject(new Error(`GRID_IMAGE_${fileName}`));
+      image.src = url;
+    }).finally(() => {
+      imagePending.delete(url);
+    });
+    imagePending.set(url, req);
+  }
+  return req;
+}
+
+export function prefetchGlobalGridImage(
+  manifest: CloudManifest,
+  frame: CloudFrame | undefined,
+  field: ShaderField
+): void {
+  const fileName = gridFileForField(frame, field);
+  if (!fileName) return;
+  if (getCachedGlobalGridImage(manifest, fileName)) return;
+  loadGlobalGridImage(manifest, fileName).catch(() => undefined);
 }
 
 /**

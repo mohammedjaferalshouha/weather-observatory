@@ -117,23 +117,47 @@ async function gibsTime(layer: string) {
   // Frames where a map tile turned out missing are skipped too (see markIncomplete).
   const all = [...new Set(times)].sort().reverse();
   const complete = all.filter((t) => !incompleteFrames[layer]?.has(t));
-  const recent = (complete.length ? complete : all).slice(0, 4);
-  const probeCols = layer.startsWith("GOES-East") ? [0, 1] : [0];
+  const recent = (complete.length ? complete : all).slice(0, 8);
+  const isEast = layer.startsWith("GOES-East");
+  // Probe the full zoom-3 interior core via lightweight HEAD requests first (12 tiles),
+  // then verify two central tiles for NASA GIBS cyan-stripe corruption. This catches
+  // half-published frames (where individual zoom-3 tiles still 404) before rendering.
+  const coreCols = isEast ? [1, 2, 3] : [0, 1, 7];
+  const coreRows = [2, 3, 4, 5];
+  const cyanProbes: Array<[number, number]> = isEast
+    ? [
+        [2, 3],
+        [1, 4],
+      ]
+    : [
+        [0, 3],
+        [1, 4],
+      ];
   for (let i = 0; i < recent.length; i += 1) {
     const time = recent[i];
-    const results = await Promise.all(
-      probeCols.flatMap((px) =>
-        [1, 2].map((py) =>
-          probeTileOk(gibsTileUrl(layer, time, 2, px, py)),
+    const headOk = await Promise.all(
+      coreCols.flatMap((px) =>
+        coreRows.map((py) =>
+          fetch(gibsTileUrl(layer, time, 3, px, py), { method: "HEAD" })
+            .then((r) => r.ok)
+            .catch(() => false),
         ),
       ),
     );
-    if (results.every(Boolean)) {
+    if (!headOk.every(Boolean)) continue;
+    const pixelOk = await Promise.all(
+      cyanProbes.map(([px, py]) =>
+        probeTileOk(gibsTileUrl(layer, time, 3, px, py)),
+      ),
+    );
+    if (pixelOk.every(Boolean)) {
       gibsFallbacks[layer] = recent.slice(i + 1);
+      syncWorkerFallbacks();
       return time;
     }
   }
   gibsFallbacks[layer] = recent.slice(2);
+  syncWorkerFallbacks();
   return recent[Math.min(1, recent.length - 1)];
 }
 
@@ -168,6 +192,14 @@ async function probeTileOk(url: string) {
 }
 
 const gibsFallbacks: Record<string, string[]> = {};
+
+/** Syncs GOES fallback frame timestamps into worker instances. */
+export function setGibsFallbacks(next: Record<string, string[]>) {
+  Object.keys(gibsFallbacks).forEach((k) => delete gibsFallbacks[k]);
+  Object.entries(next).forEach(([k, v]) => {
+    gibsFallbacks[k] = v;
+  });
+}
 
 /**
  * A GOES frame that passed the probe can still miss single tiles. The tile is then filled
@@ -257,6 +289,10 @@ export async function latestSatelliteTimes(
 /** Encodes the times into the tile URL so a new frame means new tiles (and cache keys). */
 export const satelliteTileUrl = (times: SatTimes, mode: "picture" | "clouds" = "picture") =>
   `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}`;
+
+/** Smooth disc-edge-faded EUMETSAT Meteosat-12 real-time Dust RGB tile URL. */
+export const mtgDustTileUrl = (time: string) =>
+  `mtgdust://{z}/{x}/{y}?time=${encodeURIComponent(time)}`;
 
 // ---------- geometry ----------
 /** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
@@ -496,6 +532,7 @@ const gibsCanvas = (
   size: number,
   time: string,
   signal: AbortSignal,
+  onIncomplete?: (layer: string, frameTime: string) => void,
 ) => {
   const layer =
     key === "goesEast" ? "GOES-East_ABI_GeoColor" : "GOES-West_ABI_GeoColor";
@@ -507,7 +544,7 @@ const gibsCanvas = (
         .slice(0, 2)
         .map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
     ],
-    () => markIncomplete(layer, time),
+    () => (onIncomplete ? onIncomplete(layer, time) : markIncomplete(layer, time)),
     [0, 7],
     { lon: SATELLITES[key].lon, halfWidth: LIMB_ZERO + 2 },
     z,
@@ -565,6 +602,7 @@ function cloudAmount(r: number, g: number, b: number) {
 export async function renderSatelliteTile(
   url: string,
   signal: AbortSignal,
+  onIncomplete?: (layer: string, time: string) => void,
 ): Promise<ArrayBuffer> {
   const match = url.match(/^satmosaic:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
   if (!match) throw new Error("SAT_URL");
@@ -658,7 +696,7 @@ export async function renderSatelliteTile(
         } else {
           sources[key] = {
             day: pixels(
-              await gibsCanvas(key, z, x, y, size, time, signal),
+              await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete),
               size,
             ),
           };
@@ -879,8 +917,246 @@ export async function renderSatelliteTile(
   return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
 }
 
+let emptyPngBytes: Uint8Array | null = null;
+async function emptyTileBuffer(): Promise<ArrayBuffer> {
+  if (!emptyPngBytes) {
+    const c = new OffscreenCanvas(1, 1);
+    c.getContext("2d");
+    emptyPngBytes = new Uint8Array(
+      await (await c.convertToBlob({ type: "image/png" })).arrayBuffer(),
+    );
+  }
+  return emptyPngBytes.slice().buffer;
+}
+
+/**
+ * Renders one EUMETSAT Meteosat-12 (0°) real-time Dust RGB tile with a smooth radial limb
+ * fade (68°→76° great-circle angle), eliminating the hard vertical disc cutoff and skipping
+ * network requests completely for tiles outside the 78° disc.
+ */
+export async function renderMtgDustTile(
+  url: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> {
+  const match = url.match(/^mtgdust:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
+  if (!match) throw new Error("MTG_DUST_URL");
+  const z = Number(match[1]);
+  const x = Number(match[2]);
+  const y = Number(match[3]);
+  const time = new URLSearchParams(match[4]).get("time") ?? "";
+  if (!time) return emptyTileBuffer();
+
+  const size = 512;
+  const n = 2 ** z;
+  const tileSpan = (2 * HALF) / n;
+  const bbox = [
+    -HALF + x * tileSpan,
+    HALF - (y + 1) * tileSpan,
+    -HALF + (x + 1) * tileSpan,
+    HALF - y * tileSpan,
+  ];
+  const lonW = (x / n) * 360 - 180;
+  const lonE = ((x + 1) / n) * 360 - 180;
+  const latOf = (row: number) =>
+    Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + row / size)) / n))) / DEG;
+  const latN = latOf(0);
+  const latS = latOf(size);
+
+  const minLonDist =
+    lonW <= 0 && lonE >= 0 ? 0 : Math.min(Math.abs(lonW), Math.abs(lonE));
+  const minLatDist =
+    latS <= 0 && latN >= 0 ? 0 : Math.min(Math.abs(latS), Math.abs(latN));
+  const minAngle =
+    Math.acos(
+      Math.max(
+        -1,
+        Math.min(1, Math.cos(minLatDist * DEG) * Math.cos(minLonDist * DEG)),
+      ),
+    ) / DEG;
+  if (minAngle >= 78) return emptyTileBuffer();
+
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await loadImage(
+      eumetsatUrl("mtg_fd:rgb_dust", bbox, size, time),
+      signal,
+    );
+  } catch (error) {
+    if ((error as Error)?.name === "AbortError") throw error;
+    return emptyTileBuffer();
+  }
+  if (!bitmap) return emptyTileBuffer();
+
+  const canvas = new OffscreenCanvas(size, size);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) {
+    bitmap.close();
+    return emptyTileBuffer();
+  }
+  ctx.drawImage(bitmap, 0, 0, size, size);
+  bitmap.close();
+
+  const maxLonDist = Math.max(Math.abs(lonW), Math.abs(lonE));
+  const maxLatDist = Math.max(Math.abs(latS), Math.abs(latN));
+  const maxAngle =
+    Math.acos(
+      Math.max(
+        -1,
+        Math.min(1, Math.cos(maxLatDist * DEG) * Math.cos(maxLonDist * DEG)),
+      ),
+    ) / DEG;
+
+  if (maxAngle > 68) {
+    const img = ctx.getImageData(0, 0, size, size);
+    const px = img.data;
+    const colCos = new Float32Array(size);
+    for (let col = 0; col < size; col += 1) {
+      const lon = wrap(lonW + ((lonE - lonW) * (col + 0.5)) / size);
+      colCos[col] = Math.cos(lon * DEG);
+    }
+    const DUST_FULL = 68;
+    const DUST_ZERO = 76;
+    for (let row = 0; row < size; row += 1) {
+      const cosLat = Math.cos(latOf(row + 0.5) * DEG);
+      for (let col = 0; col < size; col += 1) {
+        const o = (row * size + col) * 4;
+        if (px[o + 3] === 0) continue;
+        const c = cosLat * colCos[col];
+        const ang = Math.acos(c > 1 ? 1 : c < -1 ? -1 : c) / DEG;
+        if (ang <= DUST_FULL) continue;
+        if (ang >= DUST_ZERO) {
+          px[o + 3] = 0;
+        } else {
+          const fade = (DUST_ZERO - ang) / (DUST_ZERO - DUST_FULL);
+          px[o + 3] = Math.round(px[o + 3] * fade * fade);
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  return await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
+}
+
+// ---------- off-main-thread worker pool ----------
+interface WorkerResponse {
+  type: "result" | "error" | "incomplete";
+  id?: number;
+  data?: ArrayBuffer;
+  aborted?: boolean;
+  message?: string;
+  layer?: string;
+  time?: string;
+}
+
+interface PendingJob {
+  resolve: (data: ArrayBuffer) => void;
+  reject: (err: Error) => void;
+}
+
+const WORKER_COUNT = 2;
+let workerPool: Worker[] | null = null;
+let workerDisabled = false;
+let workerCursor = 0;
+let nextJobId = 1;
+const pendingJobs = new Map<number, PendingJob>();
+
+function syncWorkerFallbacks() {
+  if (!workerPool) return;
+  for (const w of workerPool) {
+    w.postMessage({ type: "fallbacks", fallbacks: gibsFallbacks });
+  }
+}
+
+function getWorkerPool(): Worker[] | null {
+  if (workerDisabled) return null;
+  if (workerPool) return workerPool;
+  if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") {
+    workerDisabled = true;
+    return null;
+  }
+  try {
+    const created: Worker[] = [];
+    for (let i = 0; i < WORKER_COUNT; i += 1) {
+      const w = new Worker(new URL("./satelliteWorker.ts", import.meta.url), {
+        type: "module",
+      });
+      w.onmessage = (event: MessageEvent<WorkerResponse>) => {
+        const msg = event.data;
+        if (!msg) return;
+        if (msg.type === "incomplete" && msg.layer && msg.time) {
+          markIncomplete(msg.layer, msg.time);
+          return;
+        }
+        if (typeof msg.id !== "number") return;
+        const job = pendingJobs.get(msg.id);
+        if (!job) return;
+        pendingJobs.delete(msg.id);
+        if (msg.type === "result" && msg.data) {
+          job.resolve(msg.data);
+        } else {
+          job.reject(
+            msg.aborted
+              ? new DOMException("Aborted", "AbortError")
+              : new Error(msg.message ?? "WORKER_TILE_FAILED"),
+          );
+        }
+      };
+      w.onerror = () => {
+        // Fall back cleanly to main thread if worker fails to load.
+        workerDisabled = true;
+        workerPool?.forEach((worker) => worker.terminate());
+        workerPool = null;
+      };
+      w.postMessage({ type: "fallbacks", fallbacks: gibsFallbacks });
+      created.push(w);
+    }
+    workerPool = created;
+    return workerPool;
+  } catch {
+    workerDisabled = true;
+    return null;
+  }
+}
+
+function dispatchWorkerTile(
+  kind: "satmosaic" | "mtgdust",
+  url: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> {
+  const pool = getWorkerPool();
+  if (!pool) {
+    return kind === "mtgdust"
+      ? renderMtgDustTile(url, signal)
+      : renderSatelliteTile(url, signal);
+  }
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  const worker = pool[workerCursor++ % pool.length];
+  const id = nextJobId++;
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const onAbort = () => {
+      pendingJobs.delete(id);
+      worker.postMessage({ type: "abort", id });
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    pendingJobs.set(id, {
+      resolve: (data) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(data);
+      },
+      reject: (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    });
+    worker.postMessage({ type: "tile", id, kind, url });
+  });
+}
+
 let registered = false;
-/** Registers `satmosaic://` once (MapLibre 5 custom protocol). */
+/** Registers `satmosaic://` and `mtgdust://` once (MapLibre 5 custom protocols, off-main-thread). */
 export function registerSatelliteProtocol(maplibre: {
   addProtocol: (
     name: string,
@@ -893,7 +1169,10 @@ export function registerSatelliteProtocol(maplibre: {
   if (registered) return;
   registered = true;
   maplibre.addProtocol("satmosaic", async (params, abort) => ({
-    data: await renderSatelliteTile(params.url, abort.signal),
+    data: await dispatchWorkerTile("satmosaic", params.url, abort.signal),
+  }));
+  maplibre.addProtocol("mtgdust", async (params, abort) => ({
+    data: await dispatchWorkerTile("mtgdust", params.url, abort.signal),
   }));
 }
 
