@@ -14,6 +14,8 @@ HTTP Range requests, and publishes static web-ready layers to the `cloud-data` b
   - cape_XXX.png     : most-unstable CAPE (J/kg, thunderstorm potential)
   - msl_XXX.json     : global 4 hPa isobars + L/H pressure centres
   - msl_tracks.json  : global L/H centre tracks across the forecast
+  - grid_a_XXX.png   : raw RGB 1440×721 grid (R: 2m temp, G: 2m RH, B: total cloud cover)
+  - grid_b_XXX.png   : raw RGB 1440×721 grid (R: 6h rain log, G: 10m wind sqrt, B: CAPE sqrt)
   - manifest.json    : backwards-compatible index (keeps `file` = tcc_XXX.png)
 
 usage: ecmwf_clouds.py OUT_DIR [--previous-manifest PATH]
@@ -37,7 +39,16 @@ BASE = "https://data.ecmwf.int/forecasts"
 STEPS = list(range(0, 97, 3))  # 0..96 h every 3 h
 SIZE = 1440  # 0.25° per pixel along the equator
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 2
+FIELDS_VERSION = 3
+
+# Raw numeric RGB grid encoding ranges (native 0.25° 1440×721 grid, +90° to -90°).
+TEMP_MIN = -65.0
+TEMP_MAX = 55.0
+RAIN_SCALE = 0.25
+RAIN_MAX = 350.0
+RAIN_LOG_DENOM = math.log1p(RAIN_MAX / RAIN_SCALE)
+WIND_MAX_KN = 80.0
+CAPE_MAX = 5000.0
 
 # ---------------------------------------------------------------- palettes
 # Every palette matches the site's legend bands in weatherTileService.ts / mapModelPlan.ts / regionalGrid.ts.
@@ -278,6 +289,15 @@ def save_discrete_png(
     clean = np.nan_to_num(sampled, nan=thresholds[0] - 1.0)
     idx = np.digitize(clean, thresholds, right=False)
     save_indexed_png(idx, path, rgb, alpha)
+
+
+def encode_u8(u: np.ndarray) -> np.ndarray:
+    return np.rint(np.clip(np.nan_to_num(u, nan=0.0), 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
+def save_rgb_png(r: np.ndarray, g: np.ndarray, b: np.ndarray, path: str) -> None:
+    rgb = np.stack((r, g, b), axis=-1)
+    Image.fromarray(rgb, mode="RGB").save(path, optimize=True, compress_level=9)
 
 
 # ---------------------------------------------------------------- global wind vectors
@@ -694,6 +714,12 @@ def main() -> int:
             save_indexed_png(tcc_idx, os.path.join(out, tcc_name), cloud_rgb, cloud_alpha)
             frame["file"] = tcc_name
 
+            t2m_c: np.ndarray | None = None
+            rh_raw: np.ndarray | None = None
+            rain_6h: np.ndarray | None = None
+            speed_kn: np.ndarray | None = None
+            cape_raw: np.ndarray | None = None
+
             # 2. 2m temperature (°C)
             if "2t" in data:
                 t2m_c = data["2t"] - 273.15
@@ -705,10 +731,14 @@ def main() -> int:
                 # 3. 2m relative humidity (%) via Magnus formula
                 if "2d" in data:
                     td_c = data["2d"] - 273.15
-                    rh = 100.0 * np.exp(
-                        (17.625 * td_c) / (243.04 + td_c) - (17.625 * t2m_c) / (243.04 + t2m_c)
+                    rh_raw = np.clip(
+                        100.0 * np.exp(
+                            (17.625 * td_c) / (243.04 + td_c) - (17.625 * t2m_c) / (243.04 + t2m_c)
+                        ),
+                        0.0,
+                        100.0,
                     )
-                    rh_s = np.clip(sampler.sample(rh), 0.0, 100.0)
+                    rh_s = np.clip(sampler.sample(rh_raw), 0.0, 100.0)
                     rh_name = f"rh_{step:03d}.png"
                     save_discrete_png(rh_s, RH_THRESHOLDS, os.path.join(out, rh_name), rh_rgb, rh_alpha)
                     frame["rh"] = rh_name
@@ -747,7 +777,8 @@ def main() -> int:
 
             # 6. Thunderstorm potential (MUCAPE, J/kg)
             if "mucape" in data:
-                cape_s = np.maximum(0.0, np.nan_to_num(sampler.sample(data["mucape"]), nan=0.0))
+                cape_raw = np.maximum(0.0, np.nan_to_num(data["mucape"], nan=0.0))
+                cape_s = np.maximum(0.0, np.nan_to_num(sampler.sample(cape_raw), nan=0.0))
                 cape_idx = np.zeros_like(cape_s, dtype=np.uint8)
                 mask = cape_s >= 250.0
                 if np.any(mask):
@@ -766,9 +797,42 @@ def main() -> int:
                 frame["msl"] = msl_name
                 step_centres.append((step, valid, msl_obj["centres"]))
 
+            # 8. Raw RGB 1440×721 numeric grids for GPU bicubic shader rendering (no alpha channel).
+            zeros_u8 = np.zeros(tcc.shape, dtype=np.uint8)
+            r_a = encode_u8((t2m_c - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) if t2m_c is not None else zeros_u8
+            g_a = encode_u8(rh_raw / 100.0) if rh_raw is not None else zeros_u8
+            b_a = encode_u8(tcc / 100.0)
+            grid_a_name = f"grid_a_{step:03d}.png"
+            save_rgb_png(r_a, g_a, b_a, os.path.join(out, grid_a_name))
+            frame["gridA"] = grid_a_name
+
+            r_b = (
+                encode_u8(
+                    np.log1p(np.clip(np.nan_to_num(rain_6h, nan=0.0), 0.0, RAIN_MAX) / RAIN_SCALE)
+                    / RAIN_LOG_DENOM
+                )
+                if rain_6h is not None
+                else zeros_u8
+            )
+            g_b = (
+                encode_u8(np.sqrt(np.clip(np.nan_to_num(speed_kn, nan=0.0), 0.0, WIND_MAX_KN) / WIND_MAX_KN))
+                if speed_kn is not None
+                else zeros_u8
+            )
+            b_b = (
+                encode_u8(np.sqrt(np.clip(cape_raw, 0.0, CAPE_MAX) / CAPE_MAX))
+                if cape_raw is not None
+                else zeros_u8
+            )
+            grid_b_name = f"grid_b_{step:03d}.png"
+            save_rgb_png(r_b, g_b, b_b, os.path.join(out, grid_b_name))
+            frame["gridB"] = grid_b_name
+
             frames.append(frame)
             print(
                 f"step {step:3d} → tcc:{os.path.getsize(os.path.join(out, tcc_name)) // 1024}KB "
+                f"gridA:{os.path.getsize(os.path.join(out, grid_a_name)) // 1024}KB "
+                f"gridB:{os.path.getsize(os.path.join(out, grid_b_name)) // 1024}KB "
                 f"msl:{len(step_centres[-1][2]) if step_centres else 0} centres"
             )
 
@@ -778,6 +842,16 @@ def main() -> int:
         dst_rain = os.path.join(out, frames[0]["rain"])
         with open(src_rain, "rb") as rf, open(dst_rain, "wb") as wf:
             wf.write(rf.read())
+
+    # Copy step 6 rain channel (R) into step 0 gridB while keeping step 0 wind (G) and CAPE (B).
+    if len(frames) >= 3 and "gridB" in frames[0] and "gridB" in frames[2]:
+        b0_path = os.path.join(out, frames[0]["gridB"])
+        b6_path = os.path.join(out, frames[2]["gridB"])
+        arr0 = np.array(Image.open(b0_path).convert("RGB"))
+        arr6 = np.array(Image.open(b6_path).convert("RGB"))
+        if arr0.shape == arr6.shape:
+            arr0[:, :, 0] = arr6[:, :, 0]
+            Image.fromarray(arr0, mode="RGB").save(b0_path, optimize=True, compress_level=9)
 
     tracks = build_global_tracks(step_centres)
     tracks_name = "msl_tracks.json"

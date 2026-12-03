@@ -52,17 +52,25 @@ import {
   cloudFrameUrl,
   cloudImageCoordinates,
   cloudsWithModelInset,
+  getCachedGlobalGridImage,
   globalFileUrl,
+  gridFileForField,
   loadCloudManifest,
+  loadGlobalGridImage,
   loadGlobalPressureFrame,
   loadGlobalPressureTracks,
   loadGlobalWindVectors,
+  prefetchGlobalGridImage,
   type CloudFrame,
   type CloudManifest,
   type GlobalPressureFrame,
   type GlobalPressureTrack,
   type GlobalWindVector
 } from '../services/globalClouds';
+import {
+  GlobalFieldShaderLayer,
+  type ShaderField
+} from '../services/globalFieldShader';
 import {
   latestSatelliteTimes,
   onSatelliteFrameIncomplete,
@@ -474,6 +482,9 @@ export default function WeatherMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const weatherFieldShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
+  const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
+  const prevShaderFieldRef = useRef<ShaderField | null>(null);
   const languageRef = useRef(language);
   const onLocationSelectRef = useRef(onLocationSelect);
   const readingAbortRef = useRef<AbortController | null>(null);
@@ -498,6 +509,8 @@ export default function WeatherMap({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [fieldLoading, setFieldLoading] = useState(false);
+  const [shaderFailed, setShaderFailed] = useState(false);
+  const [shaderFieldLoading, setShaderFieldLoading] = useState(false);
   const [forecastHourIndex, setForecastHourIndex] = useState(0);
   const [radarFrames, setRadarFrames] = useState<Array<{ host: string; path: string; time: number }>>([]);
   const [radarFrameIndex, setRadarFrameIndex] = useState(0);
@@ -575,6 +588,19 @@ export default function WeatherMap({
   );
   const useGlobalCape = useGlobalCapeDirect
     || (!!globalCapeFrame?.cape && (!capePlan || capePlan.type === 'unavailable'));
+  const shaderMainField: ShaderField | null =
+    field === 'temperature'
+    || field === 'precipitation'
+    || field === 'wind'
+    || field === 'humidity'
+    || (field === 'clouds' && forecastHour > 0)
+      ? field
+      : null;
+  const globalGridFile = useGlobalField && shaderMainField
+    ? gridFileForField(globalFieldFrame, shaderMainField)
+    : undefined;
+  const useShaderField = !shaderFailed && !!globalGridFile && !!cloudManifest && !!shaderMainField;
+  const useShaderCape = !shaderFailed && useGlobalCape && !!cloudManifest && !!globalCapeFrame?.gridB;
   /** Global static ECMWF layer, DWD tiles, or satellite observation for the field. */
   const tileRaster = useMemo<WeatherRasterLayer | null>(
     () => {
@@ -862,6 +888,20 @@ export default function WeatherMap({
           mapHasLoaded = true;
           // Keep the credits folded behind the (i) button so they never run under the legend.
           containerRef.current?.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+          // GPU bicubic weather-field layers sit above satellite/dust and below city labels, radar, wind arrows & isobars.
+          const labelBefore = firstBaseLabelLayer(map);
+          const fieldShader = new GlobalFieldShaderLayer({
+            id: 'weather-field-shader',
+            onFailed: () => setShaderFailed(true)
+          });
+          const capeShader = new GlobalFieldShaderLayer({
+            id: 'lightning-cape-shader',
+            onFailed: () => setShaderFailed(true)
+          });
+          weatherFieldShaderRef.current = fieldShader;
+          lightningCapeShaderRef.current = capeShader;
+          map.addLayer(fieldShader, labelBefore);
+          map.addLayer(capeShader, labelBefore);
           map.addImage('selected-pin-icon', createMapIcon('pin'), { pixelRatio: 2 });
           map.addImage('cyclone-map-icon', createMapIcon('cyclone'), { pixelRatio: 2 });
           map.addSource('selected-location', {
@@ -1130,6 +1170,8 @@ export default function WeatherMap({
       mapContainer.removeEventListener('pointerup', onPointerEnd);
       mapContainer.removeEventListener('pointercancel', onPointerEnd);
       resizeObserver?.disconnect();
+      weatherFieldShaderRef.current = null;
+      lightningCapeShaderRef.current = null;
       map?.remove();
       mapRef.current = null;
     };
@@ -1175,11 +1217,14 @@ export default function WeatherMap({
       if (firstTile !== observedCloudsTileUrl) existing.setTiles([observedCloudsTileUrl]);
       return;
     }
-    if (!raster) {
+    if (!raster || useShaderField) {
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       return;
     }
+    const beforeFieldLayer = map.getLayer('lightning-cape-shader')
+      ? 'lightning-cape-shader'
+      : firstBaseLabelLayer(map);
     const opacity = satelliteEnabled && field !== 'precipitation'
       ? Math.min(raster.opacity, field === 'clouds' ? 0.5 : 0.74)
       : raster.opacity;
@@ -1200,7 +1245,7 @@ export default function WeatherMap({
         type: 'raster',
         source: sourceId,
         paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-      }, firstBaseLabelLayer(map));
+      }, beforeFieldLayer);
       return;
     }
     if (map.getLayer(layerId)) map.removeLayer(layerId);
@@ -1226,8 +1271,62 @@ export default function WeatherMap({
         'raster-fade-duration': 0,
         'raster-resampling': 'linear'
       }
-    }, firstBaseLabelLayer(map));
-  }, [field, tileRaster, mapReady, observedCloudsTileUrl, satelliteEnabled]);
+    }, beforeFieldLayer);
+  }, [field, tileRaster, mapReady, observedCloudsTileUrl, satelliteEnabled, useShaderField]);
+
+  // Smooth GPU bicubic shader for global ECMWF weather fields (temp, rain, wind, humidity, forecast clouds).
+  useEffect(() => {
+    const shader = weatherFieldShaderRef.current;
+    if (!mapReady || !shader) return;
+    if (!useShaderField || !cloudManifest || !globalGridFile || !shaderMainField || !tileRaster) {
+      shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+      prevShaderFieldRef.current = null;
+      setShaderFieldLoading(false);
+      return;
+    }
+    const opacity = satelliteEnabled && field !== 'precipitation'
+      ? Math.min(tileRaster.opacity, field === 'clouds' ? 0.5 : 0.74)
+      : tileRaster.opacity;
+    const imageKey = `${cloudManifest.run}:${globalGridFile}`;
+    const cached = getCachedGlobalGridImage(cloudManifest, globalGridFile);
+    let cancelled = false;
+
+    if (cached) {
+      shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
+      prevShaderFieldRef.current = shaderMainField;
+      setShaderFieldLoading(false);
+    } else {
+      if (prevShaderFieldRef.current !== shaderMainField) {
+        shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+      }
+      setShaderFieldLoading(true);
+      loadGlobalGridImage(cloudManifest, globalGridFile)
+        .then((image) => {
+          if (cancelled) return;
+          shader.setState({ field: shaderMainField, image, imageKey, opacity });
+          prevShaderFieldRef.current = shaderMainField;
+          setShaderFieldLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+          setShaderFieldLoading(false);
+          setShaderFailed(true);
+        });
+    }
+
+    // Prefetch next steps so timeline stepping / playback stays instant.
+    const nextSteps = [
+      futureHours[(forecastHourIndex + 1) % futureHours.length],
+      futureHours[(forecastHourIndex + 2) % futureHours.length]
+    ];
+    nextSteps.forEach((hour) => {
+      if (shaderMainField === 'clouds' && hour === 0) return;
+      prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, hour), shaderMainField);
+    });
+
+    return () => { cancelled = true; };
+  }, [cloudManifest, field, forecastHourIndex, globalGridFile, mapReady, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
 
   // Whole-world ECMWF open-data manifest: loaded whenever any forecast field or lightning is on,
   // refreshed every 15 minutes (a new ECMWF run arrives every 6 hours via GitHub Actions).
@@ -1400,7 +1499,7 @@ export default function WeatherMap({
             : gridLayer.opacity,
           'raster-fade-duration': 0
         }
-      }, firstBaseLabelLayer(m));
+      }, m.getLayer('lightning-cape-shader') ? 'lightning-cape-shader' : firstBaseLabelLayer(m));
     };
     // Clouds from GFS/ICON/GEM/JMA: the model inside the Middle East, ECMWF for the rest of the world.
     if (gridField === 'clouds' && globalCloudBase && cloudManifest && plan.model !== 'ecmwf') {
@@ -1715,7 +1814,8 @@ export default function WeatherMap({
         const beforeId = belowField && map.getLayer('weather-field-layer')
           ? 'weather-field-layer'
           : belowField && map.getLayer('weather-outside-layer') ? 'weather-outside-layer'
-          : belowField && map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map);
+          : belowField && map.getLayer('weather-grid-layer') ? 'weather-grid-layer'
+          : belowField && map.getLayer('weather-field-shader') ? 'weather-field-shader' : firstBaseLabelLayer(map);
         if (beforeId && beforeId !== layerId) map.moveLayer(layerId, beforeId);
         return;
       }
@@ -1746,6 +1846,8 @@ export default function WeatherMap({
           ? 'weather-outside-layer'
         : belowField && map.getLayer('weather-grid-layer')
           ? 'weather-grid-layer'
+        : belowField && map.getLayer('weather-field-shader')
+          ? 'weather-field-shader'
           : firstBaseLabelLayer(map));
     };
 
@@ -1808,21 +1910,27 @@ export default function WeatherMap({
       if (map.getLayer(underLayer)) map.removeLayer(underLayer);
       if (map.getSource(underSource)) map.removeSource(underSource);
     }
-  }, [aerosolEnabled, currentAerosolRaster, field, fieldRaster, fieldPlan, mapReady, mtgTimes.geo, satTimes, satelliteEnabled]);
+  }, [aerosolEnabled, currentAerosolRaster, field, fieldRaster, fieldPlan, mapReady, mtgTimes.geo, satTimes, satelliteEnabled, useShaderField]);
 
   // Lightning and thunderstorms: observed flashes (EUMETSAT MTG-LI) for "Now",
-  // thunderstorm potential (global ECMWF MUCAPE or Open-Meteo CAPE grid) for forecast steps.
+  // thunderstorm potential (GPU smooth ECMWF MUCAPE shader, static fallback, or Open-Meteo CAPE grid) for forecast steps.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    const capeShader = lightningCapeShaderRef.current;
     const sourceId = 'lightning-source';
     const layerId = 'lightning-layer';
+    const clearCapeShader = () => {
+      capeShader?.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+    };
     if (!lightningEnabled) {
+      clearCapeShader();
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       return;
     }
     if (forecastHour === 0) {
+      clearCapeShader();
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       const raster = lightningRaster(mtgTimes.lightning);
@@ -1862,6 +1970,36 @@ export default function WeatherMap({
         paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 }
       }, firstBaseLabelLayer(map));
     };
+    if (useShaderCape && capeShader && cloudManifest && globalCapeFrame?.gridB) {
+      if (map.getLayer(layerId)) map.removeLayer(layerId);
+      if (map.getSource(sourceId)) map.removeSource(sourceId);
+      const gridBFile = globalCapeFrame.gridB;
+      const imageKey = `${cloudManifest.run}:${gridBFile}`;
+      const cached = getCachedGlobalGridImage(cloudManifest, gridBFile);
+      let cancelled = false;
+      if (cached) {
+        capeShader.setState({ field: 'cape', image: cached, imageKey, opacity: 0.85 });
+      } else {
+        loadGlobalGridImage(cloudManifest, gridBFile)
+          .then((image) => {
+            if (cancelled) return;
+            capeShader.setState({ field: 'cape', image, imageKey, opacity: 0.85 });
+          })
+          .catch(() => {
+            if (cancelled) return;
+            clearCapeShader();
+            if (globalCapeFrame.cape) {
+              setImage(globalFileUrl(cloudManifest, globalCapeFrame.cape), cloudImageCoordinates(cloudManifest));
+            }
+          });
+      }
+      const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
+      if (nextHour > 0) {
+        prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape');
+      }
+      return () => { cancelled = true; };
+    }
+    clearCapeShader();
     if (useGlobalCape && cloudManifest && globalCapeFrame?.cape) {
       setImage(globalFileUrl(cloudManifest, globalCapeFrame.cape), cloudImageCoordinates(cloudManifest));
       return;
@@ -1874,7 +2012,7 @@ export default function WeatherMap({
     const image = renderFieldImage(capePlan.grid, capePlan.grid.values.cape[capePlan.t], capeStops);
     if (!image) return;
     setImage(image.url, image.coordinates);
-  }, [capePlan, cloudManifest, forecastHour, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, useGlobalCape]);
+  }, [capePlan, cloudManifest, forecastHour, forecastHourIndex, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, useGlobalCape, useShaderCape]);
 
   // Pressure: global ECMWF precomputed isobars/centres/tracks, or regional Open-Meteo model grid.
   const pressureGrid = !useGlobalPressure && fieldPlan?.type === 'grid' && gridField === 'pressure' ? fieldPlan.grid : null;
@@ -2554,6 +2692,7 @@ export default function WeatherMap({
   const globalPressurePending = useGlobalPressure && (!globalPressureData || globalPressureData.key !== expectedMslKey);
   const layerLoadingActive = (
     fieldLoading
+    || shaderFieldLoading
     || waitingForGlobalManifest
     || globalPressurePending
     || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)
