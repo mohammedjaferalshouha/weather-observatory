@@ -921,6 +921,7 @@ let emptyPngBytes: Uint8Array | null = null;
 async function emptyTileBuffer(): Promise<ArrayBuffer> {
   if (!emptyPngBytes) {
     const c = new OffscreenCanvas(1, 1);
+    c.getContext("2d");
     emptyPngBytes = new Uint8Array(
       await (await c.convertToBlob({ type: "image/png" })).arrayBuffer(),
     );
