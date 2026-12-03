@@ -1,15 +1,60 @@
 import { mapStepTime } from './dwdRuns';
+import type { PressureCentre } from './pressureCentres';
+
 /**
- * Whole-world cloud-cover forecast images (ECMWF open data, IFS 0.25°, 3-hourly).
+ * Whole-world ECMWF open-data forecast layers (IFS 0.25°, 3-hourly, CC-BY 4.0).
  *
  * Rendered every 3 hours by .github/workflows/ecmwf-clouds.yml (scripts/ecmwf_clouds.py)
  * and force-pushed to the repository's `cloud-data` branch; read here from
  * raw.githubusercontent.com (CORS allowed). No key, no quota per visitor: everyone reads
- * the same few images. If the job stops, the last images stay and their run time is shown;
- * beyond the last frame the map falls back to the Open-Meteo regional grid.
+ * the same static files. If the job stops, the last snapshot stays and its run time is shown;
+ * beyond the last frame (or if a field is missing) the map falls back to DWD / Open-Meteo.
  */
-export interface CloudFrame { step: number; valid: string; file: string }
-export interface CloudManifest { run: string; generated: string; maxLat: number; frames: CloudFrame[] }
+export interface CloudFrame {
+  step: number;
+  valid: string;
+  file: string;
+  t2m?: string;
+  rain?: string;
+  wind?: string;
+  windVec?: string;
+  rh?: string;
+  cape?: string;
+  msl?: string;
+}
+
+export interface CloudManifest {
+  run: string;
+  generated: string;
+  maxLat: number;
+  fieldsVersion?: number;
+  mslTracks?: string;
+  frames: CloudFrame[];
+}
+
+export interface GlobalIsobarFeature {
+  type: 'Feature';
+  geometry: { type: 'LineString'; coordinates: [number, number][] };
+  properties: { hPa: number };
+}
+
+export interface GlobalPressureFrame {
+  isobars: { type: 'FeatureCollection'; features: GlobalIsobarFeature[] };
+  centres: PressureCentre[];
+}
+
+export interface GlobalTrackPoint extends PressureCentre {
+  step: number;
+  time: string;
+}
+
+export interface GlobalPressureTrack {
+  kind: 'low' | 'high';
+  points: GlobalTrackPoint[];
+}
+
+/** Compact global wind arrow tuple: [lon, lat, speedKnots, bearingToDeg]. */
+export type GlobalWindVector = [number, number, number, number];
 
 export const CLOUD_DATA_BASE: string =
   (import.meta.env.VITE_CLOUD_DATA_BASE as string | undefined)
@@ -18,6 +63,9 @@ export const CLOUD_DATA_BASE: string =
 const TTL = 15 * 60 * 1000;
 let cache: { at: number; manifest: CloudManifest } | null = null;
 let pending: Promise<CloudManifest> | null = null;
+
+const jsonCache = new Map<string, unknown>();
+const jsonPending = new Map<string, Promise<unknown>>();
 
 export async function loadCloudManifest(): Promise<CloudManifest> {
   if (cache && Date.now() - cache.at < TTL) return cache.manifest;
@@ -29,6 +77,7 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
       if (!response.ok) throw new Error(`CLOUD_MANIFEST_${response.status}`);
       const manifest = (await response.json()) as CloudManifest;
       if (!manifest?.frames?.length || !manifest.run) throw new Error('CLOUD_MANIFEST_EMPTY');
+      if (cache && cache.manifest.run !== manifest.run) jsonCache.clear();
       cache = { at: Date.now(), manifest };
       return manifest;
     })
@@ -48,8 +97,11 @@ export function cloudFrameFor(manifest: CloudManifest, forecastHour: number) {
   return best && gap <= 2 * 3600000 ? best : undefined;
 }
 
+export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>
+  `${CLOUD_DATA_BASE}/${fileName}?run=${encodeURIComponent(manifest.run)}`;
+
 export const cloudFrameUrl = (manifest: CloudManifest, frame: CloudFrame) =>
-  `${CLOUD_DATA_BASE}/${frame.file}?run=${encodeURIComponent(manifest.run)}`;
+  globalFileUrl(manifest, frame.file);
 
 export const cloudImageCoordinates = (manifest: CloudManifest) => {
   const lat = manifest.maxLat || 85.05112878;
@@ -57,6 +109,44 @@ export const cloudImageCoordinates = (manifest: CloudManifest) => {
     [number, number], [number, number], [number, number], [number, number]
   ];
 };
+
+async function fetchCachedJson<T>(url: string): Promise<T> {
+  if (jsonCache.has(url)) return jsonCache.get(url) as T;
+  let req = jsonPending.get(url) as Promise<T> | undefined;
+  if (!req) {
+    req = fetch(url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`ECMWF_ASSET_${response.status}`);
+        const data = (await response.json()) as T;
+        jsonCache.set(url, data);
+        return data;
+      })
+      .finally(() => { jsonPending.delete(url); });
+    jsonPending.set(url, req);
+  }
+  return req;
+}
+
+export function loadGlobalPressureFrame(
+  manifest: CloudManifest,
+  frame: CloudFrame
+): Promise<GlobalPressureFrame | null> {
+  if (!frame.msl) return Promise.resolve(null);
+  return fetchCachedJson<GlobalPressureFrame>(globalFileUrl(manifest, frame.msl));
+}
+
+export function loadGlobalPressureTracks(manifest: CloudManifest): Promise<GlobalPressureTrack[]> {
+  if (!manifest.mslTracks) return Promise.resolve([]);
+  return fetchCachedJson<GlobalPressureTrack[]>(globalFileUrl(manifest, manifest.mslTracks));
+}
+
+export function loadGlobalWindVectors(
+  manifest: CloudManifest,
+  frame: CloudFrame
+): Promise<GlobalWindVector[]> {
+  if (!frame.windVec) return Promise.resolve([]);
+  return fetchCachedJson<GlobalWindVector[]>(globalFileUrl(manifest, frame.windVec));
+}
 
 /**
  * A model other than ECMWF: its own Middle-East grid inside the box, the whole-world ECMWF
