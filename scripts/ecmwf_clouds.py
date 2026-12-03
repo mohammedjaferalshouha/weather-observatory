@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
+import http.client
 import io
 import json
 import math
@@ -36,6 +37,7 @@ import re
 import shutil
 import struct
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -182,12 +184,35 @@ def cape_palette() -> tuple[list[int], list[int]]:
 
 # ---------------------------------------------------------------- HTTP & GRIB
 
-def fetch(url: str, headers: dict | None = None, timeout: int = 60) -> bytes:
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "weather-observatory-clouds/2.0", **(headers or {})}
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+
+
+def fetch(url: str, headers: dict | None = None, timeout: int = 60, retries: int = 3) -> bytes:
+    last_error: Exception | None = None
+    for attempt in range(retries):
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "weather-observatory-clouds/2.0", **(headers or {})}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_CODES or attempt == retries - 1:
+                raise
+            last_error = exc
+        except (
+            http.client.HTTPException,
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+        ) as exc:
+            if attempt == retries - 1:
+                raise
+            last_error = exc
+        time.sleep(1.5 * (attempt + 1))
+    assert last_error is not None
+    raise last_error
 
 
 def index_url(run: dt.datetime, step: int, stream: str) -> str:
@@ -200,7 +225,7 @@ def step_index(run: dt.datetime, step: int, stream: str) -> tuple[str, dict[str,
     url = index_url(run, step, stream)
     try:
         text = fetch(url).decode()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+    except (urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         return None
     ranges: dict[str, tuple[int, int]] = {}
     for line in text.splitlines():
