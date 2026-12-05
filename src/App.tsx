@@ -71,7 +71,41 @@ const DEFAULT_SETTINGS: UserSettings = {
 };
 
 const isCompactViewport = () => window.matchMedia('(max-width: 780px)').matches;
-const collapsedDayCount = () => isCompactViewport() ? 3 : 5;
+const collapsedDayCount = () => 7;
+
+const formatUtcDate = (
+  dateStr: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions
+) => {
+  const [year, month, day] = dateStr.slice(0, 10).split('-').map(Number);
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(
+    new Date(Date.UTC(year || 2026, (month || 1) - 1, day || 1, 12, 0, 0))
+  );
+};
+
+const tempBarColor = (tempC: number): string => {
+  if (tempC <= 0) return '#58b4ff';
+  if (tempC <= 10) return '#64d8ff';
+  if (tempC <= 19) return '#63f2bb';
+  if (tempC <= 28) return '#ffba5a';
+  if (tempC <= 35) return '#ff8552';
+  return '#ff5c7a';
+};
+
+const uvRiskInfo = (uv: number, language: 'ar' | 'en') => {
+  if (uv < 3) return { tier: 'low', label: language === 'ar' ? 'منخفض' : 'Low' };
+  if (uv < 6) return { tier: 'moderate', label: language === 'ar' ? 'متوسط' : 'Moderate' };
+  if (uv < 8) return { tier: 'high', label: language === 'ar' ? 'مرتفع' : 'High' };
+  if (uv < 11) return { tier: 'very-high', label: language === 'ar' ? 'مرتفع جداً' : 'Very high' };
+  return { tier: 'extreme', label: language === 'ar' ? 'شديد' : 'Extreme' };
+};
+
+const windCompassShort = (deg: number, language: 'ar' | 'en') => {
+  const dirsAr = ['شمال', 'شمال شرق', 'شرق', 'جنوب شرق', 'جنوب', 'جنوب غرب', 'غرب', 'شمال غرب'];
+  const dirsEn = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return (language === 'ar' ? dirsAr : dirsEn)[Math.round(((deg % 360) / 45)) % 8];
+};
 
 const cleanStoredLocation = (value: Coordinates): Coordinates => ({
   ...value,
@@ -209,8 +243,9 @@ function App() {
   const [locating, setLocating] = useState(false);
   const [forecastSource, setForecastSource] = useState<ForecastSource>('blend');
   const [quickSourceOpen, setQuickSourceOpen] = useState(false);
-  const [dailySourceExpanded, setDailySourceExpanded] = useState(false);
   const [outlookDays, setOutlookDays] = useState<1 | 3 | 7>(7);
+  const [outlookExpanded, setOutlookExpanded] = useState(false);
+  const [clockTick, setClockTick] = useState(0);
   const [comparisonModels, setComparisonModels] = useState<WeatherModelKey[]>(() =>
     readStorage('weather:comparison-models', weatherModels.map((model) => model.key))
   );
@@ -346,12 +381,15 @@ function App() {
   useEffect(() => {
     const media = window.matchMedia('(max-width: 780px)');
     const updateLayout = (event: MediaQueryListEvent | MediaQueryList) => {
-      const nextCompact = event.matches;
-      setCompactLayout(nextCompact);
-      setVisibleDayCount((current) => current <= 5 ? (nextCompact ? 3 : 5) : current);
+      setCompactLayout(event.matches);
     };
     media.addEventListener('change', updateLayout);
     return () => media.removeEventListener('change', updateLayout);
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockTick((tick) => tick + 1), 60000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -441,7 +479,8 @@ function App() {
       : t.blend;
   const currentHour = useMemo(() => {
     if (!primary) return null;
-    const index = primary.allHourly.findIndex((hour) => hour.time === primary.current.time);
+    const prefix = String(primary.current.time).slice(0, 13);
+    const index = primary.allHourly.findIndex((hour) => hour.time.startsWith(prefix));
     return primary.allHourly[Math.max(0, index)];
   }, [primary]);
   const today = primary?.daily[0];
@@ -461,6 +500,7 @@ function App() {
     todayForecast?.participantKeys.includes(model.key)
   );
 
+  const pctSign = language === 'ar' ? '٪' : '%';
   const tempUnitLabel = settings.temperature === 'c' ? '°م' : '°ف';
   const windUnitLabel = settings.wind === 'kmh'
     ? language === 'ar' ? 'كم/س' : 'km/h'
@@ -470,23 +510,38 @@ function App() {
     `${toTemperature(value, settings.temperature).toFixed(digits)}°`;
   const formatWind = (value: number) =>
     `${Math.round(toWind(value, settings.wind))} ${windUnitLabel}`;
-  const formatTime = (value: string) =>
-    new Intl.DateTimeFormat(locale, {
+  const formatTime = (value: string) => {
+    if (!value.endsWith('Z') && value.includes('T')) {
+      const hour = Number(value.slice(11, 13)) || 0;
+      const minute = Number(value.slice(14, 16)) || 0;
+      const minText = String(minute).padStart(2, '0');
+      if (settings.time === '24') return `${String(hour).padStart(2, '0')}:${minText}`;
+      const h12 = hour % 12 || 12;
+      const suffix = language === 'ar' ? (hour < 12 ? 'ص' : 'م') : (hour < 12 ? 'AM' : 'PM');
+      return `${h12}:${minText} ${suffix}`;
+    }
+    return new Intl.DateTimeFormat(locale, {
       hour: 'numeric',
       minute: '2-digit',
       hour12: settings.time === '12',
       timeZone: primary?.timezone
     }).format(new Date(value));
+  };
 
-  const localTime = primary
-    ? new Intl.DateTimeFormat(locale, {
-        weekday: 'long',
-        hour: 'numeric',
-        minute: '2-digit',
-        hour12: settings.time === '12',
-        timeZone: primary.timezone
-      }).format(new Date())
-    : '';
+  const localTime = useMemo(
+    () => primary
+      ? new Intl.DateTimeFormat(locale, {
+          weekday: 'long',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: settings.time === '12',
+          timeZone: primary.timezone
+        }).format(new Date())
+      : '',
+    // clockTick refreshes localTime once per minute
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [clockTick, locale, primary, settings.time]
+  );
 
   const summary = useMemo(() => {
     if (!current || !todayForecast) return '';
@@ -503,6 +558,9 @@ function App() {
     if (todayForecast.precipitationProbability >= 60) {
       return `${description} in the current observation, with today's selected-source rain chance reaching ${Math.round(todayForecast.precipitationProbability)}%.`;
     }
+    if (current.windgusts_10m >= 45) {
+      return `${description} in the current observation, with active gusts near ${formatWind(current.windgusts_10m)} and a forecast high of ${formatTemp(todayForecast.maximum)}.`;
+    }
     return `${description} in the current observation, with a selected-source high of ${formatTemp(todayForecast.maximum)}.`;
   }, [current, todayForecast, language, settings.temperature, settings.wind]);
 
@@ -510,6 +568,7 @@ function App() {
     () => buildForecastOutlook({
       days: resolvedForecastDays.slice(0, outlookDays),
       language,
+      temperatureUnit: settings.temperature,
       formatTemperature: (value) => formatTemp(value),
       formatWind
     }),
@@ -525,6 +584,7 @@ function App() {
     () => buildForecastOutlook({
       days: resolvedForecastDays.slice(0, 1),
       language,
+      temperatureUnit: settings.temperature,
       formatTemperature: (value) => formatTemp(value),
       formatWind
     }),
@@ -708,7 +768,21 @@ function App() {
   };
 
   const displayedDays = primary?.daily.slice(0, visibleDayCount) ?? [];
-  const collapsedDays = compactLayout ? 3 : 5;
+  const collapsedDays = 7;
+  const dailyTempBounds = useMemo(() => {
+    const slice = resolvedForecastDays.slice(0, visibleDayCount);
+    if (!slice.length) return { min: 0, max: 1 };
+    const lows = slice.map((item) => item.minimum);
+    const highs = slice.map((item) => item.maximum);
+    return {
+      min: Math.min(...lows),
+      max: Math.max(...highs)
+    };
+  }, [resolvedForecastDays, visibleDayCount]);
+  const selectedResolvedDay = useMemo(
+    () => selectedDay ? resolvedForecastDays.find((item) => item.date === selectedDay.date) ?? null : null,
+    [resolvedForecastDays, selectedDay]
+  );
   const quickSourcePortal = quickSourceOpen
     ? createPortal(
         <>
@@ -962,165 +1036,181 @@ function App() {
                     <span>{t.feels} <strong>{formatTemp(current.apparent_temperature)}</strong></span>
                   </div>
 
-                  <p className="weather-summary">{summary}</p>
-                  {alert ? <div className="weather-alert">{alert}</div> : <div className="calm-status">{t.noAlerts}</div>}
-
-                  <div className="hero-source-strip">
-                    <div>
-                      <small>{t.observationSource}</small>
-                      <strong>Open-Meteo</strong>
-                    </div>
-                    <div>
-                      <small>{t.todayForecastSource}</small>
-                      <strong>
-                        {activeForecastModel
-                          ? activeForecastModel.label
-                          : forecastSource === 'custom'
-                            ? t.customBlend
-                            : t.blend}
-                      </strong>
-                      <span className="participant-flags">
-                        {todayForecastModels.map((model) => (
-                          <CountryFlag
-                            key={`hero-source-${model.key}`}
-                            countryCode={model.countryCode}
-                            label={language === 'ar' ? model.nameAr : model.nameEn}
+                  {/* Today's relative temperature bar with live current marker */}
+                  {(() => {
+                    const lowC = todayForecast.minimum;
+                    const highC = todayForecast.maximum;
+                    const spanC = Math.max(1, highC - lowC);
+                    const nowPct = Math.max(0, Math.min(100, ((current.temperature_2m - lowC) / spanC) * 100));
+                    return (
+                      <div className="hero-temp-range" aria-label={language === 'ar' ? 'مدى حرارة اليوم' : "Today's temperature range"}>
+                        <span>{formatTemp(lowC)}</span>
+                        <div className="temp-range-track">
+                          <div
+                            className="temp-range-fill"
+                            style={{
+                              '--bar-start': '0%',
+                              '--bar-width': '100%',
+                              '--c-low': tempBarColor(lowC),
+                              '--c-high': tempBarColor(highC)
+                            } as React.CSSProperties}
                           />
-                        ))}
-                      </span>
-                    </div>
-                  </div>
+                          <i
+                            className="temp-range-dot"
+                            style={{ '--dot-pos': `${nowPct}%` } as React.CSSProperties}
+                            title={`${t.overview}: ${formatTemp(current.temperature_2m)}`}
+                          />
+                        </div>
+                        <span>{formatTemp(highC)}</span>
+                      </div>
+                    );
+                  })()}
 
-                  <div className="hero-buttons">
-                    <button type="button" onClick={shareWeather}><FiShare2 /> {t.share}</button>
-                    <button type="button" onClick={copySummary}><FiClipboard /> {t.copy}</button>
+                  <p className="weather-summary">{summary}</p>
+                  <div className="hero-footer-row">
+                    {alert ? <div className="weather-alert">{alert}</div> : <div className="calm-status">{t.noAlerts}</div>}
+                    <div className="hero-buttons">
+                      <button type="button" onClick={shareWeather}><FiShare2 /> {t.share}</button>
+                      <button type="button" onClick={copySummary}><FiClipboard /> {t.copy}</button>
+                    </div>
                   </div>
                 </article>
 
                 <div className="quick-metrics">
                   <article className="metric-card glass-card">
-                    <span><FiDroplet /></span>
-                    <div><small>{t.rain}</small><strong>{Math.round(todayForecast.precipitationProbability)}٪</strong></div>
+                    <div className="metric-card-top">
+                      <span><FiDroplet /></span>
+                      <i className="metric-scope-tag">{t.today}</i>
+                    </div>
+                    <div><small>{t.rain}</small><strong>{Math.round(todayForecast.precipitationProbability)}{pctSign}</strong></div>
                     <em>{todayForecast.precipitation.toFixed(1)} {language === 'ar' ? 'ملم' : 'mm'}</em>
                   </article>
                   <article className="metric-card glass-card">
-                    <span><FiWind /></span>
+                    <div className="metric-card-top">
+                      <span><FiWind /></span>
+                      <i className="metric-scope-tag">{language === 'ar' ? 'الآن' : 'Now'}</i>
+                    </div>
                     <div><small>{t.wind}</small><strong>{formatWind(current.windspeed_10m)}</strong></div>
-                    <em>{t.gusts} {formatWind(current.windgusts_10m)}</em>
+                    <em>{t.gusts} {formatWind(current.windgusts_10m)} · {windCompassShort(current.winddirection_10m, language)}</em>
                   </article>
                   <article className="metric-card glass-card">
-                    <span><WiRaindrop /></span>
-                    <div><small>{t.humidity}</small><strong>{Math.round(current.relativehumidity_2m)}٪</strong></div>
-                    <em>{t.clouds} {Math.round(current.cloudcover)}٪</em>
+                    <div className="metric-card-top">
+                      <span><WiRaindrop /></span>
+                      <i className="metric-scope-tag">{language === 'ar' ? 'الآن' : 'Now'}</i>
+                    </div>
+                    <div><small>{t.humidity}</small><strong>{Math.round(current.relativehumidity_2m)}{pctSign}</strong></div>
+                    <em>{t.clouds} {Math.round(current.cloudcover)}{pctSign}</em>
                   </article>
-                  <article className="metric-card glass-card">
-                    <span><FiSun /></span>
-                    <div><small>{t.uv}</small><strong>{today.uv_index_max.toFixed(1)}</strong></div>
-                    <em>{language === 'ar' ? 'أعلى قيمة اليوم' : 'Daily maximum'}</em>
-                  </article>
+                  {(() => {
+                    const uvInfo = uvRiskInfo(today.uv_index_max, language);
+                    return (
+                      <article className="metric-card glass-card">
+                        <div className="metric-card-top">
+                          <span><FiSun /></span>
+                          <i className={`metric-scope-tag uv-${uvInfo.tier}`}>{uvInfo.label}</i>
+                        </div>
+                        <div><small>{t.uv}</small><strong>{today.uv_index_max.toFixed(1)}</strong></div>
+                        <em>{language === 'ar' ? 'ذروة اليوم' : 'Daily peak'}</em>
+                      </article>
+                    );
+                  })()}
                 </div>
               </div>
 
-              <article className="forecast-outlook glass-card" aria-live="polite">
+              <article className="forecast-outlook compact-outlook glass-card" aria-live="polite">
                 <header>
-                  <div>
-                    <span>{t.smartOutlook}</span>
+                  <div className="outlook-title-group">
+                    <div className="outlook-meta-line">
+                      <span>{t.smartOutlook}</span>
+                      <span className={`outlook-confidence-pill ${forecastOutlook.confidence}`}>
+                        {t.confidence}:{' '}
+                        <b>
+                          {forecastOutlook.confidence === 'single'
+                            ? t.confidenceSingle
+                            : forecastOutlook.confidence === 'high'
+                              ? t.confidenceHigh
+                              : forecastOutlook.confidence === 'medium'
+                                ? t.confidenceMedium
+                                : t.confidenceLow}
+                        </b>
+                      </span>
+                    </div>
                     <h2>{forecastOutlook.headline}</h2>
                   </div>
-                  <div className="outlook-range" aria-label={t.smartOutlook}>
-                    {([
-                      { value: 1 as const, label: t.oneDay },
-                      { value: 3 as const, label: t.threeDays },
-                      { value: 7 as const, label: t.sevenDays }
-                    ]).map((option) => (
+                  <div className="outlook-actions-group">
+                    <div className="outlook-range" aria-label={t.smartOutlook}>
+                      {([
+                        { value: 1 as const, label: t.oneDay },
+                        { value: 3 as const, label: t.threeDays },
+                        { value: 7 as const, label: t.sevenDays }
+                      ]).map((option) => (
+                        <button
+                          type="button"
+                          key={`outlook-${option.value}`}
+                          className={outlookDays === option.value ? 'active' : ''}
+                          onClick={() => setOutlookDays(option.value)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                    {forecastOutlook.points.length > 2 && (
                       <button
                         type="button"
-                        key={`outlook-${option.value}`}
-                        className={outlookDays === option.value ? 'active' : ''}
-                        onClick={() => setOutlookDays(option.value)}
+                        className="outlook-toggle-btn"
+                        aria-expanded={outlookExpanded}
+                        onClick={() => setOutlookExpanded((v) => !v)}
                       >
-                        {option.label}
+                        {outlookExpanded
+                          ? (language === 'ar' ? 'أقل' : 'Less')
+                          : (language === 'ar' ? 'التفاصيل' : 'More')}
+                        <FiChevronDown className={outlookExpanded ? 'rotated' : ''} />
                       </button>
-                    ))}
+                    )}
                   </div>
                 </header>
 
-                <div className="outlook-body">
-                  <ul>
-                    {forecastOutlook.points.map((point) => <li key={point}>{point}</li>)}
-                  </ul>
-                  <aside>
-                    <div className={`outlook-confidence ${forecastOutlook.confidence}`}>
-                      <small>{t.confidence}</small>
-                      <strong>
-                        {forecastOutlook.confidence === 'single'
-                          ? t.confidenceSingle
-                          : forecastOutlook.confidence === 'high'
-                            ? t.confidenceHigh
-                            : forecastOutlook.confidence === 'medium'
-                              ? t.confidenceMedium
-                              : t.confidenceLow}
-                      </strong>
-                    </div>
-                    <div className="outlook-source">
-                      <small>{t.forecastSource}</small>
-                      <strong>
-                        {activeForecastModel
-                          ? activeForecastModel.label
-                          : forecastSource === 'custom'
-                            ? t.customBlend
-                            : t.blend}
-                      </strong>
-                      <span className="participant-flags">
-                        {todayForecastModels.map((model) => (
-                          <CountryFlag
-                            key={`outlook-source-${model.key}`}
-                            countryCode={model.countryCode}
-                            label={language === 'ar' ? model.nameAr : model.nameEn}
-                          />
-                        ))}
-                      </span>
-                    </div>
-                  </aside>
-                </div>
-                {forecastOutlook.alert && <div className="outlook-alert">{forecastOutlook.alert}</div>}
-                <p className="outlook-note">{t.outlookDescription}</p>
+                <ul className="outlook-points-list">
+                  {(outlookExpanded ? forecastOutlook.points : forecastOutlook.points.slice(0, 2)).map((point) => (
+                    <li key={point}>{point}</li>
+                  ))}
+                </ul>
+
+                {forecastOutlook.alert && !(outlookDays === 1 && forecastOutlook.alert === alert) && (
+                  <div className="outlook-alert">{forecastOutlook.alert}</div>
+                )}
               </article>
             </section>
 
             <section className="content-section" id="hourly">
               <div className="section-heading">
                 <div><span>{t.today}</span><h2>{t.hourly}</h2></div>
-                <small>{primary.timezoneAbbreviation} · {t.updated} {formatTime(primary.fetchedAt)}</small>
-              </div>
-              <div className="hourly-source-summary">
-                <div>
-                  <span>{language === 'ar' ? 'مصدر الساعات' : 'Hourly source'}</span>
-                  <strong>
-                    {activeForecastModel
-                      ? activeForecastModel.label
-                      : forecastSource === 'custom'
-                        ? t.customBlend
-                        : t.blend}
-                  </strong>
+                <div className="section-heading-meta">
+                  <button
+                    type="button"
+                    className="section-source-chip"
+                    onClick={toggleQuickSource}
+                    title={t.changeForecastSource}
+                  >
+                    <span className="participant-flags">
+                      {hourlySourceModels.map((model) => (
+                        <CountryFlag
+                          key={`hourly-source-${model.key}`}
+                          countryCode={model.countryCode}
+                          label={language === 'ar' ? model.nameAr : model.nameEn}
+                        />
+                      ))}
+                    </span>
+                    <strong>{forecastSourceLabel}</strong>
+                    <FiChevronDown />
+                  </button>
+                  <small>{primary.timezoneAbbreviation} · {t.updated} {formatTime(primary.fetchedAt)}</small>
                 </div>
-                <span className="participant-flags">
-                  {hourlySourceModels.map((model) => (
-                    <CountryFlag
-                      key={`hourly-source-${model.key}`}
-                      countryCode={model.countryCode}
-                      label={language === 'ar' ? model.nameAr : model.nameEn}
-                    />
-                  ))}
-                </span>
-                <small>
-                  {language === 'ar'
-                    ? 'يتغير تلقائيًا مع مصدر التوقعات المختار'
-                    : 'Updates automatically with the selected forecast source'}
-                </small>
               </div>
               <HourlyChart
                 data={sourcedHourly}
+                daily={primary.daily}
+                currentTime={primary.current.time}
                 language={language}
                 temperatureUnit={settings.temperature}
                 windUnit={settings.wind}
@@ -1132,122 +1222,116 @@ function App() {
             <section className="content-section" id="daily">
               <div className="section-heading">
                 <div><span>{language === 'ar' ? 'حتى ١٦ يومًا' : 'Up to 16 days'}</span><h2>{t.daily}</h2></div>
-                <small>{displayedDays.length} / {primary.daily.length} {t.displayedDays}</small>
-              </div>
-
-              <div className={dailySourceExpanded ? 'daily-source-control expanded' : 'daily-source-control'}>
-                <button
-                  type="button"
-                  className="forecast-source-summary"
-                  aria-expanded={dailySourceExpanded}
-                  onClick={() => setDailySourceExpanded((expanded) => !expanded)}
-                >
-                  <span>
-                    <small>{t.forecastSource}</small>
-                    <strong>{forecastSourceLabel}</strong>
-                  </span>
-                  <span className="participant-flags">
-                    {todayForecastModels.map((model) => (
-                      <CountryFlag
-                        key={`daily-source-summary-${model.key}`}
-                        countryCode={model.countryCode}
-                        label={language === 'ar' ? model.nameAr : model.nameEn}
-                      />
-                    ))}
-                  </span>
-                  <em>{t.changeForecastSource}</em>
-                  <FiChevronDown />
-                </button>
-
-                {dailySourceExpanded && (
-                  <div className="forecast-source-picker" aria-label={t.forecastSource}>
-                    <span>{t.forecastSource}</span>
-                    <button
-                      type="button"
-                      className={forecastSource === 'blend' ? 'active' : ''}
-                      onClick={() => setForecastSource('blend')}
-                    >
-                      <FiGlobe /> {t.blend}
-                    </button>
-                    {weatherModels.map((model) => (
-                      <button
-                        type="button"
-                        key={`forecast-${model.key}`}
-                        className={forecastSource === model.key ? 'active' : ''}
-                        onClick={() => setForecastSource(model.key)}
-                      >
-                        <CountryFlag countryCode={model.countryCode} label={language === 'ar' ? model.nameAr : model.nameEn} />
-                        {model.label}
-                      </button>
-                    ))}
+                <div className="section-heading-meta">
                   <button
                     type="button"
-                    className={forecastSource === 'custom' ? 'active' : ''}
-                    onClick={() => setForecastSource('custom')}
+                    className="section-source-chip"
+                    onClick={toggleQuickSource}
+                    title={t.changeForecastSource}
                   >
-                    <FiLayers /> {t.customBlend}
+                    <span className="participant-flags">
+                      {todayForecastModels.map((model) => (
+                        <CountryFlag
+                          key={`daily-source-chip-${model.key}`}
+                          countryCode={model.countryCode}
+                          label={language === 'ar' ? model.nameAr : model.nameEn}
+                        />
+                      ))}
+                    </span>
+                    <strong>{forecastSourceLabel}</strong>
+                    <FiChevronDown />
                   </button>
-                  </div>
-                )}
+                  <small>{displayedDays.length} / {primary.daily.length} {t.displayedDays}</small>
+                </div>
               </div>
 
-              <div className="daily-grid">
+              <div className="daily-list glass-card" role="list">
                 {displayedDays.map((day, index) => {
                   const resolvedDay = resolvedForecastDays[index];
                   const participantKeys = resolvedDay?.participantKeys ?? [];
-                  const participantModels = participantKeys
-                    .map((key) => weatherModels.find((model) => model.key === key))
-                    .filter((model): model is (typeof weatherModels)[number] => Boolean(model));
                   const maximum = resolvedDay?.maximum ?? day.temperature_2m_max;
                   const minimum = resolvedDay?.minimum ?? day.temperature_2m_min;
                   const rain = resolvedDay?.precipitation ?? day.precipitation_sum;
+                  const rainProb = resolvedDay?.precipitationProbability ?? day.precipitation_probability_max;
+                  const maxWind = resolvedDay?.maximumWind ?? day.windspeed_10m_max;
                   const weatherCode = resolvedDay?.weatherCode ?? day.weathercode;
-                  const isSingleSource = participantModels.length === 1;
+                  const requestedMissing = !hourlySourceKeys.some((key) => participantKeys.includes(key));
+                  const globalSpan = Math.max(1, dailyTempBounds.max - dailyTempBounds.min);
+                  const barStartPct = Math.max(0, Math.min(92, ((minimum - dailyTempBounds.min) / globalSpan) * 100));
+                  const barWidthPct = Math.max(8, Math.min(100 - barStartPct, ((maximum - minimum) / globalSpan) * 100));
+                  const todayDotPct = index === 0
+                    ? Math.max(0, Math.min(100, ((current.temperature_2m - dailyTempBounds.min) / globalSpan) * 100))
+                    : null;
+
                   return (
                     <button
                       type="button"
-                      className="day-card glass-card"
+                      role="listitem"
+                      className={`day-row ${index === 0 ? 'is-today' : ''}`}
                       key={day.date}
                       onClick={() => setSelectedDay({
                         ...day,
                         hourly: sourcedHourly.filter((hour) => hour.time.startsWith(day.date))
                       })}
                     >
-                      <div className="day-title">
+                      <div className="day-row-date">
                         <strong>
                           {index === 0
                             ? t.today
-                            : new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(day.date))}
+                            : formatUtcDate(day.date, locale, { weekday: 'long' })}
                         </strong>
-                        <span>{new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }).format(new Date(day.date))}</span>
+                        <span>{formatUtcDate(day.date, locale, { day: 'numeric', month: 'short' })}</span>
                       </div>
-                      <div className="day-model-source">
-                        <span className="participant-flags">
-                          {participantModels.map((model) => (
-                            <CountryFlag
-                              key={`${day.date}-${model.key}`}
-                              countryCode={model.countryCode}
-                              label={language === 'ar' ? model.nameAr : model.nameEn}
-                            />
-                          ))}
-                        </span>
-                        <span>
-                          {isSingleSource
-                            ? participantModels[0].label
-                            : forecastSource === 'custom' && !activeForecastModel
-                              ? t.customBlend
-                              : t.blend}
-                        </span>
+
+                      <div className="day-row-condition">
+                        <WeatherIcon code={weatherCode} />
+                        <span>{getWeatherDescription(weatherCode, language)}</span>
                       </div>
-                      <WeatherIcon code={weatherCode} />
-                      <p>{getWeatherDescription(weatherCode, language)}</p>
-                      <div className="day-temperatures">
-                        <strong>{formatTemp(maximum)}</strong>
-                        <span>{formatTemp(minimum)}</span>
-                      </div>
-                      <div className="day-rain">
+
+                      <div className={`day-row-rain ${rainProb >= 30 || rain >= 0.5 ? 'wet' : ''}`}>
                         <FiDroplet />
-                        {`${rain.toFixed(1)} ${language === 'ar' ? 'ملم' : 'mm'}`}
+                        <strong>{Math.round(rainProb)}{pctSign}</strong>
+                        {rain >= 0.1 && (
+                          <small>{rain >= 10 ? rain.toFixed(0) : rain.toFixed(1)} {language === 'ar' ? 'ملم' : 'mm'}</small>
+                        )}
+                      </div>
+
+                      <div className="day-row-range">
+                        <span className="range-low">{formatTemp(minimum)}</span>
+                        <div className="temp-range-track">
+                          <div
+                            className="temp-range-fill"
+                            style={{
+                              '--bar-start': `${barStartPct}%`,
+                              '--bar-width': `${barWidthPct}%`,
+                              '--c-low': tempBarColor(minimum),
+                              '--c-high': tempBarColor(maximum)
+                            } as React.CSSProperties}
+                          />
+                          {todayDotPct !== null && (
+                            <i
+                              className="temp-range-dot"
+                              style={{ '--dot-pos': `${todayDotPct}%` } as React.CSSProperties}
+                              title={`${t.overview}: ${formatTemp(current.temperature_2m)}`}
+                            />
+                          )}
+                        </div>
+                        <strong className="range-high">{formatTemp(maximum)}</strong>
+                      </div>
+
+                      <div className="day-row-wind">
+                        <FiWind />
+                        <span>{formatWind(maxWind)}</span>
+                        {requestedMissing && (
+                          <em
+                            className="day-fallback-tag"
+                            title={language === 'ar'
+                              ? 'خارج مدى النموذج المختار؛ يُعرض متوسط النماذج المتاحة'
+                              : 'Outside selected model range; showing available models'}
+                          >
+                            {language === 'ar' ? 'نماذج بديلة' : 'Fallback'}
+                          </em>
+                        )}
                       </div>
                     </button>
                   );
@@ -1259,20 +1343,9 @@ function App() {
                   <button
                     type="button"
                     className="daily-more primary"
-                    onClick={() => setVisibleDayCount((count) =>
-                      Math.min(primary.daily.length, count + (compactLayout ? 3 : 5))
-                    )}
-                  >
-                    {t.showMoreDays} <FiChevronDown />
-                  </button>
-                )}
-                {visibleDayCount < primary.daily.length && (
-                  <button
-                    type="button"
-                    className="daily-more"
                     onClick={() => setVisibleDayCount(primary.daily.length)}
                   >
-                    {t.showAllDays}
+                    {t.showAllDays} ({primary.daily.length}) <FiChevronDown />
                   </button>
                 )}
                 {visibleDayCount > collapsedDays && (
@@ -1281,7 +1354,7 @@ function App() {
                     className="daily-more"
                     onClick={() => setVisibleDayCount(collapsedDays)}
                   >
-                    {t.collapseDays}
+                    {t.collapseDays} ({collapsedDays})
                   </button>
                 )}
               </div>
@@ -1330,13 +1403,13 @@ function App() {
               <div className="details-grid">
                 {[
                   { icon: <FiThermometer />, label: t.feels, value: formatTemp(current.apparent_temperature) },
-                  { icon: <FiDroplet />, label: t.humidity, value: `${Math.round(current.relativehumidity_2m)}٪` },
+                  { icon: <FiDroplet />, label: t.humidity, value: `${Math.round(current.relativehumidity_2m)}${pctSign}` },
                   { icon: <FiWind />, label: t.wind, value: formatWind(current.windspeed_10m) },
                   { icon: <WiStrongWind />, label: t.gusts, value: formatWind(current.windgusts_10m) },
                   { icon: <FiCompass />, label: language === 'ar' ? 'اتجاه الرياح' : 'Wind direction', value: `${Math.round(current.winddirection_10m)}°` },
                   { icon: <FiEye />, label: t.visibility, value: `${((currentHour?.visibility ?? 0) / 1000).toFixed(1)} ${language === 'ar' ? 'كم' : 'km'}` },
                   { icon: <FiActivity />, label: t.pressure, value: `${Math.round(current.pressure_msl)} ${language === 'ar' ? 'هكتوباسكال' : 'hPa'}` },
-                  { icon: <FiCloud />, label: t.clouds, value: `${Math.round(current.cloudcover)}٪` },
+                  { icon: <FiCloud />, label: t.clouds, value: `${Math.round(current.cloudcover)}${pctSign}` },
                   { icon: <FiSun />, label: t.uv, value: today.uv_index_max.toFixed(1) },
                   { icon: <FiSunrise />, label: t.sunrise, value: formatTime(today.sunrise) },
                   { icon: <FiSunset />, label: t.sunset, value: formatTime(today.sunset) },
@@ -1464,7 +1537,9 @@ function App() {
 
       <WeatherModal
         day={selectedDay}
+        resolvedDay={selectedResolvedDay}
         hour={selectedHour}
+        daily={primary?.daily}
         language={language}
         temperatureUnit={settings.temperature}
         windUnit={settings.wind}
