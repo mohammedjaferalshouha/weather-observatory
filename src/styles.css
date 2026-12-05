@@ -1826,41 +1826,78 @@ main {
 }
 
 .model-card {
-  padding: clamp(16px, 3.2vw, 30px);
+  padding: clamp(12px, 2vw, 20px);
   border-radius: var(--radius-xl);
 }
 
 .model-pro-layout {
   display: grid;
-  gap: 16px;
+  gap: 10px;
   min-width: 0;
 }
 
+.model-top-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.model-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .model-workspace-tabs {
-  padding: 5px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-  border-radius: 15px;
+  padding: 3px;
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  gap: 4px;
+  border-radius: 13px;
   background: rgba(255,255,255,.055);
 }
 
 .model-workspace-tabs button,
 .builder-actions button,
 .range-switch button,
-.apply-blend {
-  min-height: 40px;
-  padding: 7px 13px;
+.apply-blend,
+.model-picker-toggle {
+  min-height: 34px;
+  padding: 5px 11px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   border: 1px solid transparent;
-  border-radius: 11px;
+  border-radius: 10px;
   background: transparent;
   color: inherit;
+  font-size: .75rem;
   cursor: pointer;
   transition: background .18s ease, border-color .18s ease, color .18s ease;
+}
+
+.model-picker-toggle {
+  border-color: rgba(255,255,255,.11);
+  background: rgba(255,255,255,.045);
+}
+
+.model-picker-toggle:hover,
+.model-picker-toggle.open {
+  border-color: rgba(100,216,255,.38);
+  background: rgba(100,216,255,.12);
+  color: #c9f5ff;
+}
+
+.model-picker-toggle .picker-chevron {
+  transition: transform .18s ease;
+}
+
+.model-picker-toggle.open .picker-chevron {
+  transform: rotate(180deg);
 }
 
 .model-workspace-tabs button.active,
@@ -1871,12 +1908,129 @@ main {
 }
 
 .model-builder {
-  padding: 16px;
+  padding: 12px 14px;
   border: 1px solid rgba(255,255,255,.09);
-  border-radius: 20px;
-  background: rgba(3,20,34,.38);
+  border-radius: 16px;
+  background: rgba(3,20,34,.42);
   display: grid;
-  gap: 14px;
+  gap: 10px;
+}
+
+.model-check-now {
+  margin-inline-start: auto;
+  font-size: .88rem;
+  color: #b8f1ff;
+}
+
+.model-unified-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.unified-right-switches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Slim Single-Row Agreement & Site-Source Strip */
+.model-summary-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 11px;
+  border: 1px solid rgba(255,255,255,.09);
+  border-radius: 14px;
+  background: rgba(4, 21, 36, .46);
+}
+
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 10px;
+  color: var(--accent);
+  font-size: .72rem;
+}
+
+.summary-chip > svg {
+  flex: 0 0 auto;
+  font-size: .9rem;
+}
+
+.summary-chip-text {
+  display: grid;
+  gap: 1px;
+  line-height: 1.2;
+}
+
+.summary-chip-text small {
+  color: var(--muted);
+  font-size: .62rem;
+}
+
+.summary-chip-text b {
+  color: #eef9ff;
+  font-size: .74rem;
+  white-space: nowrap;
+}
+
+.summary-agree.tier-high { --ring-color: #63f2bb; }
+.summary-agree.tier-medium { --ring-color: #ffba70; }
+.summary-agree.tier-low { --ring-color: #ff7fa8; }
+.summary-agree.tier-single { --ring-color: rgba(255,255,255,.28); }
+
+.agreement-ring.mini-ring {
+  width: 34px;
+  height: 34px;
+}
+
+.agreement-ring.mini-ring::after {
+  inset: 3.5px;
+}
+
+.agreement-ring.mini-ring strong {
+  font-size: .62rem;
+}
+
+.summary-jump {
+  border: 1px solid rgba(255, 186, 112, .26);
+  background: rgba(255, 186, 112, .08);
+  color: #ffba70;
+  text-align: start;
+  cursor: pointer;
+  padding: 4px 9px;
+}
+
+.summary-jump:hover {
+  background: rgba(255, 186, 112, .18);
+}
+
+.summary-site-controls {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.summary-site-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: 4px;
+}
+
+.summary-site-label b {
+  color: #dff8ff;
+  font-size: .72rem;
+  white-space: nowrap;
 }
 
 .model-builder-heading {
@@ -2025,15 +2179,15 @@ main {
 }
 
 .range-switch {
-  padding: 4px;
-  border-radius: 13px;
+  padding: 3px;
+  border-radius: 11px;
   background: rgba(255,255,255,.05);
 }
 
 .range-switch button {
-  min-height: 33px;
-  padding: 5px 11px;
-  font-size: .73rem;
+  min-height: 29px;
+  padding: 4px 9px;
+  font-size: .71rem;
 }
 
 .apply-blend {
@@ -2253,16 +2407,16 @@ main {
 }
 
 .metric-tabs button {
-  min-height: 36px;
-  padding: 6px 13px;
+  min-height: 32px;
+  padding: 4px 11px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   border: 1px solid rgba(255,255,255,.10);
-  border-radius: 12px;
+  border-radius: 10px;
   background: rgba(255,255,255,.045);
   color: var(--muted);
-  font-size: .76rem;
+  font-size: .73rem;
   cursor: pointer;
   transition: background .16s ease, border-color .16s ease, color .16s ease;
 }
@@ -2701,10 +2855,10 @@ main {
   position: sticky;
   inset-inline-start: 0;
   z-index: 3;
-  min-width: 184px;
-  width: 184px;
+  min-width: 178px;
+  width: 178px;
   text-align: start;
-  padding: 8px 11px;
+  padding: 5px 10px;
   background: #081e32;
   border-inline-end: 1px solid rgba(255,255,255,.15);
   box-shadow: 0 0 0 1px rgba(8, 30, 50, 1);
@@ -2712,7 +2866,7 @@ main {
 
 .model-compare-table thead th.sticky-model-col {
   z-index: 5;
-  padding: 8px 11px;
+  padding: 6px 10px;
   background: #07192b;
 }
 
@@ -2721,7 +2875,7 @@ main {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 38px;
+  min-height: 30px;
 }
 
 .model-compare-table thead .sticky-model-col small {
@@ -2731,11 +2885,11 @@ main {
 
 .col-select-btn {
   width: 100%;
-  min-width: 72px;
-  padding: 8px 6px 6px;
+  min-width: 68px;
+  padding: 6px 5px 5px;
   display: grid;
   justify-items: center;
-  gap: 2px;
+  gap: 1px;
   border: none;
   background: transparent;
   color: inherit;
@@ -2858,8 +3012,8 @@ main {
 }
 
 .model-data-cell {
-  min-width: 72px;
-  padding: 7px 5px;
+  min-width: 68px;
+  padding: 5px 4px;
   cursor: pointer;
   transition: filter .15s ease;
 }
@@ -2873,8 +3027,8 @@ main {
 }
 
 .cell-empty {
-  min-width: 72px;
-  padding: 7px 5px;
+  min-width: 68px;
+  padding: 5px 4px;
   color: rgba(255,255,255,.28);
   background: repeating-linear-gradient(
     -45deg,
@@ -2889,12 +3043,12 @@ main {
 .cell-rich {
   display: grid;
   justify-items: center;
-  gap: 2px;
+  gap: 1px;
 }
 
 .cell-icon svg {
-  width: 21px;
-  height: 21px;
+  width: 18px;
+  height: 18px;
 }
 
 .cell-temp-main {
@@ -2998,12 +3152,12 @@ main {
 .model-compare-table tfoot th,
 .model-compare-table tfoot td {
   background: rgba(6, 24, 40, .92);
-  padding: 8px 6px;
+  padding: 5px 5px;
 }
 
 .model-compare-table tfoot th.sticky-model-col {
   background: #071b2d;
-  padding: 8px 11px;
+  padding: 5px 10px;
   z-index: 4;
 }
 
@@ -4612,6 +4766,39 @@ footer > p {
     grid-column: 1 / -1;
   }
 
+  .model-top-toolbar,
+  .model-top-right,
+  .model-unified-controls,
+  .unified-right-switches {
+    width: 100%;
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .model-workspace-tabs {
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .model-picker-toggle {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .model-summary-strip {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .summary-site-controls {
+    grid-column: 1 / -1;
+    margin-inline-start: 0;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255,255,255,.08);
+    justify-content: space-between;
+  }
+
   .model-checks {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4620,9 +4807,7 @@ footer > p {
     grid-column: 1 / -1;
   }
 
-  .model-builder-heading,
-  .model-controls-bar,
-  .model-metric-bar {
+  .model-builder-heading {
     align-items: stretch;
     flex-direction: column;
   }
@@ -4635,10 +4820,6 @@ footer > p {
   .builder-actions button,
   .range-switch button {
     flex: 1;
-  }
-
-  .model-kpi-grid {
-    grid-template-columns: 1fr;
   }
 
   .metric-tabs {

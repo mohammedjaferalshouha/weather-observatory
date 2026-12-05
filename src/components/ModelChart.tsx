@@ -4,12 +4,15 @@ import {
   FiAlertTriangle,
   FiBarChart2,
   FiCheck,
+  FiChevronDown,
   FiCloud,
   FiCloudRain,
   FiCompass,
   FiGrid,
   FiLayers,
+  FiPlus,
   FiRotateCcw,
+  FiSliders,
   FiThermometer,
   FiTrendingUp,
   FiWind
@@ -297,7 +300,9 @@ export default function ModelChart({
   const [granularity, setGranularity] = useState<TimeGranularity>('daily');
   const [metric, setMetric] = useState<ComparisonMetric>('temperature');
   const [tempSeriesMode, setTempSeriesMode] = useState<TempSeriesMode>('high');
-  const [displayMode, setDisplayMode] = useState<DisplayViewMode>('both');
+  const [displayMode, setDisplayMode] = useState<DisplayViewMode>('table');
+  const [modelPickerOpen, setModelPickerOpen] = useState<boolean>(false);
+  const [showExternalSources, setShowExternalSources] = useState<boolean>(false);
   const [activeStepIndex, setActiveStepIndex] = useState<number>(0);
   const [highlightedModel, setHighlightedModel] = useState<WeatherModelKey | null>(null);
   const tableScrollRef = useRef<HTMLDivElement>(null);
@@ -882,103 +887,211 @@ export default function ModelChart({
   ];
 
   const activeMetricMeta = metricTabs.find((item) => item.key === metric)!;
+  const isPickerVisible = workspaceMode === 'blend' || modelPickerOpen;
 
   return (
-    <div className="model-pro-layout">
-      {/* Workspace Mode Tabs (valid ARIA tablist/tab) */}
-      <div className="model-workspace-tabs" role="tablist" aria-label={t.models}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceMode === 'compare'}
-          className={workspaceMode === 'compare' ? 'active' : ''}
-          onClick={() => setWorkspaceMode('compare')}
-        >
-          <FiBarChart2 /> {t.customComparison}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceMode === 'blend'}
-          className={workspaceMode === 'blend' ? 'active' : ''}
-          onClick={() => setWorkspaceMode('blend')}
-        >
-          <FiLayers /> {t.customBlend}
-        </button>
+    <div className="model-pro-layout compact-mode">
+      {/* Row 1: Compact Top Bar (Workspace Tabs + Collapsible Model Picker Trigger + View Switch) */}
+      <div className="model-top-toolbar">
+        <div className="model-workspace-tabs compact-tabs" role="tablist" aria-label={t.models}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === 'compare'}
+            className={workspaceMode === 'compare' ? 'active' : ''}
+            onClick={() => setWorkspaceMode('compare')}
+          >
+            <FiBarChart2 /> {t.customComparison}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={workspaceMode === 'blend'}
+            className={workspaceMode === 'blend' ? 'active' : ''}
+            onClick={() => setWorkspaceMode('blend')}
+          >
+            <FiLayers /> {t.customBlend}
+          </button>
+        </div>
+
+        <div className="model-top-right">
+          {workspaceMode === 'compare' && (
+            <button
+              type="button"
+              className={`model-picker-toggle ${modelPickerOpen ? 'open' : ''}`}
+              aria-expanded={modelPickerOpen}
+              onClick={() => setModelPickerOpen((open) => !open)}
+            >
+              <FiSliders />
+              <span>
+                {language === 'ar' ? 'تخصيص النماذج' : 'Models'}
+                {' '}({activeSelection.length}/{MODEL_KEYS.length})
+              </span>
+              <span className="participant-flags">
+                {activeModels.map((model) => (
+                  <CountryFlag key={`pick-flag-${model.key}`} countryCode={model.countryCode} label={model.label} />
+                ))}
+              </span>
+              <FiChevronDown className="picker-chevron" />
+            </button>
+          )}
+
+          {workspaceMode === 'compare' && (
+            <div className="range-switch view-mode-switch" role="group" aria-label={language === 'ar' ? 'طريقة العرض' : 'Display mode'}>
+              <button
+                type="button"
+                className={displayMode === 'table' ? 'active' : ''}
+                onClick={() => setDisplayMode('table')}
+              >
+                <FiGrid /> {language === 'ar' ? 'الجدول' : 'Table'}
+              </button>
+              <button
+                type="button"
+                className={displayMode === 'chart' ? 'active' : ''}
+                onClick={() => setDisplayMode('chart')}
+              >
+                <FiTrendingUp /> {language === 'ar' ? 'الرسم' : 'Chart'}
+              </button>
+              <button
+                type="button"
+                className={displayMode === 'both' ? 'active' : ''}
+                onClick={() => setDisplayMode('both')}
+              >
+                {language === 'ar' ? 'كلاهما' : 'Both'}
+              </button>
+            </div>
+          )}
+
+          {workspaceMode === 'blend' && (
+            <button
+              type="button"
+              className="apply-blend compact-apply"
+              onClick={() => applyModelsToSite(customBlendModels)}
+            >
+              <FiLayers /> {t.apply}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Model Selector & Controls */}
-      <div className="model-builder">
-        <div className="model-builder-heading">
-          <div>
-            <strong>{workspaceMode === 'compare' ? t.customComparison : t.customBlend}</strong>
-            <span>
-              {language === 'ar'
-                ? workspaceMode === 'compare'
-                  ? 'اختر نموذجين أو أكثر للمقارنة التفصيلية بالرسم والجدول'
-                  : 'اختر النماذج الداخلة في التجميع المخصص لتوقعات الموقع'
-                : workspaceMode === 'compare'
-                  ? 'Select two or more global models to compare in chart and table views'
-                  : 'Select models to include in your custom forecast blend'}
-            </span>
+      {/* Collapsible Model Selector Drawer (collapsed by default in compare mode; expanded in blend mode) */}
+      {isPickerVisible && (
+        <div className="model-builder compact-builder">
+          <div className="model-builder-heading">
+            <div>
+              <strong>{workspaceMode === 'compare' ? t.customComparison : t.customBlend}</strong>
+              <span>
+                {language === 'ar'
+                  ? workspaceMode === 'compare'
+                    ? 'اختر نموذجين أو أكثر · تظهر حرارة الساعة الحالية ووقت آخر دورة لكل نموذج'
+                    : 'اختر النماذج الداخلة في التجميع المخصص ثم اضغط تطبيق'
+                  : workspaceMode === 'compare'
+                    ? 'Select 2+ models · Includes current-hour temperature and latest run cycle'
+                    : 'Select models for your custom blend and click Apply'}
+              </span>
+            </div>
+            <div className="builder-actions">
+              {workspaceMode === 'blend' && customCurrentAverage !== null && (
+                <span className="now-pill now-pill-blend">
+                  <FiLayers />
+                  <b>{language === 'ar' ? 'الآن' : 'Now'}</b>
+                  <strong>{Math.round(convertTemp(customCurrentAverage, temperatureUnit))}°</strong>
+                </span>
+              )}
+              <button type="button" onClick={chooseAll}>{t.selectAll}</button>
+              <button type="button" onClick={resetSelection}>
+                <FiRotateCcw /> {t.resetSelection}
+              </button>
+            </div>
           </div>
-          <div className="builder-actions">
-            <button type="button" onClick={chooseAll}>{t.selectAll}</button>
-            <button type="button" onClick={resetSelection}>
-              <FiRotateCcw /> {t.resetSelection}
-            </button>
-          </div>
-        </div>
 
-        <div className="model-checks">
-          {weatherModels.map((model) => {
-            const checked = activeSelection.includes(model.key);
-            const runCode = formatRunCycleCode(modelRunTimes?.[model.key]);
-            const runTitle = formatRunTooltip(modelRunTimes?.[model.key], timezone, language);
-            const daysText = formatDaysCount(actualModelDays[model.key], language);
-            const resText = language === 'ar' ? model.resolutionAr : model.resolutionEn;
-            return (
-              <label
-                className={checked ? 'checked' : ''}
-                key={`builder-${workspaceMode}-${model.key}`}
-                title={runTitle}
-              >
-                <div className="model-check-top">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => workspaceMode === 'compare'
-                      ? onComparisonModelsChange(toggleModel(model.key, comparisonModels, 2))
-                      : onCustomBlendModelsChange(toggleModel(model.key, customBlendModels, 1))}
-                  />
-                  <i className="model-color-dot" style={{ background: model.color }} />
-                  <CountryFlag countryCode={model.countryCode} label={language === 'ar' ? model.nameAr : model.nameEn} />
-                  <span className="model-check-names">
-                    <b>{model.label}</b>
-                    <small>{language === 'ar' ? model.nameAr : model.nameEn}</small>
-                  </span>
-                </div>
-                <div className="model-check-meta">
-                  <span>{daysText}</span>
-                  <span>{resText}</span>
-                  {runCode && (
-                    <span className="model-run-pill">
-                      {language === 'ar' ? <>دورة <bdi dir="ltr">{runCode}</bdi></> : <><bdi dir="ltr">{runCode}</bdi> run</>}
+          <div className="model-checks">
+            {weatherModels.map((model) => {
+              const checked = activeSelection.includes(model.key);
+              const runCode = formatRunCycleCode(modelRunTimes?.[model.key]);
+              const runTitle = formatRunTooltip(modelRunTimes?.[model.key], timezone, language);
+              const daysText = formatDaysCount(actualModelDays[model.key], language);
+              const resText = language === 'ar' ? model.resolutionAr : model.resolutionEn;
+              const nowTemp = currentModels[model.key];
+              return (
+                <label
+                  className={checked ? 'checked' : ''}
+                  key={`builder-${workspaceMode}-${model.key}`}
+                  title={runTitle}
+                >
+                  <div className="model-check-top">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => workspaceMode === 'compare'
+                        ? onComparisonModelsChange(toggleModel(model.key, comparisonModels, 2))
+                        : onCustomBlendModelsChange(toggleModel(model.key, customBlendModels, 1))}
+                    />
+                    <i className="model-color-dot" style={{ background: model.color }} />
+                    <CountryFlag countryCode={model.countryCode} label={language === 'ar' ? model.nameAr : model.nameEn} />
+                    <span className="model-check-names">
+                      <b>{model.label}</b>
+                      <small>{language === 'ar' ? model.nameAr : model.nameEn}</small>
                     </span>
-                  )}
-                </div>
-              </label>
-            );
-          })}
+                    <strong className="model-check-now" title={language === 'ar' ? 'حرارة الساعة الحالية' : 'Current hour temp'}>
+                      {nowTemp === null ? '—' : `${Math.round(convertTemp(nowTemp, temperatureUnit))}°`}
+                    </strong>
+                  </div>
+                  <div className="model-check-meta">
+                    <span>{daysText}</span>
+                    <span>{resText}</span>
+                    {runCode && (
+                      <span className="model-run-pill">
+                        {language === 'ar' ? <>دورة <bdi dir="ltr">{runCode}</bdi></> : <><bdi dir="ltr">{runCode}</bdi> run</>}
+                      </span>
+                    )}
+                  </div>
+                </label>
+              );
+            })}
+          </div>
         </div>
+      )}
 
-        <div className="model-controls-bar">
+      {/* Row 2: Unified Controls & Variables Bar */}
+      <div className="model-unified-controls">
+        {workspaceMode === 'compare' && (
+          <div className="metric-tabs compact-metrics" role="group" aria-label={language === 'ar' ? 'العنصر الجوي للمقارنة' : 'Comparison variable'}>
+            {metricTabs.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={metric === item.key ? 'active' : ''}
+                onClick={() => setMetric(item.key)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="unified-right-switches">
+          {workspaceMode === 'compare' && metric === 'temperature' && granularity === 'daily' && displayMode !== 'table' && (
+            <div className="range-switch temp-subswitch" role="group" aria-label={language === 'ar' ? 'نوع درجة الحرارة' : 'Temperature series'}>
+              <button type="button" className={tempSeriesMode === 'high' ? 'active' : ''} onClick={() => setTempSeriesMode('high')}>
+                {t.high}
+              </button>
+              <button type="button" className={tempSeriesMode === 'low' ? 'active' : ''} onClick={() => setTempSeriesMode('low')}>
+                {t.low}
+              </button>
+              <button type="button" className={tempSeriesMode === 'both' ? 'active' : ''} onClick={() => setTempSeriesMode('both')}>
+                {language === 'ar' ? 'كلاهما' : 'Both'}
+              </button>
+            </div>
+          )}
+
           {workspaceMode === 'compare' && (
             <div className="range-switch" role="group" aria-label={language === 'ar' ? 'الدقة الزمنية' : 'Time interval'}>
               {([
                 { key: 'daily' as const, label: language === 'ar' ? 'يومي' : 'Daily' },
-                { key: '3h' as const, label: language === 'ar' ? 'كل ٣ ساعات' : '3-Hourly' },
-                { key: 'hourly' as const, label: language === 'ar' ? 'ساعي' : 'Hourly' }
+                { key: '3h' as const, label: language === 'ar' ? '٣ ساعات' : '3h' },
+                { key: 'hourly' as const, label: language === 'ar' ? 'ساعي' : '1h' }
               ]).map((option) => (
                 <button
                   key={option.key}
@@ -998,7 +1111,7 @@ export default function ModelChart({
               className={comparisonRange === 'common' ? 'active' : ''}
               onClick={() => onComparisonRangeChange('common')}
             >
-              {t.commonPeriod}
+              {language === 'ar' ? 'المشتركة' : 'Common'}
             </button>
             <button
               type="button"
@@ -1008,61 +1121,30 @@ export default function ModelChart({
               {t.fullPeriod}
             </button>
           </div>
-
-          {workspaceMode === 'compare' && (
-            <div className="range-switch" role="group" aria-label={language === 'ar' ? 'طريقة العرض' : 'Display mode'}>
-              <button
-                type="button"
-                className={displayMode === 'both' ? 'active' : ''}
-                onClick={() => setDisplayMode('both')}
-              >
-                {language === 'ar' ? 'الرسم والجدول' : 'Both'}
-              </button>
-              <button
-                type="button"
-                className={displayMode === 'table' ? 'active' : ''}
-                onClick={() => setDisplayMode('table')}
-              >
-                <FiGrid /> {language === 'ar' ? 'الجدول' : 'Table'}
-              </button>
-              <button
-                type="button"
-                className={displayMode === 'chart' ? 'active' : ''}
-                onClick={() => setDisplayMode('chart')}
-              >
-                <FiTrendingUp /> {language === 'ar' ? 'الرسم' : 'Chart'}
-              </button>
-            </div>
-          )}
-
-          {workspaceMode === 'blend' && (
-            <button
-              type="button"
-              className="apply-blend"
-              onClick={() => applyModelsToSite(customBlendModels)}
-            >
-              <FiLayers /> {t.apply}
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Scientific Period Agreement & Spread Dashboard */}
-      <div className="model-kpi-grid">
-        <article className={`model-kpi-card kpi-agreement tier-${periodSummary.tier}`}>
+      {/* Row 3: Slim Single-Row Agreement & Site-Source Summary Strip */}
+      <div className="model-summary-strip">
+        <div
+          className={`summary-chip summary-agree tier-${periodSummary.tier}`}
+          title={
+            periodSummary.isSingle
+              ? (language === 'ar' ? 'اختر نموذجين على الأقل لحساب التوافق' : 'Select 2+ models to calculate agreement')
+              : (language === 'ar' ? 'محسوب من تقارب درجات الحرارة وهطول الفترة المعروضة' : 'Calculated from period temperature & precipitation agreement')
+          }
+        >
           <div
-            className="agreement-ring"
-            style={{
-              '--agreement': `${(periodSummary.overallAgreement ?? 0) * 3.6}deg`
-            } as React.CSSProperties}
+            className="agreement-ring mini-ring"
+            style={{ '--agreement': `${(periodSummary.overallAgreement ?? 0) * 3.6}deg` } as React.CSSProperties}
           >
             <strong>
               {periodSummary.overallAgreement === null ? '—' : `${periodSummary.overallAgreement}${pctSign}`}
             </strong>
           </div>
-          <div>
-            <small>{language === 'ar' ? 'درجة التوافق للفترة' : 'Period agreement level'}</small>
-            <strong>
+          <div className="summary-chip-text">
+            <small>{language === 'ar' ? 'توافق الفترة' : 'Agreement'}</small>
+            <b>
               {periodSummary.isSingle
                 ? t.confidenceSingle
                 : periodSummary.overallAgreement === null
@@ -1072,144 +1154,95 @@ export default function ModelChart({
                     : periodSummary.tier === 'medium'
                       ? t.confidenceMedium
                       : t.confidenceLow}
-            </strong>
-            <span>
-              {periodSummary.isSingle
-                ? (language === 'ar' ? 'اختر نموذجين على الأقل لحساب التوافق' : 'Select at least 2 models for agreement')
-                : (language === 'ar' ? 'محسوب من تقارب الحرارة وهطول الفترة المختارة' : 'Derived from period temperature & rain convergence')}
-            </span>
+            </b>
           </div>
-        </article>
+        </div>
 
-        <article className="model-kpi-card">
-          <span className="kpi-icon"><FiThermometer /></span>
-          <div>
-            <small>{language === 'ar' ? 'التشتت الحراري' : 'Temperature spread'}</small>
-            <strong>
+        <div className="summary-chip">
+          <FiThermometer />
+          <div className="summary-chip-text">
+            <small>{language === 'ar' ? 'التشتت الحراري' : 'Temp spread'}</small>
+            <b>
               {periodSummary.meanTempSpread === null
                 ? '—'
-                : `${language === 'ar' ? 'متوسط' : 'Avg'} ${periodSummary.meanTempSpread.toFixed(1)}°`}
-            </strong>
-            <span>
-              {periodSummary.maxTempSpread === null
-                ? (language === 'ar' ? 'يتطلب نموذجين فأكثر' : 'Requires 2+ models')
-                : `${language === 'ar' ? 'أقصى فارق:' : 'Max spread:'} ${periodSummary.maxTempSpread.toFixed(1)}°`}
-            </span>
+                : `${periodSummary.meanTempSpread.toFixed(1)}° (${language === 'ar' ? 'أقصى' : 'max'} ${periodSummary.maxTempSpread?.toFixed(1)}°)`}
+            </b>
           </div>
-        </article>
+        </div>
 
-        <article className="model-kpi-card">
-          <span className="kpi-icon"><FiCloudRain /></span>
-          <div>
-            <small>{language === 'ar' ? 'اتفاق الهطول للفترة' : 'Period rain consensus'}</small>
-            <strong>
+        <div className="summary-chip">
+          <FiCloudRain />
+          <div className="summary-chip-text">
+            <small>{language === 'ar' ? 'اتفاق الهطول' : 'Rain'}</small>
+            <b>
               {periodSummary.rainParticipantModels === 0
                 ? '—'
                 : periodSummary.modelsWithRain === 0
-                  ? (language === 'ar' ? 'اتفاق على الجفاف' : 'Dry consensus')
-                  : `${periodSummary.modelsWithRain} / ${periodSummary.rainParticipantModels} ${language === 'ar' ? 'نماذج' : 'models'}`}
-            </strong>
-            <span>
-              {periodSummary.minRainTotal !== null && periodSummary.maxRainTotal !== null && periodSummary.maxRainTotal >= 0.5
-                ? `${language === 'ar' ? 'المجموع المتوقع:' : 'Total range:'} ${periodSummary.minRainTotal.toFixed(1)}–${periodSummary.maxRainTotal.toFixed(1)} ${mmLabel}`
-                : (language === 'ar' ? 'لا توجد مؤشرات هطول مؤثرة' : 'No notable rainfall signal')}
-            </span>
+                  ? (language === 'ar' ? 'جاف' : 'Dry')
+                  : `${periodSummary.modelsWithRain}/${periodSummary.rainParticipantModels} · ${periodSummary.minRainTotal?.toFixed(0)}–${periodSummary.maxRainTotal?.toFixed(0)} ${mmLabel}`}
+            </b>
           </div>
-        </article>
+        </div>
 
-        <article className="model-kpi-card">
-          <span className="kpi-icon kpi-warn"><FiAlertTriangle /></span>
-          <div>
-            <small>{language === 'ar' ? 'أعلى نقطة اختلاف' : 'Peak divergence'}</small>
-            {periodSummary.peakStepIndex >= 0 && steps[periodSummary.peakStepIndex] ? (
-              <>
-                <strong>{formatSpread(periodSummary.peakSpread)}</strong>
-                <button
-                  type="button"
-                  className="kpi-jump-btn"
-                  onClick={() => jumpToStep(periodSummary.peakStepIndex)}
-                >
-                  {steps[periodSummary.peakStepIndex].shortLabel}
-                  {steps[periodSummary.peakStepIndex].subLabel ? ` · ${steps[periodSummary.peakStepIndex].subLabel}` : ''}
-                </button>
-              </>
-            ) : (
-              <>
-                <strong>—</strong>
-                <span>{language === 'ar' ? 'لا يوجد تباين قابل للقياس' : 'No measurable spread'}</span>
-              </>
-            )}
-          </div>
-        </article>
-      </div>
-
-      {/* Current-hour Quick Readings Strip */}
-      <div className="model-now-strip" aria-label={language === 'ar' ? 'قراءة الساعة الحالية للنماذج' : 'Current hour model readings'}>
-        <span className="now-strip-title">
-          {language === 'ar' ? 'حرارة الساعة الحالية:' : 'Current hour:'}
-        </span>
-        {workspaceMode === 'blend' && (
-          <span className="now-pill now-pill-blend">
-            <FiLayers />
-            <b>{t.customBlend}</b>
-            <strong>
-              {customCurrentAverage === null ? '—' : `${Math.round(convertTemp(customCurrentAverage, temperatureUnit))}°`}
-            </strong>
-          </span>
+        {periodSummary.peakStepIndex >= 0 && steps[periodSummary.peakStepIndex] && (
+          <button
+            type="button"
+            className="summary-chip summary-jump"
+            onClick={() => jumpToStep(periodSummary.peakStepIndex)}
+            title={language === 'ar' ? 'الانتقال إلى أعلى نقطة اختلاف بين النماذج' : 'Jump to peak divergence'}
+          >
+            <FiAlertTriangle />
+            <div className="summary-chip-text">
+              <small>{language === 'ar' ? 'أعلى اختلاف' : 'Peak spread'}</small>
+              <b>
+                {formatSpread(periodSummary.peakSpread)} · {steps[periodSummary.peakStepIndex].shortLabel}
+              </b>
+            </div>
+          </button>
         )}
-        {activeModels.map((model) => {
-          const isHighlighted = highlightedModel === model.key;
-          const isSiteSource = !isAllSiteModelsActive && siteActiveKeys.includes(model.key);
-          const tempVal = currentModels[model.key];
-          return (
+
+        {workspaceMode === 'compare' && (
+          <div className="summary-site-controls" role="group" aria-label={t.forecastSource}>
+            <span className="summary-site-label">
+              <span className="participant-flags">
+                {siteActiveKeys.map((key) => {
+                  const m = weatherModels.find((item) => item.key === key);
+                  return m ? <CountryFlag key={`tbl-src-${key}`} countryCode={m.countryCode} label={m.label} /> : null;
+                })}
+              </span>
+              <b>{siteSourceLabel}</b>
+            </span>
             <button
               type="button"
-              key={`now-${model.key}`}
-              className={`now-pill ${isHighlighted ? 'highlighted' : ''} ${isSiteSource ? 'site-active' : ''}`}
-              onClick={() => setHighlightedModel((cur) => cur === model.key ? null : model.key)}
-              title={language === 'ar' ? 'اضغط لتمييز خط هذا النموذج في الرسم' : 'Click to highlight this model line'}
+              className={`table-source-btn ${isAllSiteModelsActive ? 'active' : ''}`}
+              onClick={() => applyModelsToSite(MODEL_KEYS)}
             >
-              <i style={{ background: model.color }} />
-              <CountryFlag countryCode={model.countryCode} label={model.label} />
-              <b>{model.label}</b>
-              <strong>{tempVal === null ? '—' : `${Math.round(convertTemp(tempVal, temperatureUnit))}°`}</strong>
+              {isAllSiteModelsActive && <FiCheck />}
+              {language === 'ar' ? 'تفعيل الكل' : 'Use all'}
             </button>
-          );
-        })}
-      </div>
-
-      {/* Variable / Metric Switcher (Compare Mode) */}
-      {workspaceMode === 'compare' && (
-        <div className="model-metric-bar">
-          <div className="metric-tabs" role="group" aria-label={language === 'ar' ? 'العنصر الجوي للمقارنة' : 'Comparison variable'}>
-            {metricTabs.map((item) => (
+            {activeSelection.length < MODEL_KEYS.length && (
               <button
-                key={item.key}
                 type="button"
-                className={metric === item.key ? 'active' : ''}
-                onClick={() => setMetric(item.key)}
+                className={`table-source-btn ${isComparisonSelectionApplied ? 'active' : ''}`}
+                onClick={() => applyModelsToSite(activeSelection)}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                {isComparisonSelectionApplied && <FiCheck />}
+                {language === 'ar' ? `المختارة (${activeSelection.length})` : `Selected (${activeSelection.length})`}
               </button>
-            ))}
+            )}
+            {externalDailyRows.length > 0 && (displayMode === 'table' || displayMode === 'both') && (
+              <button
+                type="button"
+                className={`table-source-btn ${showExternalSources ? 'active' : ''}`}
+                onClick={() => setShowExternalSources((show) => !show)}
+              >
+                {showExternalSources ? <FiCheck /> : <FiPlus />}
+                {language === 'ar' ? 'مصادر ثانوية' : 'Secondary'}
+              </button>
+            )}
           </div>
-
-          {metric === 'temperature' && granularity === 'daily' && (
-            <div className="range-switch temp-subswitch" role="group" aria-label={language === 'ar' ? 'نوع درجة الحرارة' : 'Temperature series'}>
-              <button type="button" className={tempSeriesMode === 'high' ? 'active' : ''} onClick={() => setTempSeriesMode('high')}>
-                {t.high}
-              </button>
-              <button type="button" className={tempSeriesMode === 'low' ? 'active' : ''} onClick={() => setTempSeriesMode('low')}>
-                {t.low}
-              </button>
-              <button type="button" className={tempSeriesMode === 'both' ? 'active' : ''} onClick={() => setTempSeriesMode('both')}>
-                {language === 'ar' ? 'كلاهما' : 'Both'}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Interactive Multi-Model SVG Chart */}
       {(workspaceMode === 'blend' || displayMode === 'both' || displayMode === 'chart') && (
@@ -1614,52 +1647,6 @@ export default function ModelChart({
       {/* Professional Windy-Style Multi-Model Comparison Table */}
       {workspaceMode === 'compare' && (displayMode === 'both' || displayMode === 'table') && steps.length > 0 && (
         <section className="model-table-section" aria-label={language === 'ar' ? 'جدول مقارنة النماذج الرقمي' : 'Numerical weather model comparison table'}>
-          <header className="table-section-head">
-            <div>
-              <strong>
-                {language === 'ar' ? 'جدول مقارنة النماذج التفصيلي' : 'Detailed Multi-Model Comparison Table'}
-              </strong>
-              <span>
-                {language === 'ar'
-                  ? 'اضغط على أي عمود لمزامنته مع الرسم البياني · يمكنك تفعيل نموذج أو عدة نماذج مباشرة أو العودة لجميع النماذج من هنا'
-                  : 'Click any column to sync with the chart · Toggle one or multiple models directly here, or restore all models in one click'}
-              </span>
-            </div>
-
-            <div className="table-site-source-bar" role="group" aria-label={t.forecastSource}>
-              <div className="table-site-status">
-                <small>{t.forecastSource}:</small>
-                <span className="participant-flags">
-                  {siteActiveKeys.map((key) => {
-                    const m = weatherModels.find((item) => item.key === key);
-                    return m ? <CountryFlag key={`tbl-src-${key}`} countryCode={m.countryCode} label={m.label} /> : null;
-                  })}
-                </span>
-                <b>{siteSourceLabel}</b>
-              </div>
-              <div className="table-site-actions">
-                <button
-                  type="button"
-                  className={`table-source-btn ${isAllSiteModelsActive ? 'active' : ''}`}
-                  onClick={() => applyModelsToSite(MODEL_KEYS)}
-                >
-                  {isAllSiteModelsActive && <FiCheck />}
-                  {language === 'ar' ? 'تفعيل الكل' : 'Use all'}
-                </button>
-                {activeSelection.length < MODEL_KEYS.length && (
-                  <button
-                    type="button"
-                    className={`table-source-btn ${isComparisonSelectionApplied ? 'active' : ''}`}
-                    onClick={() => applyModelsToSite(activeSelection)}
-                  >
-                    {isComparisonSelectionApplied && <FiCheck />}
-                    {language === 'ar' ? `اعتماد المختارة (${activeSelection.length})` : `Use selected (${activeSelection.length})`}
-                  </button>
-                )}
-              </div>
-            </div>
-          </header>
-
           <div className="model-table-scroll" ref={tableScrollRef}>
             <table className="model-compare-table">
               <thead>
@@ -1885,8 +1872,8 @@ export default function ModelChart({
                   );
                 })}
 
-                {/* Optional Secondary External Reference Providers (Visual Crossing / WeatherAPI) in Daily Mode */}
-                {externalDailyRows.map((ext) => (
+                {/* Optional Secondary External Reference Providers (shown only when toggled on) */}
+                {showExternalSources && externalDailyRows.map((ext) => (
                   <tr key={`ext-${ext.id}`} className="external-ref-row">
                     <th scope="row" className="sticky-model-col">
                       <div className="table-model-cell">
