@@ -3,64 +3,91 @@ import { Language, WeatherModelKey, WeatherTheme } from './types';
 export const weatherModels: Array<{
   key: WeatherModelKey;
   apiName: string;
+  metaName: string;
   label: string;
   countryCode: string;
   color: string;
   nameAr: string;
   nameEn: string;
   forecastDays: number;
+  resolutionAr: string;
+  resolutionEn: string;
 }> = [
   {
     key: 'ecmwf',
     apiName: 'ecmwf_ifs',
+    metaName: 'ecmwf_ifs',
     label: 'ECMWF',
     countryCode: 'EU',
     color: '#64d8ff',
     nameAr: 'الأوروبي',
     nameEn: 'European',
-    forecastDays: 15
+    forecastDays: 15,
+    resolutionAr: '٩ كم',
+    resolutionEn: '9 km'
   },
   {
     key: 'gfs',
     apiName: 'gfs_seamless',
+    metaName: 'ncep_gfs025',
     label: 'GFS',
     countryCode: 'US',
     color: '#63f2bb',
     nameAr: 'الأمريكي',
     nameEn: 'American',
-    forecastDays: 16
+    forecastDays: 16,
+    resolutionAr: '١٣–٢٥ كم',
+    resolutionEn: '13–25 km'
   },
   {
     key: 'icon',
     apiName: 'icon_seamless',
+    metaName: 'dwd_icon',
     label: 'ICON',
     countryCode: 'DE',
     color: '#c5a3ff',
     nameAr: 'الألماني',
     nameEn: 'German',
-    forecastDays: 7.5
+    forecastDays: 7,
+    resolutionAr: '١١–١٣ كم',
+    resolutionEn: '11–13 km'
   },
   {
     key: 'gem',
     apiName: 'gem_global',
+    metaName: 'cmc_gem_gdps_15km',
     label: 'GEM',
     countryCode: 'CA',
     color: '#ffba70',
     nameAr: 'الكندي',
     nameEn: 'Canadian',
-    forecastDays: 10
+    forecastDays: 10,
+    resolutionAr: '١٥ كم',
+    resolutionEn: '15 km'
   },
   {
     key: 'jma',
     apiName: 'jma_gsm',
+    metaName: 'jma_gsm',
     label: 'JMA',
     countryCode: 'JP',
     color: '#ff7fa8',
     nameAr: 'الياباني',
     nameEn: 'Japanese',
-    forecastDays: 11
+    forecastDays: 11,
+    resolutionAr: '٥٥ كم',
+    resolutionEn: '55 km'
   }
 ];
+
+export const formatDaysCount = (count: number, language: Language): string => {
+  if (language === 'en') return `${count} ${count === 1 ? 'day' : 'days'}`;
+  if (!Number.isInteger(count)) return `${count} يوم`;
+  if (count === 1) return 'يوم واحد';
+  if (count === 2) return 'يومان';
+  if (count >= 3 && count <= 10) return `${count} أيام`;
+  return `${count} يومًا`;
+};
 
 const weatherDescriptions: Record<number, { ar: string; en: string }> = {
   0: { ar: 'سماء صافية', en: 'Clear sky' },
@@ -176,6 +203,7 @@ export const translations = {
     fullPeriod: 'كامل المدة',
     selectAll: 'اختيار الكل',
     clearSelection: 'إلغاء الاختيار',
+    resetSelection: 'إعادة الضبط',
     apply: 'تطبيق',
     participatingModels: 'النماذج المشاركة',
     hourly: 'الساعات القادمة',
@@ -220,7 +248,7 @@ export const translations = {
     useCached: 'نعرض آخر بيانات محفوظة على جهازك',
     install: 'تثبيت التطبيق',
     modelAgreement: 'توافق النماذج',
-    modelNote: 'المؤشر توضيحي ويعتمد على مقدار اختلاف درجات الحرارة بين النماذج',
+    modelNote: 'مقارنة بيانية ورقمية شاملة بين النماذج العالمية لدرجات الحرارة والأمطار والرياح والغيوم والضغط',
     maxTemperature: 'درجات الحرارة العظمى',
     precipitation: 'كميات الأمطار',
     close: 'إغلاق',
@@ -288,6 +316,7 @@ export const translations = {
     fullPeriod: 'Full range',
     selectAll: 'Select all',
     clearSelection: 'Clear selection',
+    resetSelection: 'Reset',
     apply: 'Apply',
     participatingModels: 'Participating models',
     hourly: 'Next hours',
@@ -332,7 +361,7 @@ export const translations = {
     useCached: 'Showing the latest data saved on your device',
     install: 'Install app',
     modelAgreement: 'Model agreement',
-    modelNote: 'This indicator is illustrative and based on temperature spread between models',
+    modelNote: 'Interactive chart and numerical comparison across global models for temperature, rain, wind, clouds, and pressure',
     maxTemperature: 'Maximum temperatures',
     precipitation: 'Precipitation',
     close: 'Close',

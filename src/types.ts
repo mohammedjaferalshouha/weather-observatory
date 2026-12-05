@@ -45,6 +45,8 @@ export interface ModelTemperature {
   jma: number | null;
 }
 
+export type ModelRunTimes = Record<WeatherModelKey, string | null>;
+
 export interface CurrentWeather {
   time: string;
   temperature_2m: number;
@@ -85,6 +87,11 @@ export interface HourlyForecast {
   modelWeatherCodes: ModelTemperature;
   modelWindSpeeds: ModelTemperature;
   modelHumidity: ModelTemperature;
+  modelSnowfall?: ModelTemperature;
+  modelWindGusts?: ModelTemperature;
+  modelWindDirections?: ModelTemperature;
+  modelCloudCover?: ModelTemperature;
+  modelPressure?: ModelTemperature;
 }
 
 export interface DailyForecast {
@@ -109,12 +116,20 @@ export interface DailyForecast {
   modelMinTemps: ModelTemperature;
   modelPrecipitation: ModelTemperature;
   modelWeatherCodes: ModelTemperature;
+  modelSnowfall?: ModelTemperature;
+  modelPrecipitationProbabilityMax?: ModelTemperature;
+  modelWindSpeedMax?: ModelTemperature;
+  modelWindGustsMax?: ModelTemperature;
+  modelWindDirections?: ModelTemperature;
+  modelCloudCover?: ModelTemperature;
+  modelPressure?: ModelTemperature;
   hourly: HourlyForecast[];
 }
 
 export interface WeatherData {
   current: CurrentWeather;
   modelTemps: ModelTemperature;
+  modelRunTimes?: ModelRunTimes;
   daily: DailyForecast[];
   timezone: string;
   timezoneAbbreviation?: string;

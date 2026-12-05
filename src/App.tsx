@@ -33,7 +33,7 @@ import CountryFlag from './components/CountryFlag';
 import WeatherIcon from './components/WeatherIcon';
 import WeatherModal from './components/WeatherModal';
 import WeatherScene from './components/WeatherScene';
-import { getWeatherDescription, getWeatherTheme, translations, weatherModels } from './constants';
+import { formatDaysCount, getWeatherDescription, getWeatherTheme, translations, weatherModels } from './constants';
 import { fetchVisualCrossingData } from './services/visualCrossingService';
 import { fetchWeatherApiComData } from './services/weatherApiComService';
 import { fetchWeatherData, reverseGeocode } from './services/weatherService';
@@ -1295,11 +1295,22 @@ function App() {
               <div className="glass-card model-card">
                 <ModelChart
                   daily={primary.daily}
+                  allHourly={primary.allHourly}
                   currentModels={primary.modelTemps}
+                  modelRunTimes={primary.modelRunTimes}
+                  currentTime={primary.current.time}
+                  timezone={primary.timezone}
+                  externalSources={{
+                    visualCrossing: weather.visualCrossing,
+                    weatherApiCom: weather.weatherApiCom
+                  }}
                   language={language}
                   temperatureUnit={settings.temperature}
+                  windUnit={settings.wind}
+                  timeFormat={settings.time}
                   selectedModel={forecastSource}
                   onSelectModel={setForecastSource}
+                  onApplySelection={applyForecastSelection}
                   comparisonModels={comparisonModels}
                   customBlendModels={customBlendModels}
                   comparisonRange={comparisonRange}
@@ -1372,7 +1383,7 @@ function App() {
                           <strong>{model.label}</strong>
                           <span>{language === 'ar' ? model.nameAr : model.nameEn}</span>
                         </div>
-                        <b>{model.forecastDays} {language === 'ar' ? 'يومًا' : 'days'}</b>
+                        <b>{formatDaysCount(model.forecastDays, language)}</b>
                         <em className={available ? 'available' : ''}>{available ? t.available : t.unavailable}</em>
                       </article>
                     );
