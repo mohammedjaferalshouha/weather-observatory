@@ -16,6 +16,27 @@ export type WeatherTheme =
   | 'dust'
   | 'night';
 
+export type SkyPeriod = 'dawn' | 'day' | 'dusk' | 'night';
+
+export type SceneCondition =
+  | 'clear'
+  | 'partly-cloudy'
+  | 'cloudy'
+  | 'rain'
+  | 'storm'
+  | 'snow'
+  | 'fog'
+  | 'dust';
+
+export interface WeatherAtmosphere {
+  period: SkyPeriod;
+  condition: SceneCondition;
+  cloudCover: number;
+  windSpeed: number;
+  precipitation: number;
+  heavy: boolean;
+}
+
 export interface Coordinates {
   lat: number;
   lon: number;

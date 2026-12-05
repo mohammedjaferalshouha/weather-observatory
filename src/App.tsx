@@ -33,7 +33,7 @@ import CountryFlag from './components/CountryFlag';
 import WeatherIcon from './components/WeatherIcon';
 import WeatherModal from './components/WeatherModal';
 import WeatherScene from './components/WeatherScene';
-import { formatDaysCount, getWeatherDescription, getWeatherTheme, translations, weatherModels } from './constants';
+import { formatDaysCount, getWeatherDescription, getWeatherTheme, resolveWeatherAtmosphere, translations, weatherModels } from './constants';
 import { fetchVisualCrossingData } from './services/visualCrossingService';
 import { fetchWeatherApiComData } from './services/weatherApiComService';
 import { fetchWeatherData, reverseGeocode } from './services/weatherService';
@@ -484,6 +484,30 @@ function App() {
     return primary.allHourly[Math.max(0, index)];
   }, [primary]);
   const today = primary?.daily[0];
+  const atmosphere = useMemo(
+    () =>
+      current
+        ? resolveWeatherAtmosphere({
+            code: current.weathercode,
+            isDay: current.is_day,
+            localTime: current.time,
+            sunrise: today?.sunrise,
+            sunset: today?.sunset,
+            daylightDuration: today?.daylight_duration,
+            cloudCover: current.cloudcover,
+            windSpeed: current.windspeed_10m,
+            precipitation: current.precipitation
+          })
+        : {
+            period: 'day' as const,
+            condition: 'clear' as const,
+            cloudCover: 0,
+            windSpeed: 0,
+            precipitation: 0,
+            heavy: false
+          },
+    [current, today]
+  );
   const resolvedForecastDays = useMemo(
     () => primary?.daily.map((day) =>
       resolveForecastDay(
@@ -898,8 +922,8 @@ function App() {
   );
 
   return (
-    <div className={`app theme-${theme}`}>
-      <WeatherScene theme={theme} reducedMotion={settings.reducedMotion} />
+    <div className={`app theme-${theme} sky-${atmosphere.period} cond-${atmosphere.condition}`}>
+      <WeatherScene theme={theme} atmosphere={atmosphere} reducedMotion={settings.reducedMotion} />
       <div className="app-overlay" />
       {quickSourcePortal}
 

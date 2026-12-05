@@ -71,252 +71,646 @@ select:focus-visible {
   isolation: isolate;
 }
 
+.app {
+  --overlay-top: rgba(3, 12, 26, 0.14);
+  --overlay-mid: rgba(4, 14, 28, 0.5);
+  --overlay-bottom: #07111f;
+}
+
+.app.sky-day.cond-clear,
+.app.sky-day.cond-partly-cloudy {
+  --accent: #6be0ff;
+  --accent-two: #6bf0c6;
+  --glass: rgba(8, 26, 46, 0.56);
+  --glass-border: rgba(215, 242, 255, 0.18);
+  --overlay-top: rgba(4, 18, 36, 0.18);
+  --overlay-mid: rgba(4, 15, 30, 0.54);
+}
+
+.app.sky-dawn {
+  --accent: #7edbff;
+  --accent-two: #9eead4;
+  --glass: rgba(11, 24, 44, 0.56);
+  --glass-border: rgba(235, 228, 246, 0.17);
+  --overlay-top: rgba(7, 14, 29, 0.14);
+  --overlay-mid: rgba(7, 14, 28, 0.5);
+}
+
+.app.sky-dusk {
+  --accent: #7fd4ff;
+  --accent-two: #96e6d6;
+  --glass: rgba(11, 22, 42, 0.56);
+  --glass-border: rgba(236, 224, 244, 0.16);
+  --overlay-top: rgba(6, 12, 26, 0.12);
+  --overlay-mid: rgba(6, 13, 27, 0.48);
+}
+
+.app.sky-night {
+  --accent: #7ecaff;
+  --accent-two: #8be8d5;
+  --glass: rgba(8, 20, 39, 0.54);
+  --glass-border: rgba(198, 222, 255, 0.15);
+  --overlay-top: rgba(2, 8, 20, 0.06);
+  --overlay-mid: rgba(3, 11, 24, 0.42);
+  --overlay-bottom: #060e1c;
+}
+
+.app.cond-cloudy {
+  --accent: #7ad2eb;
+  --accent-two: #7ee3ca;
+  --glass: rgba(9, 25, 41, 0.58);
+  --glass-border: rgba(214, 232, 244, 0.16);
+}
+
+.app.cond-rain {
+  --accent: #68d4f6;
+  --accent-two: #6de3d0;
+  --glass: rgba(8, 22, 37, 0.58);
+  --glass-border: rgba(196, 228, 246, 0.15);
+}
+
+.app.cond-storm {
+  --accent: #82c8ff;
+  --accent-two: #76e2dc;
+  --glass: rgba(8, 17, 34, 0.6);
+  --glass-border: rgba(190, 214, 255, 0.15);
+  --overlay-top: rgba(3, 7, 16, 0.12);
+  --overlay-mid: rgba(4, 9, 20, 0.46);
+  --overlay-bottom: #050a16;
+}
+
+.app.cond-snow {
+  --accent: #8ee3ff;
+  --accent-two: #9ef0e6;
+  --glass: rgba(9, 25, 42, 0.64);
+  --glass-border: rgba(226, 246, 255, 0.2);
+  --overlay-top: rgba(7, 19, 34, 0.24);
+  --overlay-mid: rgba(6, 17, 31, 0.58);
+}
+
+.app.sky-night.cond-snow {
+  --glass: rgba(8, 22, 39, 0.56);
+  --overlay-top: rgba(3, 10, 22, 0.1);
+  --overlay-mid: rgba(4, 13, 26, 0.44);
+}
+
+.app.cond-fog {
+  --accent: #84d6e8;
+  --accent-two: #8ce4d2;
+  --glass: rgba(10, 26, 40, 0.62);
+  --glass-border: rgba(220, 238, 244, 0.18);
+  --overlay-top: rgba(7, 18, 29, 0.22);
+  --overlay-mid: rgba(6, 16, 28, 0.56);
+}
+
+.app.sky-night.cond-fog {
+  --glass: rgba(9, 22, 36, 0.56);
+  --overlay-top: rgba(4, 11, 20, 0.12);
+  --overlay-mid: rgba(4, 12, 23, 0.46);
+}
+
+.app.cond-dust {
+  --accent: #8ad4e6;
+  --accent-two: #a0e4cf;
+  --glass: rgba(14, 23, 34, 0.62);
+  --glass-border: rgba(235, 224, 206, 0.17);
+  --overlay-top: rgba(12, 16, 24, 0.22);
+  --overlay-mid: rgba(8, 14, 24, 0.56);
+}
+
 .app-overlay {
   position: fixed;
   inset: 0;
   z-index: -2;
   pointer-events: none;
   background:
-    linear-gradient(180deg, rgba(2, 10, 22, 0.12), rgba(3, 13, 26, 0.54) 55%, #07111f 93%),
-    radial-gradient(circle at 50% 0%, transparent, rgba(2, 8, 18, 0.22));
+    linear-gradient(180deg, var(--overlay-top) 0%, var(--overlay-mid) 56%, var(--overlay-bottom) 94%),
+    radial-gradient(ellipse 85% 55% at 50% 0%, transparent 45%, rgba(2, 8, 18, 0.22) 100%);
+  transition: background 900ms ease;
 }
 
 .weather-scene {
+  --sky-bg: linear-gradient(180deg, #0a427e 0%, #1870b2 38%, #4ea3d4 74%, #8dc6e5 100%);
+  --sky-sheen: radial-gradient(ellipse 90% 48% at 50% 0%, rgba(164, 222, 255, 0.18), transparent 70%);
+  --halo-bg: radial-gradient(circle, rgba(255, 238, 188, 0.34) 0%, rgba(255, 222, 146, 0.12) 42%, transparent 72%);
+  --orb-bg: radial-gradient(circle at 46% 44%, #fffef7 0%, #fff2c6 36%, rgba(255, 224, 142, 0.68) 62%, rgba(255, 212, 120, 0) 100%);
+  --orb-shadow: 0 0 38px rgba(255, 232, 168, 0.42), 0 0 96px rgba(255, 210, 126, 0.2);
+  --orb-opacity: 0.9;
+  --orb-top: clamp(16px, 3vh, 38px);
+  --orb-end: clamp(18px, 4.2vw, 68px);
+  --cloud-hi: rgba(244, 250, 255, 0.3);
+  --cloud-mid: rgba(224, 239, 250, 0.18);
+  --cloud-lo: rgba(164, 198, 222, 0.12);
+  --cloud-opacity: 0.72;
+  --canopy-bg: linear-gradient(180deg, rgba(20, 38, 56, 0.48) 0%, rgba(30, 52, 72, 0.24) 48%, transparent 100%);
+  --mist-color: rgba(228, 239, 245, 0.22);
+  --horizon-top: rgba(132, 194, 228, 0.14);
+  --horizon-bottom: rgba(6, 18, 32, 0.56);
   position: fixed;
   inset: 0;
   z-index: -3;
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(155deg, #0876a9 0%, #2ca8c5 48%, #9bd9df 100%);
+  background: var(--sky-bg);
   transition: background 900ms ease;
 }
 
-.theme-clear .weather-scene {
-  background: linear-gradient(155deg, #075f9e 0%, #1ca4c1 50%, #f6c66e 140%);
+/* ---------- Sky Palettes: Day ---------- */
+.weather-scene.scene-period-day.scene-cond-clear {
+  --sky-bg: linear-gradient(180deg, #0a427e 0%, #176eb0 36%, #459cd0 72%, #8bc4e4 100%);
+  --cloud-opacity: 0.34;
 }
 
-.theme-cloudy .weather-scene {
-  background: linear-gradient(155deg, #2f536d 0%, #56798c 48%, #9ab0ba 100%);
+.weather-scene.scene-period-day.scene-cond-partly-cloudy {
+  --sky-bg: linear-gradient(180deg, #10497f 0%, #2a78ad 42%, #68a4c7 80%, #98c0d6 100%);
+  --orb-opacity: 0.74;
+  --cloud-hi: rgba(246, 251, 255, 0.36);
+  --cloud-mid: rgba(214, 232, 245, 0.22);
+  --cloud-lo: rgba(134, 168, 196, 0.16);
+  --cloud-opacity: 0.76;
 }
 
-.theme-rain .weather-scene {
-  background: linear-gradient(155deg, #0c253b 0%, #284b66 45%, #587a8c 100%);
+.weather-scene.scene-period-day.scene-cond-cloudy {
+  --sky-bg: linear-gradient(180deg, #24384c 0%, #435d73 46%, #708899 100%);
+  --sky-sheen: radial-gradient(ellipse 85% 44% at 50% 0%, rgba(196, 218, 232, 0.16), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(224, 238, 248, 0.2) 0%, rgba(188, 210, 226, 0.08) 46%, transparent 72%);
+  --orb-bg: radial-gradient(circle, rgba(242, 248, 252, 0.55) 0%, rgba(218, 232, 242, 0.18) 54%, transparent 100%);
+  --orb-shadow: 0 0 42px rgba(210, 228, 240, 0.2);
+  --orb-opacity: 0.28;
+  --cloud-hi: rgba(216, 229, 238, 0.28);
+  --cloud-mid: rgba(122, 146, 166, 0.26);
+  --cloud-lo: rgba(42, 62, 80, 0.34);
+  --cloud-opacity: 0.88;
+  --canopy-bg: linear-gradient(180deg, rgba(26, 42, 58, 0.54) 0%, rgba(48, 70, 90, 0.28) 52%, transparent 100%);
+  --horizon-top: rgba(114, 140, 158, 0.18);
 }
 
-.theme-storm .weather-scene {
-  background: linear-gradient(155deg, #0a1021 0%, #202741 52%, #4f536c 100%);
+.weather-scene.scene-period-day.scene-cond-rain {
+  --sky-bg: linear-gradient(180deg, #142638 0%, #274159 46%, #49667c 100%);
+  --sky-sheen: radial-gradient(ellipse 85% 40% at 50% 0%, rgba(132, 174, 204, 0.14), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(164, 200, 224, 0.14) 0%, transparent 66%);
+  --cloud-hi: rgba(154, 178, 198, 0.24);
+  --cloud-mid: rgba(66, 92, 116, 0.3);
+  --cloud-lo: rgba(20, 38, 56, 0.42);
+  --cloud-opacity: 0.92;
+  --canopy-bg: linear-gradient(180deg, rgba(12, 26, 40, 0.66) 0%, rgba(26, 48, 68, 0.34) 55%, transparent 100%);
+  --horizon-top: rgba(68, 102, 128, 0.2);
 }
 
-.theme-snow .weather-scene {
-  background: linear-gradient(155deg, #3d627a 0%, #8cb2c2 48%, #e8f4f5 100%);
+.weather-scene.scene-period-day.scene-cond-storm {
+  --sky-bg: linear-gradient(180deg, #0b1322 0%, #1c283e 48%, #39465c 100%);
+  --sky-sheen: radial-gradient(ellipse 85% 42% at 50% 0%, rgba(120, 146, 196, 0.14), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(138, 162, 214, 0.12) 0%, transparent 64%);
+  --cloud-hi: rgba(116, 134, 164, 0.22);
+  --cloud-mid: rgba(42, 54, 78, 0.36);
+  --cloud-lo: rgba(12, 18, 34, 0.52);
+  --cloud-opacity: 0.95;
+  --canopy-bg: linear-gradient(180deg, rgba(8, 12, 24, 0.76) 0%, rgba(22, 30, 48, 0.42) 58%, transparent 100%);
+  --horizon-top: rgba(54, 68, 92, 0.22);
 }
 
-.theme-fog .weather-scene {
-  background: linear-gradient(155deg, #3d5664 0%, #84979e 52%, #c8d2d2 100%);
+.weather-scene.scene-period-day.scene-cond-snow {
+  --sky-bg: linear-gradient(180deg, #314f68 0%, #60859e 48%, #afc8d4 100%);
+  --sky-sheen: radial-gradient(ellipse 90% 48% at 50% 0%, rgba(224, 242, 250, 0.22), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(220, 238, 248, 0.22) 0%, transparent 68%);
+  --cloud-hi: rgba(236, 246, 252, 0.34);
+  --cloud-mid: rgba(168, 196, 214, 0.26);
+  --cloud-lo: rgba(74, 106, 130, 0.24);
+  --cloud-opacity: 0.86;
+  --canopy-bg: linear-gradient(180deg, rgba(38, 62, 82, 0.44) 0%, rgba(86, 120, 144, 0.22) 55%, transparent 100%);
+  --horizon-top: rgba(174, 206, 222, 0.22);
 }
 
-.theme-night .weather-scene {
-  background: linear-gradient(155deg, #03091c 0%, #111d45 48%, #402e67 100%);
+.weather-scene.scene-period-day.scene-cond-fog {
+  --sky-bg: linear-gradient(180deg, #354a58 0%, #657a86 52%, #a0b0b8 100%);
+  --sky-sheen: radial-gradient(ellipse 90% 48% at 50% 0%, rgba(220, 232, 238, 0.18), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(218, 230, 236, 0.18) 0%, transparent 66%);
+  --cloud-hi: rgba(226, 236, 240, 0.24);
+  --cloud-mid: rgba(154, 174, 184, 0.22);
+  --cloud-lo: rgba(74, 94, 106, 0.2);
+  --cloud-opacity: 0.65;
+  --canopy-bg: linear-gradient(180deg, rgba(46, 66, 78, 0.42) 0%, rgba(112, 132, 142, 0.2) 55%, transparent 100%);
+  --mist-color: rgba(232, 242, 246, 0.26);
+  --horizon-top: rgba(162, 180, 190, 0.22);
 }
 
-.scene-glow {
+.weather-scene.scene-period-day.scene-cond-dust {
+  --sky-bg: linear-gradient(180deg, #4b4740 0%, #7a7060 52%, #b0a085 100%);
+  --sky-sheen: radial-gradient(ellipse 90% 46% at 50% 0%, rgba(232, 214, 184, 0.16), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(242, 214, 168, 0.22) 0%, transparent 68%);
+  --orb-bg: radial-gradient(circle, rgba(255, 244, 218, 0.72) 0%, rgba(238, 206, 152, 0.34) 52%, transparent 100%);
+  --orb-shadow: 0 0 46px rgba(238, 204, 148, 0.26);
+  --orb-opacity: 0.44;
+  --cloud-hi: rgba(224, 210, 188, 0.22);
+  --cloud-mid: rgba(154, 138, 116, 0.22);
+  --cloud-lo: rgba(84, 72, 58, 0.24);
+  --cloud-opacity: 0.56;
+  --horizon-top: rgba(178, 156, 124, 0.24);
+}
+
+/* ---------- Sky Palettes: Dawn ---------- */
+.weather-scene.scene-period-dawn {
+  --sky-bg: linear-gradient(180deg, #0d2246 0%, #2a4c7a 35%, #786886 68%, #c99274 100%);
+  --sky-sheen: radial-gradient(ellipse 95% 48% at 50% 85%, rgba(244, 182, 136, 0.24), transparent 70%);
+  --halo-bg: radial-gradient(circle, rgba(255, 214, 164, 0.34) 0%, rgba(236, 164, 132, 0.14) 44%, transparent 74%);
+  --orb-bg: radial-gradient(circle, #fff8e8 0%, #ffd9a0 42%, rgba(242, 164, 118, 0.55) 68%, transparent 100%);
+  --orb-shadow: 0 0 42px rgba(255, 198, 138, 0.36);
+  --orb-opacity: 0.62;
+  --orb-top: clamp(142px, 23vh, 224px);
+  --cloud-hi: rgba(250, 218, 198, 0.26);
+  --cloud-mid: rgba(152, 136, 164, 0.22);
+  --cloud-lo: rgba(48, 56, 86, 0.26);
+  --cloud-opacity: 0.7;
+  --horizon-top: rgba(214, 148, 118, 0.2);
+}
+
+.weather-scene.scene-period-dawn.scene-cond-cloudy,
+.weather-scene.scene-period-dawn.scene-cond-rain,
+.weather-scene.scene-period-dawn.scene-cond-fog {
+  --sky-bg: linear-gradient(180deg, #17243a 0%, #374862 50%, #6f6672 100%);
+  --halo-bg: radial-gradient(circle, rgba(214, 178, 166, 0.16) 0%, transparent 68%);
+  --orb-opacity: 0.2;
+  --cloud-hi: rgba(194, 174, 178, 0.22);
+  --cloud-mid: rgba(84, 92, 116, 0.28);
+  --cloud-lo: rgba(26, 36, 56, 0.38);
+  --cloud-opacity: 0.88;
+  --mist-color: rgba(214, 202, 206, 0.22);
+  --horizon-top: rgba(132, 114, 124, 0.2);
+}
+
+.weather-scene.scene-period-dawn.scene-cond-snow {
+  --sky-bg: linear-gradient(180deg, #1a304a 0%, #48617c 52%, #92a4b4 100%);
+  --halo-bg: radial-gradient(circle, rgba(224, 212, 218, 0.2) 0%, transparent 68%);
+  --cloud-hi: rgba(226, 232, 240, 0.28);
+  --cloud-mid: rgba(122, 144, 168, 0.26);
+  --cloud-lo: rgba(44, 64, 88, 0.3);
+  --horizon-top: rgba(154, 170, 188, 0.22);
+}
+
+.weather-scene.scene-period-dawn.scene-cond-storm {
+  --sky-bg: linear-gradient(180deg, #0a1020 0%, #1d263d 52%, #3d3e52 100%);
+  --halo-bg: radial-gradient(circle, rgba(154, 148, 186, 0.12) 0%, transparent 64%);
+  --cloud-hi: rgba(124, 126, 156, 0.2);
+  --cloud-mid: rgba(44, 50, 76, 0.36);
+  --cloud-lo: rgba(14, 18, 34, 0.5);
+}
+
+/* ---------- Sky Palettes: Dusk ---------- */
+.weather-scene.scene-period-dusk {
+  --sky-bg: linear-gradient(180deg, #0c1a3c 0%, #223b6b 34%, #5c4c72 68%, #ba7862 100%);
+  --sky-sheen: radial-gradient(ellipse 95% 48% at 50% 85%, rgba(232, 144, 108, 0.24), transparent 70%);
+  --halo-bg: radial-gradient(circle, rgba(250, 192, 146, 0.32) 0%, rgba(224, 134, 114, 0.14) 44%, transparent 74%);
+  --orb-bg: radial-gradient(circle, #fff4df 0%, #ffc98f 42%, rgba(232, 136, 104, 0.52) 68%, transparent 100%);
+  --orb-shadow: 0 0 42px rgba(242, 164, 118, 0.34);
+  --orb-opacity: 0.58;
+  --orb-top: clamp(148px, 24vh, 230px);
+  --cloud-hi: rgba(242, 194, 178, 0.24);
+  --cloud-mid: rgba(126, 110, 146, 0.24);
+  --cloud-lo: rgba(36, 44, 74, 0.3);
+  --cloud-opacity: 0.72;
+  --horizon-top: rgba(196, 124, 106, 0.2);
+}
+
+.weather-scene.scene-period-dusk.scene-cond-cloudy,
+.weather-scene.scene-period-dusk.scene-cond-rain,
+.weather-scene.scene-period-dusk.scene-cond-fog {
+  --sky-bg: linear-gradient(180deg, #132034 0%, #2f3f56 50%, #645762 100%);
+  --halo-bg: radial-gradient(circle, rgba(198, 158, 154, 0.15) 0%, transparent 68%);
+  --orb-opacity: 0.18;
+  --cloud-hi: rgba(176, 154, 162, 0.2);
+  --cloud-mid: rgba(74, 84, 108, 0.3);
+  --cloud-lo: rgba(22, 32, 50, 0.42);
+  --cloud-opacity: 0.88;
+  --mist-color: rgba(198, 186, 194, 0.2);
+  --horizon-top: rgba(118, 100, 112, 0.2);
+}
+
+.weather-scene.scene-period-dusk.scene-cond-snow {
+  --sky-bg: linear-gradient(180deg, #152840 0%, #3a5370 52%, #7e90a3 100%);
+  --halo-bg: radial-gradient(circle, rgba(206, 198, 214, 0.18) 0%, transparent 68%);
+  --cloud-hi: rgba(212, 222, 234, 0.26);
+  --cloud-mid: rgba(108, 130, 154, 0.26);
+  --cloud-lo: rgba(38, 56, 80, 0.32);
+  --horizon-top: rgba(136, 154, 174, 0.2);
+}
+
+.weather-scene.scene-period-dusk.scene-cond-storm {
+  --sky-bg: linear-gradient(180deg, #090e1d 0%, #1c2238 52%, #3a384e 100%);
+  --halo-bg: radial-gradient(circle, rgba(146, 138, 178, 0.11) 0%, transparent 64%);
+  --cloud-hi: rgba(114, 118, 148, 0.2);
+  --cloud-mid: rgba(40, 46, 70, 0.36);
+  --cloud-lo: rgba(12, 16, 32, 0.52);
+}
+
+/* ---------- Sky Palettes: Night ---------- */
+.weather-scene.scene-period-night {
+  --sky-bg: linear-gradient(180deg, #03091a 0%, #0a1735 44%, #182b52 100%);
+  --sky-sheen: radial-gradient(ellipse 85% 44% at 50% 0%, rgba(92, 134, 214, 0.14), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(188, 214, 255, 0.24) 0%, rgba(126, 164, 232, 0.08) 46%, transparent 72%);
+  --orb-bg:
+    radial-gradient(circle at 66% 36%, rgba(146, 166, 204, 0.26) 0%, transparent 28%),
+    radial-gradient(circle at 38% 64%, rgba(132, 152, 192, 0.22) 0%, transparent 24%),
+    radial-gradient(circle at 42% 38%, #ffffff 0%, #e8f0ff 46%, #b6c8e8 84%, rgba(162, 186, 224, 0.6) 100%);
+  --orb-shadow: 0 0 28px rgba(196, 218, 255, 0.34), 0 0 74px rgba(136, 174, 240, 0.16);
+  --orb-opacity: 0.86;
+  --cloud-hi: rgba(114, 144, 188, 0.18);
+  --cloud-mid: rgba(34, 54, 88, 0.32);
+  --cloud-lo: rgba(10, 18, 36, 0.46);
+  --cloud-opacity: 0.68;
+  --canopy-bg: linear-gradient(180deg, rgba(6, 14, 28, 0.7) 0%, rgba(16, 28, 48, 0.34) 56%, transparent 100%);
+  --horizon-top: rgba(42, 68, 114, 0.18);
+  --horizon-bottom: rgba(3, 9, 20, 0.68);
+}
+
+.weather-scene.scene-period-night.scene-cond-partly-cloudy {
+  --sky-bg: linear-gradient(180deg, #050c1e 0%, #10203e 48%, #203454 100%);
+  --orb-opacity: 0.68;
+  --cloud-opacity: 0.78;
+}
+
+.weather-scene.scene-period-night.scene-cond-cloudy {
+  --sky-bg: linear-gradient(180deg, #07101d 0%, #162436 50%, #27384b 100%);
+  --halo-bg: radial-gradient(circle, rgba(146, 176, 214, 0.14) 0%, transparent 66%);
+  --orb-opacity: 0.2;
+  --cloud-hi: rgba(96, 122, 152, 0.22);
+  --cloud-mid: rgba(34, 50, 72, 0.36);
+  --cloud-lo: rgba(10, 18, 30, 0.5);
+  --cloud-opacity: 0.9;
+  --horizon-top: rgba(44, 64, 86, 0.2);
+}
+
+.weather-scene.scene-period-night.scene-cond-rain {
+  --sky-bg: linear-gradient(180deg, #050d18 0%, #112336 48%, #21384c 100%);
+  --halo-bg: radial-gradient(circle, rgba(116, 158, 194, 0.12) 0%, transparent 66%);
+  --cloud-hi: rgba(88, 118, 146, 0.2);
+  --cloud-mid: rgba(28, 46, 66, 0.38);
+  --cloud-lo: rgba(8, 16, 28, 0.54);
+  --cloud-opacity: 0.92;
+  --horizon-top: rgba(36, 60, 84, 0.2);
+}
+
+.weather-scene.scene-period-night.scene-cond-storm {
+  --sky-bg: linear-gradient(180deg, #040712 0%, #11172b 50%, #242c44 100%);
+  --halo-bg: radial-gradient(circle, rgba(122, 140, 198, 0.1) 0%, transparent 64%);
+  --cloud-hi: rgba(92, 106, 144, 0.2);
+  --cloud-mid: rgba(26, 34, 56, 0.42);
+  --cloud-lo: rgba(7, 10, 22, 0.6);
+  --cloud-opacity: 0.96;
+  --horizon-top: rgba(36, 44, 72, 0.22);
+}
+
+.weather-scene.scene-period-night.scene-cond-snow {
+  --sky-bg: linear-gradient(180deg, #081426 0%, #172d45 50%, #2d4a63 100%);
+  --sky-sheen: radial-gradient(ellipse 88% 46% at 50% 0%, rgba(138, 184, 222, 0.14), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(154, 194, 228, 0.16) 0%, transparent 68%);
+  --cloud-hi: rgba(136, 168, 196, 0.24);
+  --cloud-mid: rgba(44, 70, 96, 0.34);
+  --cloud-lo: rgba(14, 26, 44, 0.46);
+  --cloud-opacity: 0.86;
+  --horizon-top: rgba(62, 96, 126, 0.22);
+}
+
+.weather-scene.scene-period-night.scene-cond-fog {
+  --sky-bg: linear-gradient(180deg, #0b1521 0%, #1f303e 52%, #384c5a 100%);
+  --halo-bg: radial-gradient(circle, rgba(146, 178, 198, 0.13) 0%, transparent 66%);
+  --cloud-hi: rgba(124, 148, 164, 0.2);
+  --cloud-mid: rgba(44, 62, 76, 0.3);
+  --cloud-lo: rgba(14, 24, 34, 0.42);
+  --cloud-opacity: 0.72;
+  --mist-color: rgba(164, 192, 210, 0.18);
+  --horizon-top: rgba(64, 86, 102, 0.2);
+}
+
+.weather-scene.scene-period-night.scene-cond-dust {
+  --sky-bg: linear-gradient(180deg, #121318 0%, #29282b 54%, #45413e 100%);
+  --halo-bg: radial-gradient(circle, rgba(188, 174, 152, 0.12) 0%, transparent 66%);
+  --orb-opacity: 0.34;
+  --cloud-hi: rgba(138, 130, 118, 0.18);
+  --cloud-mid: rgba(58, 54, 50, 0.3);
+  --cloud-lo: rgba(20, 19, 20, 0.44);
+  --horizon-top: rgba(84, 76, 68, 0.2);
+}
+
+/* ---------- Atmospheric Layers ---------- */
+.scene-sky-sheen {
   position: absolute;
-  inset: -25%;
-  background: radial-gradient(circle at 76% 12%, rgba(255, 225, 147, 0.45), transparent 22%);
-  animation: breathe 8s ease-in-out infinite;
+  inset: 0;
+  background: var(--sky-sheen);
 }
 
-[dir="ltr"] .scene-glow {
-  background: radial-gradient(circle at 24% 12%, rgba(255, 225, 147, 0.45), transparent 22%);
+.scene-celestial {
+  position: absolute;
+  top: var(--orb-top);
+  inset-inline-end: var(--orb-end);
+  width: clamp(68px, 6.8vw, 98px);
+  aspect-ratio: 1;
+  transition: top 900ms ease;
+}
+
+.scene-orb-halo {
+  position: absolute;
+  inset: -230%;
+  border-radius: 50%;
+  background: var(--halo-bg);
+  animation: breathe 11s ease-in-out infinite;
 }
 
 .scene-orb {
   position: absolute;
-  top: 8vh;
-  inset-inline-end: 11vw;
-  width: clamp(120px, 16vw, 260px);
-  aspect-ratio: 1;
+  inset: 14%;
   border-radius: 50%;
-  background: radial-gradient(circle at 38% 36%, #fffdec, #ffe29a 42%, #f5ab4a 100%);
-  box-shadow: 0 0 60px rgba(255, 211, 117, 0.55), 0 0 180px rgba(255, 196, 83, 0.26);
-  opacity: 0.9;
-  animation: orbFloat 10s ease-in-out infinite;
+  background: var(--orb-bg);
+  box-shadow: var(--orb-shadow);
+  opacity: var(--orb-opacity);
+  animation: orbFloat 14s ease-in-out infinite;
+  transition: opacity 700ms ease, background 900ms ease, box-shadow 900ms ease;
 }
 
-.theme-night .scene-orb {
-  background: radial-gradient(circle at 38% 34%, #ffffff, #e4ecff 48%, #a7b5d8 100%);
-  box-shadow: 0 0 80px rgba(191, 210, 255, 0.35);
-  opacity: 0.76;
+.scene-period-night .scene-orb {
+  inset: 18%;
 }
 
-.theme-rain .scene-orb,
-.theme-storm .scene-orb,
-.theme-cloudy .scene-orb,
-.theme-fog .scene-orb {
-  opacity: 0.12;
+.scene-cloud-canopy {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 54vh;
+  background: var(--canopy-bg);
+}
+
+.scene-clouds {
+  position: absolute;
+  inset: 0;
+  opacity: var(--cloud-opacity);
+  transition: opacity 800ms ease;
 }
 
 .scene-cloud {
   position: absolute;
-  width: 420px;
-  height: 105px;
-  border-radius: 80px;
-  background: rgba(238, 248, 251, 0.23);
-  filter: blur(2px);
-  box-shadow:
-    95px -42px 0 6px rgba(238, 248, 251, 0.18),
-    210px -18px 0 18px rgba(238, 248, 251, 0.17),
-    315px 8px 0 -12px rgba(238, 248, 251, 0.14);
+  left: 0;
+  width: clamp(320px, 46vw, 700px);
+  height: clamp(130px, 18vw, 250px);
+  background-repeat: no-repeat;
+  background-image:
+    radial-gradient(ellipse 30% 42% at 24% 58%, var(--cloud-hi) 0%, var(--cloud-mid) 54%, transparent 74%),
+    radial-gradient(ellipse 34% 52% at 46% 42%, var(--cloud-hi) 0%, var(--cloud-mid) 52%, transparent 74%),
+    radial-gradient(ellipse 30% 44% at 68% 52%, var(--cloud-hi) 0%, var(--cloud-mid) 54%, transparent 74%),
+    radial-gradient(ellipse 24% 34% at 84% 64%, var(--cloud-mid) 0%, var(--cloud-lo) 50%, transparent 72%),
+    radial-gradient(ellipse 46% 32% at 50% 72%, var(--cloud-lo) 0%, transparent 76%);
+  will-change: transform;
 }
 
 .cloud-one {
-  top: 18%;
-  left: -520px;
-  animation: cloudMove 42s linear infinite;
+  top: 4%;
+  opacity: 0.88;
+  animation: cloudMove 68s -18s linear infinite;
 }
 
 .cloud-two {
-  top: 40%;
-  left: -650px;
-  transform: scale(0.74);
-  opacity: 0.56;
-  animation: cloudMove 58s 12s linear infinite;
+  top: 17%;
+  width: clamp(360px, 52vw, 780px);
+  opacity: 0.72;
+  animation: cloudMove 92s -52s linear infinite;
 }
 
 .cloud-three {
-  top: 8%;
-  left: -600px;
-  transform: scale(1.15);
-  opacity: 0.32;
-  animation: cloudMove 70s 25s linear infinite;
+  top: 32%;
+  width: clamp(290px, 40vw, 600px);
+  opacity: 0.56;
+  animation: cloudMove 80s -34s linear infinite;
 }
 
-.theme-clear .scene-cloud {
-  opacity: 0.45;
+.cloud-four {
+  top: -2%;
+  width: clamp(420px, 58vw, 860px);
+  opacity: 0.64;
+  animation: cloudMove 110s -76s linear infinite;
 }
 
-.theme-rain .scene-cloud,
-.theme-storm .scene-cloud,
-.theme-cloudy .scene-cloud {
-  background: rgba(24, 43, 61, 0.5);
-  box-shadow:
-    95px -42px 0 6px rgba(31, 49, 65, 0.46),
-    210px -18px 0 18px rgba(22, 39, 57, 0.42),
-    315px 8px 0 -12px rgba(51, 68, 81, 0.4);
-  opacity: 0.84;
+.mist-layer {
+  position: absolute;
+  inset: 0;
 }
 
 .scene-mist {
-  display: none;
   position: absolute;
-  inset-inline: -10%;
-  height: 150px;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,.3), transparent);
-  filter: blur(28px);
-}
-
-.theme-fog .scene-mist {
-  display: block;
+  inset-inline: -16%;
+  height: clamp(140px, 24vh, 240px);
+  background:
+    radial-gradient(ellipse 52% 60% at 32% 50%, var(--mist-color) 0%, transparent 74%),
+    radial-gradient(ellipse 56% 58% at 72% 52%, var(--mist-color) 0%, transparent 76%);
 }
 
 .mist-one {
-  top: 28%;
-  animation: mistMove 16s ease-in-out infinite alternate;
+  top: 16%;
+  animation: mistMove 20s ease-in-out infinite alternate;
 }
 
 .mist-two {
-  top: 53%;
-  opacity: .62;
-  animation: mistMove 21s -5s ease-in-out infinite alternate-reverse;
+  top: 42%;
+  opacity: 0.82;
+  animation: mistMove 26s -8s ease-in-out infinite alternate-reverse;
+}
+
+.mist-three {
+  top: 66%;
+  opacity: 0.66;
+  animation: mistMove 23s -14s ease-in-out infinite alternate;
+}
+
+.dust-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.scene-dust-haze {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 90% 45% at 50% 62%, rgba(212, 186, 146, 0.16), transparent 72%),
+    linear-gradient(180deg, transparent 22%, rgba(168, 142, 108, 0.18) 100%);
+}
+
+.dust-layer i {
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(242, 224, 192, 0.72);
+  opacity: var(--mote-opacity, 0.25);
+  animation: dustFloat var(--dur, 12s) var(--delay, 0s) ease-in-out infinite;
 }
 
 .rain-layer,
 .snow-layer,
-.star-layer {
+.star-layer,
+.lightning-layer {
   position: absolute;
   inset: 0;
-  display: none;
-}
-
-.theme-rain .rain-layer,
-.theme-storm .rain-layer {
-  display: block;
 }
 
 .rain-layer i {
-  --delay: calc(var(--i) * -0.09s);
   position: absolute;
-  top: -12%;
-  left: calc(var(--i) * 2.3%);
-  width: 1.5px;
-  height: calc(42px + var(--i) * 0.4px);
-  opacity: calc(0.25 + (var(--i) * 0.012));
-  background: linear-gradient(transparent, rgba(212, 239, 255, 0.86));
-  transform: rotate(12deg);
-  animation: rainDrop calc(0.75s + var(--i) * 0.008s) var(--delay) linear infinite;
+  top: -14vh;
+  border-radius: 999px;
+  opacity: var(--drop-opacity, 0.4);
+  background: linear-gradient(180deg, transparent 0%, rgba(196, 228, 250, 0.45) 45%, rgba(226, 245, 255, 0.92) 100%);
+  transform: rotate(calc(var(--rain-angle, 10deg) * -1));
+  animation: rainDrop var(--dur, 0.8s) var(--delay, 0s) linear infinite;
 }
 
-.theme-snow .snow-layer {
-  display: block;
+.scene-period-night .rain-layer i {
+  background: linear-gradient(180deg, transparent 0%, rgba(160, 202, 236, 0.36) 45%, rgba(206, 232, 252, 0.82) 100%);
 }
 
 .snow-layer i {
   position: absolute;
-  top: -5%;
-  left: calc(var(--i) * 3.4%);
-  width: calc(4px + var(--i) * 0.08px);
-  aspect-ratio: 1;
+  top: -8vh;
   border-radius: 50%;
-  background: rgba(255,255,255,.82);
-  box-shadow: 0 0 8px rgba(255,255,255,.45);
-  animation: snowFall calc(7s + var(--i) * .16s) calc(var(--i) * -.37s) linear infinite;
+  opacity: var(--flake-opacity, 0.7);
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96) 0%, rgba(232, 246, 255, 0.72) 56%, transparent 100%);
+  animation: snowFall var(--dur, 10s) var(--delay, 0s) linear infinite;
 }
 
-.theme-night .star-layer {
-  display: block;
+.star-layer {
+  opacity: var(--star-layer-opacity, 0.9);
+  transition: opacity 800ms ease;
 }
 
 .star-layer i {
   position: absolute;
-  top: calc(4% + var(--i) * 1.8%);
-  left: calc(var(--i) * 2.7%);
-  width: calc(2px + var(--i) * .035px);
-  aspect-ratio: 1;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 8px rgba(190, 216, 255, .8);
-  animation: twinkle calc(2.5s + var(--i) * .08s) calc(var(--i) * -.19s) ease-in-out infinite;
+  opacity: var(--star-opacity, 0.65);
+  box-shadow: 0 0 6px rgba(198, 220, 255, 0.55);
+  animation: twinkle var(--dur, 3.8s) var(--delay, 0s) ease-in-out infinite;
 }
 
 .lightning {
-  display: none;
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 55% 15%, rgba(222, 232, 255, 0.58), transparent 35%);
+  opacity: 0;
 }
 
-.theme-storm .lightning {
-  display: block;
-  animation: lightning 9s infinite;
+.lightning-a {
+  background: radial-gradient(ellipse 46% 32% at 62% 14%, rgba(214, 228, 255, 0.44), rgba(164, 192, 248, 0.14) 44%, transparent 74%);
+  animation: lightningA 11s infinite;
+}
+
+.lightning-b {
+  background: radial-gradient(ellipse 42% 28% at 28% 18%, rgba(208, 224, 255, 0.36), rgba(154, 184, 244, 0.1) 42%, transparent 72%);
+  animation: lightningB 15.5s -4.5s infinite;
 }
 
 .scene-horizon {
   position: absolute;
-  inset-inline: -10%;
-  bottom: -18vh;
-  height: 46vh;
+  inset-inline: -12%;
+  bottom: -20vh;
+  height: 44vh;
   border-radius: 50% 50% 0 0;
-  background: linear-gradient(180deg, rgba(13, 53, 70, 0.13), rgba(4, 18, 29, 0.56));
-  filter: blur(10px);
+  background: linear-gradient(180deg, var(--horizon-top), var(--horizon-bottom));
 }
 
-.scene-noise {
+.scene-depth {
   position: absolute;
   inset: 0;
-  opacity: .035;
-  background-image:
-    repeating-linear-gradient(37deg, rgba(255,255,255,.6) 0, rgba(255,255,255,.6) 1px, transparent 1px, transparent 6px);
-  mix-blend-mode: overlay;
+  background: radial-gradient(ellipse 100% 80% at 50% 18%, transparent 56%, rgba(3, 10, 22, 0.28) 100%);
 }
 
 .scene-still * {
@@ -4807,16 +5201,43 @@ footer > p {
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes breathe { 50% { transform: scale(1.08); opacity: .76; } }
-@keyframes orbFloat { 50% { transform: translateY(18px) scale(.98); } }
-@keyframes cloudMove { to { transform: translateX(calc(100vw + 1300px)); } }
-@keyframes mistMove { to { transform: translateX(12%); opacity: .38; } }
-@keyframes rainDrop { to { transform: translate(110px, 120vh) rotate(12deg); } }
-@keyframes snowFall { to { transform: translate(80px, 110vh) rotate(360deg); } }
-@keyframes twinkle { 50% { opacity: .2; transform: scale(.6); } }
-@keyframes lightning {
-  0%, 88%, 91%, 94%, 100% { opacity: 0; }
-  89%, 93% { opacity: 1; }
+@keyframes breathe { 50% { transform: scale(1.07); opacity: .78; } }
+@keyframes orbFloat { 50% { transform: translateY(10px) scale(.985); } }
+@keyframes cloudMove {
+  from { transform: translate3d(-46vw, 0, 0); }
+  to { transform: translate3d(112vw, 0, 0); }
+}
+@keyframes mistMove {
+  from { transform: translate3d(-4%, 0, 0); }
+  to { transform: translate3d(6%, 0, 0); opacity: .52; }
+}
+@keyframes dustFloat {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(38px, -12px, 0); opacity: calc(var(--mote-opacity, 0.25) * 0.45); }
+}
+@keyframes rainDrop {
+  from { transform: translate3d(0, 0, 0) rotate(calc(var(--rain-angle, 10deg) * -1)); }
+  to { transform: translate3d(var(--rain-shift, 18vh), 124vh, 0) rotate(calc(var(--rain-angle, 10deg) * -1)); }
+}
+@keyframes snowFall {
+  0% { transform: translate3d(0, 0, 0); }
+  33% { transform: translate3d(calc(var(--sway, 16px) * 0.75 + var(--snow-drift, 28px) * 0.33), 38vh, 0); }
+  66% { transform: translate3d(calc(var(--sway, 16px) * -0.55 + var(--snow-drift, 28px) * 0.66), 76vh, 0); }
+  100% { transform: translate3d(var(--snow-drift, 28px), 116vh, 0); }
+}
+@keyframes twinkle {
+  0%, 100% { opacity: var(--star-opacity, 0.65); transform: scale(1); }
+  50% { opacity: calc(var(--star-opacity, 0.65) * 0.28); transform: scale(0.72); }
+}
+@keyframes lightningA {
+  0%, 84%, 87%, 89%, 92%, 100% { opacity: 0; }
+  85.5% { opacity: 0.92; }
+  88% { opacity: 0.45; }
+  90.5% { opacity: 0.8; }
+}
+@keyframes lightningB {
+  0%, 76%, 79%, 100% { opacity: 0; }
+  77.2% { opacity: 0.78; }
 }
 @keyframes loaderCloud { to { transform: translateY(7px) scale(.92); opacity: .55; } }
 @keyframes panelIn { from { transform: translateX(100%); } }
@@ -5467,10 +5888,12 @@ footer > p {
   }
 
   .scene-cloud,
-  .scene-orb,
-  .scene-rain,
-  .scene-snow,
-  .scene-stars {
+  .scene-celestial,
+  .rain-layer,
+  .snow-layer,
+  .star-layer,
+  .mist-layer,
+  .dust-layer {
     will-change: auto;
   }
 
@@ -5480,12 +5903,8 @@ footer > p {
     background-color: rgba(7, 27, 44, .76);
   }
 
-  .scene-cloud {
-    filter: none;
-  }
-
-  .scene-orb {
-    box-shadow: 0 0 46px rgba(255, 211, 117, .32);
+  .scene-celestial {
+    width: clamp(56px, 14vw, 76px);
   }
 
   .day-card,
