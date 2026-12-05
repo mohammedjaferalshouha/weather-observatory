@@ -2580,13 +2580,13 @@ main {
 
 .table-section-head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
-.table-section-head > div {
+.table-section-head > div:first-child {
   display: grid;
   gap: 3px;
 }
@@ -2598,6 +2598,67 @@ main {
 .table-section-head span {
   color: var(--muted);
   font-size: .7rem;
+}
+
+.table-site-source-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 7px 11px;
+  border: 1px solid rgba(100, 216, 255, .2);
+  border-radius: 13px;
+  background: rgba(6, 26, 44, .56);
+}
+
+.table-site-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: .73rem;
+}
+
+.table-site-status small {
+  color: var(--muted);
+  font-size: .7rem;
+}
+
+.table-site-status b {
+  color: #dff8ff;
+  font-size: .75rem;
+}
+
+.table-site-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.table-source-btn {
+  min-height: 29px;
+  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid rgba(255,255,255,.15);
+  border-radius: 9px;
+  background: rgba(255,255,255,.05);
+  color: #dbeff9;
+  font-size: .7rem;
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease, color .16s ease;
+}
+
+.table-source-btn:hover {
+  border-color: rgba(100, 216, 255, .45);
+  background: rgba(100, 216, 255, .14);
+}
+
+.table-source-btn.active {
+  border-color: rgba(99, 242, 187, .48);
+  background: rgba(99, 242, 187, .16);
+  color: #82f8cb;
+  font-weight: 700;
 }
 
 .model-table-scroll {
@@ -2766,13 +2827,18 @@ main {
 .row-use-btn {
   margin-inline-start: auto;
   padding: 3px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   border: 1px solid rgba(255,255,255,.14);
   border-radius: 8px;
   background: rgba(255,255,255,.05);
   color: var(--muted);
   font-size: .63rem;
+  white-space: nowrap;
   cursor: pointer;
   flex: 0 0 auto;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
 }
 
 .row-use-btn:hover {
@@ -2781,9 +2847,10 @@ main {
 }
 
 .row-use-btn.active {
-  border-color: rgba(99, 242, 187, .48);
-  background: rgba(99, 242, 187, .16);
+  border-color: rgba(99, 242, 187, .52);
+  background: rgba(99, 242, 187, .18);
   color: #82f8cb;
+  font-weight: 700;
 }
 
 .model-compare-table tbody tr.row-highlighted .sticky-model-col {
@@ -4600,9 +4667,14 @@ footer > p {
   }
 
   .model-compare-table .sticky-model-col {
-    min-width: 132px;
-    width: 132px;
+    min-width: 146px;
+    width: 146px;
     padding: 7px 8px;
+  }
+
+  .table-site-source-bar {
+    width: 100%;
+    justify-content: space-between;
   }
 
   .table-model-cell {
@@ -4612,6 +4684,10 @@ footer > p {
   .row-use-btn {
     padding: 2px 5px;
     font-size: .58rem;
+  }
+
+  .row-use-btn.active span {
+    display: none;
   }
 
   .col-select-btn,

@@ -782,6 +782,46 @@ export default function ModelChart({
     }
   };
 
+  // Site-wide active forecast model keys (mirrors App.tsx forecastSource)
+  const siteActiveKeys = useMemo<WeatherModelKey[]>(() => {
+    if (selectedModel === 'blend') return MODEL_KEYS;
+    if (selectedModel === 'custom') return customBlendModels;
+    return [selectedModel];
+  }, [customBlendModels, selectedModel]);
+
+  const isAllSiteModelsActive = selectedModel === 'blend';
+
+  const toggleSiteModelFromTable = (key: WeatherModelKey) => {
+    if (isAllSiteModelsActive) {
+      // Starting from all models: 1 click activates this model; subsequent clicks add/remove more models
+      applyModelsToSite([key]);
+      return;
+    }
+    if (siteActiveKeys.includes(key)) {
+      const remaining = siteActiveKeys.filter((item) => item !== key);
+      // Unchecking the last active single model restores all models automatically
+      applyModelsToSite(remaining.length ? remaining : MODEL_KEYS);
+      return;
+    }
+    applyModelsToSite([...siteActiveKeys, key]);
+  };
+
+  const siteSourceLabel = useMemo(() => {
+    if (isAllSiteModelsActive) return t.allModels;
+    if (siteActiveKeys.length === 1) {
+      const model = weatherModels.find((item) => item.key === siteActiveKeys[0]);
+      return model ? `${model.label} (${language === 'ar' ? model.nameAr : model.nameEn})` : t.blend;
+    }
+    return language === 'ar'
+      ? `${t.customBlend} (${siteActiveKeys.length})`
+      : `${t.customBlend} (${siteActiveKeys.length})`;
+  }, [isAllSiteModelsActive, language, siteActiveKeys, t.allModels, t.blend, t.customBlend]);
+
+  const isComparisonSelectionApplied = useMemo(() => {
+    if (activeSelection.length !== siteActiveKeys.length) return false;
+    return activeSelection.every((key) => siteActiveKeys.includes(key));
+  }, [activeSelection, siteActiveKeys]);
+
   const jumpToStep = (index: number) => {
     if (index < 0 || index >= steps.length) return;
     setActiveStepIndex(index);
@@ -1119,7 +1159,7 @@ export default function ModelChart({
         )}
         {activeModels.map((model) => {
           const isHighlighted = highlightedModel === model.key;
-          const isSiteSource = selectedModel === model.key;
+          const isSiteSource = !isAllSiteModelsActive && siteActiveKeys.includes(model.key);
           const tempVal = currentModels[model.key];
           return (
             <button
@@ -1581,9 +1621,42 @@ export default function ModelChart({
               </strong>
               <span>
                 {language === 'ar'
-                  ? 'اضغط على أي عمود لمزامنته مع الرسم البياني · الخلايا ذات الإطار البرتقالي تشير إلى تباين ملحوظ عن المتوسط'
-                  : 'Click any column to sync with the chart · Amber-outlined cells indicate notable deviation from consensus'}
+                  ? 'اضغط على أي عمود لمزامنته مع الرسم البياني · يمكنك تفعيل نموذج أو عدة نماذج مباشرة أو العودة لجميع النماذج من هنا'
+                  : 'Click any column to sync with the chart · Toggle one or multiple models directly here, or restore all models in one click'}
               </span>
+            </div>
+
+            <div className="table-site-source-bar" role="group" aria-label={t.forecastSource}>
+              <div className="table-site-status">
+                <small>{t.forecastSource}:</small>
+                <span className="participant-flags">
+                  {siteActiveKeys.map((key) => {
+                    const m = weatherModels.find((item) => item.key === key);
+                    return m ? <CountryFlag key={`tbl-src-${key}`} countryCode={m.countryCode} label={m.label} /> : null;
+                  })}
+                </span>
+                <b>{siteSourceLabel}</b>
+              </div>
+              <div className="table-site-actions">
+                <button
+                  type="button"
+                  className={`table-source-btn ${isAllSiteModelsActive ? 'active' : ''}`}
+                  onClick={() => applyModelsToSite(MODEL_KEYS)}
+                >
+                  {isAllSiteModelsActive && <FiCheck />}
+                  {language === 'ar' ? 'تفعيل الكل' : 'Use all'}
+                </button>
+                {activeSelection.length < MODEL_KEYS.length && (
+                  <button
+                    type="button"
+                    className={`table-source-btn ${isComparisonSelectionApplied ? 'active' : ''}`}
+                    onClick={() => applyModelsToSite(activeSelection)}
+                  >
+                    {isComparisonSelectionApplied && <FiCheck />}
+                    {language === 'ar' ? `اعتماد المختارة (${activeSelection.length})` : `Use selected (${activeSelection.length})`}
+                  </button>
+                )}
+              </div>
             </div>
           </header>
 
@@ -1625,7 +1698,7 @@ export default function ModelChart({
                 {activeModels.map((model) => {
                   const runCode = formatRunCycleCode(modelRunTimes?.[model.key]);
                   const runTitle = formatRunTooltip(modelRunTimes?.[model.key], timezone, language);
-                  const isSiteActive = selectedModel === model.key;
+                  const isRowSelectedForSite = !isAllSiteModelsActive && siteActiveKeys.includes(model.key);
                   return (
                     <tr
                       key={`row-${model.key}`}
@@ -1648,12 +1721,32 @@ export default function ModelChart({
                           </div>
                           <button
                             type="button"
-                            className={`row-use-btn ${isSiteActive ? 'active' : ''}`}
-                            onClick={() => applyModelsToSite([model.key])}
-                            title={language === 'ar' ? 'اعتماد هذا النموذج كمصدر لتوقعات الموقع' : 'Use this model as site forecast source'}
-                            aria-label={`${language === 'ar' ? 'اعتماد' : 'Use'} ${model.label}`}
+                            className={`row-use-btn ${isRowSelectedForSite ? 'active' : ''}`}
+                            aria-pressed={isRowSelectedForSite}
+                            onClick={() => toggleSiteModelFromTable(model.key)}
+                            title={
+                              isRowSelectedForSite
+                                ? (language === 'ar'
+                                    ? 'إلغاء تفعيل هذا النموذج (عند إلغاء آخر نموذج يتم الرجوع لجميع النماذج)'
+                                    : 'Deactivate this model (removing the last model restores all models)')
+                                : isAllSiteModelsActive
+                                  ? (language === 'ar'
+                                      ? 'تفعيل هذا النموذج على الموقع (ويمكنك بعدها إضافة نماذج أخرى بالنقر عليها)'
+                                      : 'Activate this model on the site (then click others to combine)')
+                                  : (language === 'ar'
+                                      ? 'إضافة هذا النموذج إلى التجميع المفعّل على الموقع'
+                                      : 'Add this model to the active site blend')
+                            }
+                            aria-label={`${isRowSelectedForSite ? (language === 'ar' ? 'إلغاء تفعيل' : 'Remove') : (language === 'ar' ? 'تفعيل' : 'Use')} ${model.label}`}
                           >
-                            {isSiteActive ? <FiCheck /> : (language === 'ar' ? 'تفعيل' : 'Use')}
+                            {isRowSelectedForSite ? (
+                              <>
+                                <FiCheck />
+                                <span>{language === 'ar' ? 'مفعّل' : 'On'}</span>
+                              </>
+                            ) : (
+                              language === 'ar' ? 'تفعيل' : 'Use'
+                            )}
                           </button>
                         </div>
                       </th>
@@ -1849,6 +1942,21 @@ export default function ModelChart({
                         <b>{language === 'ar' ? 'المتوسط (الإجماع)' : 'Consensus Mean'}</b>
                         <small>{language === 'ar' ? 'النماذج المشاركة' : 'Participating'}</small>
                       </div>
+                      <button
+                        type="button"
+                        className={`row-use-btn ${isAllSiteModelsActive ? 'active' : ''}`}
+                        onClick={() => applyModelsToSite(MODEL_KEYS)}
+                        title={language === 'ar' ? 'الرجوع إلى تجميع جميع النماذج على الموقع' : 'Restore all models blend on the site'}
+                      >
+                        {isAllSiteModelsActive ? (
+                          <>
+                            <FiCheck />
+                            <span>{language === 'ar' ? 'الكل' : 'All'}</span>
+                          </>
+                        ) : (
+                          language === 'ar' ? 'الكل' : 'All'
+                        )}
+                      </button>
                     </div>
                   </th>
                   {stepStats.map((stat, idx) => (
