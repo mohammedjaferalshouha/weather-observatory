@@ -16,6 +16,39 @@ export type WeatherTheme =
   | 'dust'
   | 'night';
 
+export type SkyPeriod = 'dawn' | 'day' | 'dusk' | 'night';
+
+export type SceneCondition =
+  | 'clear'
+  | 'partly-cloudy'
+  | 'cloudy'
+  | 'rain'
+  | 'storm'
+  | 'snow'
+  | 'fog'
+  | 'dust';
+
+export type ThermalTone = 'freezing' | 'cold' | 'mild' | 'warm' | 'hot';
+export type WindLevel = 'calm' | 'breezy' | 'windy' | 'gale';
+export type DustLevel = 'none' | 'light' | 'moderate' | 'heavy';
+
+export interface WeatherAtmosphere {
+  period: SkyPeriod;
+  condition: SceneCondition;
+  thermal: ThermalTone;
+  windLevel: WindLevel;
+  dustLevel: DustLevel;
+  frost: boolean;
+  hail: boolean;
+  cloudCover: number;
+  windSpeed: number;
+  windGusts: number;
+  precipitation: number;
+  temperature: number;
+  dust: number;
+  heavy: boolean;
+}
+
 export interface Coordinates {
   lat: number;
   lon: number;
@@ -45,6 +78,8 @@ export interface ModelTemperature {
   jma: number | null;
 }
 
+export type ModelRunTimes = Record<WeatherModelKey, string | null>;
+
 export interface CurrentWeather {
   time: string;
   temperature_2m: number;
@@ -61,6 +96,7 @@ export interface CurrentWeather {
   snowfall: number;
   cloudcover: number;
   pressure_msl: number;
+  dust?: number | null;
 }
 
 export interface HourlyForecast {
@@ -85,6 +121,11 @@ export interface HourlyForecast {
   modelWeatherCodes: ModelTemperature;
   modelWindSpeeds: ModelTemperature;
   modelHumidity: ModelTemperature;
+  modelSnowfall?: ModelTemperature;
+  modelWindGusts?: ModelTemperature;
+  modelWindDirections?: ModelTemperature;
+  modelCloudCover?: ModelTemperature;
+  modelPressure?: ModelTemperature;
 }
 
 export interface DailyForecast {
@@ -109,12 +150,20 @@ export interface DailyForecast {
   modelMinTemps: ModelTemperature;
   modelPrecipitation: ModelTemperature;
   modelWeatherCodes: ModelTemperature;
+  modelSnowfall?: ModelTemperature;
+  modelPrecipitationProbabilityMax?: ModelTemperature;
+  modelWindSpeedMax?: ModelTemperature;
+  modelWindGustsMax?: ModelTemperature;
+  modelWindDirections?: ModelTemperature;
+  modelCloudCover?: ModelTemperature;
+  modelPressure?: ModelTemperature;
   hourly: HourlyForecast[];
 }
 
 export interface WeatherData {
   current: CurrentWeather;
   modelTemps: ModelTemperature;
+  modelRunTimes?: ModelRunTimes;
   daily: DailyForecast[];
   timezone: string;
   timezoneAbbreviation?: string;

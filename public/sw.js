@@ -1,4 +1,4 @@
-const CACHE_NAME = 'weather-observatory-v5';
+const CACHE_NAME = 'weather-observatory-v6';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {

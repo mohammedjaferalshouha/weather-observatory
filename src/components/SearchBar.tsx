@@ -138,11 +138,38 @@ export default function SearchBar({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const coords = parseCoordinates(query);
+    const value = query.trim();
+    if (!value) return;
+    const coords = parseCoordinates(value);
     if (coords) {
       await chooseCoordinates(coords);
-    } else if (results[0]) {
+      return;
+    }
+    if (results[0]) {
       choose(results[0]);
+      return;
+    }
+    if (value.length < 2 || value === selectedLocation.name) return;
+    const id = ++requestId.current;
+    setSearching(true);
+    try {
+      const found = await searchCities(value, language);
+      if (id !== requestId.current) return;
+      if (found[0]) {
+        choose(found[0]);
+      } else {
+        setResults([]);
+        setSearched(true);
+        setOpen(true);
+      }
+    } catch {
+      if (id === requestId.current) {
+        setResults([]);
+        setSearched(true);
+        setOpen(true);
+      }
+    } finally {
+      if (id === requestId.current) setSearching(false);
     }
   };
 

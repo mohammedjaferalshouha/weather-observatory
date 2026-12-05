@@ -1,4 +1,4 @@
-import { DailyForecast, HourlyForecast, Language, WeatherModelKey } from '../types';
+import { DailyForecast, HourlyForecast, Language, TemperatureUnit, WeatherModelKey } from '../types';
 
 const precipitationCodes = new Set([
   51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99
@@ -90,6 +90,8 @@ export const resolveForecastDay = (
   const maximumAvailable = availableNumbers(maximumValues);
   const precipitationVotes = availableNumbers(weatherCodes)
     .map((code) => precipitationCodes.has(code) ? 1 : 0);
+  const wetVotes = precipitationVotes.reduce<number>((total, value) => total + value, 0);
+  const dryVotes = precipitationVotes.length - wetVotes;
 
   return {
     date: day.date,
@@ -112,7 +114,7 @@ export const resolveForecastDay = (
       ? Math.max(...maximumAvailable) - Math.min(...maximumAvailable)
       : 0,
     precipitationAgreement: precipitationVotes.length
-      ? precipitationVotes.reduce<number>((total, value) => total + value, 0) / precipitationVotes.length
+      ? Math.max(wetVotes, dryVotes) / precipitationVotes.length
       : 1
   };
 };
@@ -120,6 +122,7 @@ export const resolveForecastDay = (
 interface OutlookOptions {
   days: ResolvedForecastDay[];
   language: Language;
+  temperatureUnit?: TemperatureUnit;
   formatTemperature: (value: number) => string;
   formatWind: (value: number) => string;
 }
@@ -127,6 +130,7 @@ interface OutlookOptions {
 export const buildForecastOutlook = ({
   days,
   language,
+  temperatureUnit = 'c',
   formatTemperature,
   formatWind
 }: OutlookOptions): ForecastOutlook => {
@@ -230,13 +234,17 @@ export const buildForecastOutlook = ({
       : `The supporting UV forecast is high and may reach ${highestUltraviolet.toFixed(1)}.`);
   }
   if (Math.abs(temperatureChange) >= 5 && days.length > 1) {
+    const displayDelta = Math.abs(Math.round(
+      temperatureUnit === 'f' ? (temperatureChange * 9) / 5 : temperatureChange
+    ));
+    const arDegreeWord = displayDelta >= 3 && displayDelta <= 10 ? 'درجات' : 'درجة';
     points.push(temperatureChange > 0
       ? isArabic
-        ? `اتجاه نحو ارتفاع الحرارة بنحو ${Math.round(temperatureChange)} درجات حتى نهاية المدة.`
-        : `Temperatures trend about ${Math.round(temperatureChange)} degrees warmer by the end of the period.`
+        ? `اتجاه نحو ارتفاع الحرارة بنحو ${displayDelta} ${arDegreeWord} حتى نهاية المدة.`
+        : `Temperatures trend about ${displayDelta} degrees warmer by the end of the period.`
       : isArabic
-        ? `اتجاه نحو انخفاض الحرارة بنحو ${Math.abs(Math.round(temperatureChange))} درجات حتى نهاية المدة.`
-        : `Temperatures trend about ${Math.abs(Math.round(temperatureChange))} degrees cooler by the end of the period.`);
+        ? `اتجاه نحو انخفاض الحرارة بنحو ${displayDelta} ${arDegreeWord} حتى نهاية المدة.`
+        : `Temperatures trend about ${displayDelta} degrees cooler by the end of the period.`);
   }
   if (largeDayNightRange) {
     points.push(isArabic
@@ -244,7 +252,7 @@ export const buildForecastOutlook = ({
       : 'A notable day-to-night temperature range is expected; plan for cooler conditions after sunset.');
   }
 
-  const confidence: ForecastOutlook['confidence'] = days[0].participantKeys.length <= 1
+  const confidence: ForecastOutlook['confidence'] = days.every((day) => day.participantKeys.length <= 1)
     ? 'single'
     : averageSpread <= 2.5 && averagePrecipitationAgreement >= 0.7
       ? 'high'

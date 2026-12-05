@@ -5,15 +5,107 @@ import {
   GeocodingResult,
   HourlyForecast,
   Language,
+  ModelRunTimes,
   ModelTemperature,
-  WeatherData
+  WeatherData,
+  WeatherModelKey
 } from '../types';
 import { weatherModels } from '../constants';
 
 const GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast';
+const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const REVERSE_GEOCODING_URL = 'https://api.bigdatacloud.net/data/reverse-geocode-client';
 const MODEL_NAMES = weatherModels.map((model) => model.apiName);
+const EMPTY_MODELS: ModelTemperature = {
+  ecmwf: null,
+  gfs: null,
+  icon: null,
+  gem: null,
+  jma: null
+};
+const RUN_TIME_CACHE_TTL = 10 * 60 * 1000;
+let cachedRunTimes: { expiresAt: number; value: ModelRunTimes } | null = null;
+
+async function fetchModelRunTimes(): Promise<ModelRunTimes> {
+  if (cachedRunTimes && Date.now() < cachedRunTimes.expiresAt) {
+    return cachedRunTimes.value;
+  }
+  const result: ModelRunTimes = {
+    ecmwf: null,
+    gfs: null,
+    icon: null,
+    gem: null,
+    jma: null
+  };
+  await Promise.allSettled(
+    weatherModels.map(async (model) => {
+      try {
+        const response = await fetch(`https://api.open-meteo.com/data/${model.metaName}/static/meta.json`);
+        if (!response.ok) return;
+        const meta = await response.json();
+        if (typeof meta.last_run_initialisation_time === 'number' && Number.isFinite(meta.last_run_initialisation_time)) {
+          result[model.key] = new Date(meta.last_run_initialisation_time * 1000).toISOString();
+        }
+      } catch {
+        // Leave null if metadata endpoint is unreachable.
+      }
+    })
+  );
+  cachedRunTimes = { expiresAt: Date.now() + RUN_TIME_CACHE_TTL, value: result };
+  return result;
+}
+
+const aggregateHourlyModelMean = (
+  hours: HourlyForecast[],
+  selector: (hour: HourlyForecast) => ModelTemperature | undefined
+): ModelTemperature => {
+  const result: ModelTemperature = { ...EMPTY_MODELS };
+  weatherModels.forEach(({ key }) => {
+    const values = hours
+      .map((hour) => selector(hour)?.[key])
+      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+    if (values.length) {
+      result[key] = values.reduce((sum, value) => sum + value, 0) / values.length;
+    }
+  });
+  return result;
+};
+
+const aggregateHourlyModelWindDirection = (hours: HourlyForecast[]): ModelTemperature => {
+  const result: ModelTemperature = { ...EMPTY_MODELS };
+  weatherModels.forEach(({ key }) => {
+    let sinSum = 0;
+    let cosSum = 0;
+    let count = 0;
+    hours.forEach((hour) => {
+      const dir = hour.modelWindDirections?.[key];
+      if (typeof dir !== 'number' || !Number.isFinite(dir)) return;
+      const weight = Math.max(0.5, hour.modelWindSpeeds?.[key] ?? 1);
+      const rad = (dir * Math.PI) / 180;
+      sinSum += Math.sin(rad) * weight;
+      cosSum += Math.cos(rad) * weight;
+      count += 1;
+    });
+    if (count > 0 && (Math.abs(sinSum) > 1e-6 || Math.abs(cosSum) > 1e-6)) {
+      const deg = (Math.atan2(sinSum, cosSum) * 180) / Math.PI;
+      result[key] = (deg + 360) % 360;
+    }
+  });
+  return result;
+};
+
+const maskByHorizon = (
+  values: ModelTemperature,
+  maxModels: ModelTemperature,
+  minModels: ModelTemperature
+): ModelTemperature => {
+  const masked: ModelTemperature = { ...EMPTY_MODELS };
+  (Object.keys(masked) as WeatherModelKey[]).forEach((key) => {
+    masked[key] = maxModels[key] !== null || minModels[key] !== null ? values[key] : null;
+  });
+  return masked;
+};
 
 const numeric = (value: unknown, fallback = 0): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -216,30 +308,73 @@ function buildModelsUrl(coords: Coordinates): URL {
   url.searchParams.set('models', MODEL_NAMES.join(','));
   url.searchParams.set(
     'hourly',
-    'temperature_2m,precipitation_probability,precipitation,rain,weather_code,wind_speed_10m,relative_humidity_2m'
+    [
+      'temperature_2m',
+      'precipitation_probability',
+      'precipitation',
+      'snowfall',
+      'weather_code',
+      'wind_speed_10m',
+      'wind_gusts_10m',
+      'wind_direction_10m',
+      'relative_humidity_2m',
+      'cloud_cover',
+      'pressure_msl'
+    ].join(',')
   );
   url.searchParams.set(
     'daily',
-    'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum'
+    [
+      'weather_code',
+      'temperature_2m_max',
+      'temperature_2m_min',
+      'precipitation_sum',
+      'snowfall_sum',
+      'precipitation_probability_max',
+      'wind_speed_10m_max',
+      'wind_gusts_10m_max'
+    ].join(',')
   );
   return url;
 }
 
+async function fetchAirQualityDust(coords: Coordinates): Promise<number | null> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+  try {
+    const url = new URL(AIR_QUALITY_URL);
+    url.searchParams.set('latitude', String(coords.lat));
+    url.searchParams.set('longitude', String(coords.lon));
+    url.searchParams.set('current', 'dust');
+    url.searchParams.set('timezone', 'auto');
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const rawDust = data?.current?.dust;
+    return typeof rawDust === 'number' && Number.isFinite(rawDust) ? Math.max(0, rawDust) : null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData> {
-  const [primaryResponse, modelsResponse] = await Promise.all([
+  const [primaryResponse, modelsResponse, modelRunTimes, currentDust] = await Promise.all([
     fetch(buildPrimaryUrl(coords)),
-    fetch(buildModelsUrl(coords))
+    fetch(buildModelsUrl(coords)),
+    fetchModelRunTimes(),
+    fetchAirQualityDust(coords)
   ]);
 
   if (!primaryResponse.ok || !modelsResponse.ok) throw new Error('WEATHER_FAILED');
 
   const [primary, models] = await Promise.all([primaryResponse.json(), modelsResponse.json()]);
   const currentHourPrefix = String(primary.current.time).slice(0, 13);
-  const currentIndex = Math.max(
-    0,
-    models.hourly.time.findIndex((time: string) => time.startsWith(currentHourPrefix))
-  );
-  const currentModels = modelValues(models.hourly, 'temperature_2m', currentIndex);
+  const rawCurrentIndex = models.hourly.time.findIndex((time: string) => time.startsWith(currentHourPrefix));
+  const currentModels = rawCurrentIndex >= 0
+    ? modelValues(models.hourly, 'temperature_2m', rawCurrentIndex)
+    : { ...EMPTY_MODELS };
 
   const current: CurrentWeather = {
     time: primary.current.time,
@@ -256,7 +391,8 @@ export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData
     showers: numeric(primary.current.showers),
     snowfall: numeric(primary.current.snowfall),
     cloudcover: numeric(primary.current.cloud_cover),
-    pressure_msl: numeric(primary.current.pressure_msl)
+    pressure_msl: numeric(primary.current.pressure_msl),
+    dust: currentDust
   };
 
   const allHourly: HourlyForecast[] = primary.hourly.time.map((time: string, index: number) => {
@@ -298,35 +434,63 @@ export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData
         : { ecmwf: null, gfs: null, icon: null, gem: null, jma: null },
       modelWindSpeeds: modelIndex >= 0
         ? modelValues(models.hourly, 'wind_speed_10m', modelIndex)
-        : { ecmwf: null, gfs: null, icon: null, gem: null, jma: null },
+        : { ...EMPTY_MODELS },
       modelHumidity: modelIndex >= 0
         ? modelValues(models.hourly, 'relative_humidity_2m', modelIndex)
-        : { ecmwf: null, gfs: null, icon: null, gem: null, jma: null }
+        : { ...EMPTY_MODELS },
+      modelSnowfall: modelIndex >= 0
+        ? modelValues(models.hourly, 'snowfall', modelIndex)
+        : { ...EMPTY_MODELS },
+      modelWindGusts: modelIndex >= 0
+        ? modelValues(models.hourly, 'wind_gusts_10m', modelIndex)
+        : { ...EMPTY_MODELS },
+      modelWindDirections: modelIndex >= 0
+        ? modelValues(models.hourly, 'wind_direction_10m', modelIndex)
+        : { ...EMPTY_MODELS },
+      modelCloudCover: modelIndex >= 0
+        ? modelValues(models.hourly, 'cloud_cover', modelIndex)
+        : { ...EMPTY_MODELS },
+      modelPressure: modelIndex >= 0
+        ? modelValues(models.hourly, 'pressure_msl', modelIndex)
+        : { ...EMPTY_MODELS }
     };
   });
 
   const daily: DailyForecast[] = primary.daily.time.map((date: string, index: number) => {
     const modelIndex = models.daily.time.indexOf(date);
     const maxModels =
-      modelIndex >= 0 ? modelValues(models.daily, 'temperature_2m_max', modelIndex) : currentModels;
+      modelIndex >= 0 ? modelValues(models.daily, 'temperature_2m_max', modelIndex) : { ...EMPTY_MODELS };
     const minModels =
-      modelIndex >= 0 ? modelValues(models.daily, 'temperature_2m_min', modelIndex) : currentModels;
+      modelIndex >= 0 ? modelValues(models.daily, 'temperature_2m_min', modelIndex) : { ...EMPTY_MODELS };
     const precipitationModels =
-      modelIndex >= 0 ? modelValues(models.daily, 'precipitation_sum', modelIndex) : {
-        ecmwf: null,
-        gfs: null,
-        icon: null,
-        gem: null,
-        jma: null
-      };
+      modelIndex >= 0 ? modelValues(models.daily, 'precipitation_sum', modelIndex) : { ...EMPTY_MODELS };
     const weatherCodeModels =
-      modelIndex >= 0 ? modelValues(models.daily, 'weather_code', modelIndex) : {
-        ecmwf: null,
-        gfs: null,
-        icon: null,
-        gem: null,
-        jma: null
-      };
+      modelIndex >= 0 ? modelValues(models.daily, 'weather_code', modelIndex) : { ...EMPTY_MODELS };
+    const snowfallModels =
+      modelIndex >= 0 ? modelValues(models.daily, 'snowfall_sum', modelIndex) : { ...EMPTY_MODELS };
+    const precipProbModels = modelIndex >= 0
+      ? maskByHorizon(modelValues(models.daily, 'precipitation_probability_max', modelIndex), maxModels, minModels)
+      : { ...EMPTY_MODELS };
+    const windSpeedMaxModels =
+      modelIndex >= 0 ? modelValues(models.daily, 'wind_speed_10m_max', modelIndex) : { ...EMPTY_MODELS };
+    const windGustsMaxModels =
+      modelIndex >= 0 ? modelValues(models.daily, 'wind_gusts_10m_max', modelIndex) : { ...EMPTY_MODELS };
+    const dayHourly = allHourly.filter((hour) => hour.time.startsWith(date));
+    const cloudCoverModels = maskByHorizon(
+      aggregateHourlyModelMean(dayHourly, (hour) => hour.modelCloudCover),
+      maxModels,
+      minModels
+    );
+    const pressureModels = maskByHorizon(
+      aggregateHourlyModelMean(dayHourly, (hour) => hour.modelPressure),
+      maxModels,
+      minModels
+    );
+    const windDirectionModels = maskByHorizon(
+      aggregateHourlyModelWindDirection(dayHourly),
+      maxModels,
+      minModels
+    );
 
     return {
       date,
@@ -353,13 +517,21 @@ export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData
       modelMinTemps: minModels,
       modelPrecipitation: precipitationModels,
       modelWeatherCodes: weatherCodeModels,
-      hourly: allHourly.filter((hour) => hour.time.startsWith(date))
+      modelSnowfall: snowfallModels,
+      modelPrecipitationProbabilityMax: precipProbModels,
+      modelWindSpeedMax: windSpeedMaxModels,
+      modelWindGustsMax: windGustsMaxModels,
+      modelWindDirections: windDirectionModels,
+      modelCloudCover: cloudCoverModels,
+      modelPressure: pressureModels,
+      hourly: dayHourly
     };
   });
 
   return {
     current,
     modelTemps: currentModels,
+    modelRunTimes,
     daily,
     timezone: primary.timezone,
     timezoneAbbreviation: primary.timezone_abbreviation,

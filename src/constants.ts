@@ -1,66 +1,93 @@
-import { Language, WeatherModelKey, WeatherTheme } from './types';
+import { DustLevel, Language, SceneCondition, SkyPeriod, ThermalTone, WeatherAtmosphere, WeatherModelKey, WeatherTheme, WindLevel } from './types';
 
 export const weatherModels: Array<{
   key: WeatherModelKey;
   apiName: string;
+  metaName: string;
   label: string;
   countryCode: string;
   color: string;
   nameAr: string;
   nameEn: string;
   forecastDays: number;
+  resolutionAr: string;
+  resolutionEn: string;
 }> = [
   {
     key: 'ecmwf',
     apiName: 'ecmwf_ifs',
+    metaName: 'ecmwf_ifs',
     label: 'ECMWF',
     countryCode: 'EU',
     color: '#64d8ff',
     nameAr: 'الأوروبي',
     nameEn: 'European',
-    forecastDays: 15
+    forecastDays: 15,
+    resolutionAr: '٩ كم',
+    resolutionEn: '9 km'
   },
   {
     key: 'gfs',
     apiName: 'gfs_seamless',
+    metaName: 'ncep_gfs025',
     label: 'GFS',
     countryCode: 'US',
     color: '#63f2bb',
     nameAr: 'الأمريكي',
     nameEn: 'American',
-    forecastDays: 16
+    forecastDays: 16,
+    resolutionAr: '١٣–٢٥ كم',
+    resolutionEn: '13–25 km'
   },
   {
     key: 'icon',
     apiName: 'icon_seamless',
+    metaName: 'dwd_icon',
     label: 'ICON',
     countryCode: 'DE',
     color: '#c5a3ff',
     nameAr: 'الألماني',
     nameEn: 'German',
-    forecastDays: 7.5
+    forecastDays: 7,
+    resolutionAr: '١١–١٣ كم',
+    resolutionEn: '11–13 km'
   },
   {
     key: 'gem',
     apiName: 'gem_global',
+    metaName: 'cmc_gem_gdps_15km',
     label: 'GEM',
     countryCode: 'CA',
     color: '#ffba70',
     nameAr: 'الكندي',
     nameEn: 'Canadian',
-    forecastDays: 10
+    forecastDays: 10,
+    resolutionAr: '١٥ كم',
+    resolutionEn: '15 km'
   },
   {
     key: 'jma',
     apiName: 'jma_gsm',
+    metaName: 'jma_gsm',
     label: 'JMA',
     countryCode: 'JP',
     color: '#ff7fa8',
     nameAr: 'الياباني',
     nameEn: 'Japanese',
-    forecastDays: 11
+    forecastDays: 11,
+    resolutionAr: '٥٥ كم',
+    resolutionEn: '55 km'
   }
 ];
+
+export const formatDaysCount = (count: number, language: Language): string => {
+  if (language === 'en') return `${count} ${count === 1 ? 'day' : 'days'}`;
+  if (!Number.isInteger(count)) return `${count} يوم`;
+  if (count === 1) return 'يوم واحد';
+  if (count === 2) return 'يومان';
+  if (count >= 3 && count <= 10) return `${count} أيام`;
+  return `${count} يومًا`;
+};
 
 const weatherDescriptions: Record<number, { ar: string; en: string }> = {
   0: { ar: 'سماء صافية', en: 'Clear sky' },
@@ -105,6 +132,149 @@ export function getWeatherTheme(code: number, isDay = true): WeatherTheme {
   if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) return 'rain';
   if ([2, 3].includes(code)) return 'cloudy';
   return 'clear';
+}
+
+const parseIsoWallMinutes = (value?: string): number | null => {
+  if (!value) return null;
+  const timePart = value.includes('T') ? value.slice(11, 16) : value.slice(0, 5);
+  const match = /^(\d{2}):(\d{2})/.exec(timePart);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (Number.isNaN(hours) || Number.isNaN(minutes)) return null;
+  return hours * 60 + minutes;
+};
+
+export function resolveWeatherAtmosphere(input: {
+  code: number;
+  isDay: boolean;
+  localTime?: string;
+  sunrise?: string;
+  sunset?: string;
+  daylightDuration?: number;
+  cloudCover?: number;
+  windSpeed?: number;
+  windGusts?: number;
+  precipitation?: number;
+  temperature?: number;
+  apparentTemperature?: number;
+  humidity?: number;
+  visibility?: number;
+  dust?: number | null;
+}): WeatherAtmosphere {
+  const {
+    code,
+    isDay,
+    localTime,
+    sunrise,
+    sunset,
+    daylightDuration,
+    cloudCover = 0,
+    windSpeed = 0,
+    windGusts = 0,
+    precipitation = 0,
+    temperature = 20,
+    apparentTemperature = temperature,
+    humidity = 50,
+    visibility,
+    dust = null
+  } = input;
+
+  let condition: SceneCondition = 'clear';
+  if ([95, 96, 99].includes(code)) condition = 'storm';
+  else if ([71, 73, 75, 77, 85, 86].includes(code)) condition = 'snow';
+  else if ([45, 48].includes(code)) condition = 'fog';
+  else if ([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(code)) condition = 'rain';
+  else if (code === 3 || (code === 2 && cloudCover >= 82)) condition = 'cloudy';
+  else if (code === 2 || (code === 1 && cloudCover >= 25)) condition = 'partly-cloudy';
+  else condition = 'clear';
+
+  const dustValue = typeof dust === 'number' && Number.isFinite(dust) ? Math.max(0, dust) : 0;
+  let dustLevel: DustLevel = 'none';
+  if (dustValue >= 800) dustLevel = 'heavy';
+  else if (dustValue >= 250) dustLevel = 'moderate';
+  else if (dustValue >= 120) dustLevel = 'light';
+  else if (
+    dust === null &&
+    typeof visibility === 'number' &&
+    visibility > 0 &&
+    visibility < 5500 &&
+    humidity < 42 &&
+    windSpeed >= 22 &&
+    code <= 3
+  ) {
+    dustLevel = 'moderate';
+  }
+
+  const isWetOrFog =
+    condition === 'rain' ||
+    condition === 'storm' ||
+    condition === 'snow' ||
+    condition === 'fog';
+
+  if (!isWetOrFog && (dustLevel === 'moderate' || dustLevel === 'heavy')) {
+    condition = 'dust';
+  }
+
+  let period: SkyPeriod = isDay ? 'day' : 'night';
+  const hasRegularSunCycle =
+    daylightDuration === undefined || (daylightDuration >= 1200 && daylightDuration <= 85200);
+
+  if (hasRegularSunCycle) {
+    const nowMin = parseIsoWallMinutes(localTime);
+    const riseMin = parseIsoWallMinutes(sunrise);
+    const setMin = parseIsoWallMinutes(sunset);
+    if (nowMin !== null && riseMin !== null && setMin !== null && setMin > riseMin + 30) {
+      if (nowMin >= riseMin - 30 && nowMin <= riseMin + 42) {
+        period = 'dawn';
+      } else if (nowMin >= setMin - 42 && nowMin <= setMin + 30) {
+        period = 'dusk';
+      } else if (nowMin < riseMin - 30 || nowMin > setMin + 30) {
+        period = 'night';
+      } else {
+        period = 'day';
+      }
+    }
+  }
+
+  const frost =
+    temperature <= 1 ||
+    apparentTemperature <= -1 ||
+    [48, 56, 57, 66, 67].includes(code);
+
+  let thermal: ThermalTone = 'mild';
+  if (frost) thermal = 'freezing';
+  else if (temperature <= 8) thermal = 'cold';
+  else if (temperature >= 35 || apparentTemperature >= 38) thermal = 'hot';
+  else if (temperature >= 29 || apparentTemperature >= 31) thermal = 'warm';
+
+  let windLevel: WindLevel = 'calm';
+  if (windSpeed >= 48 || windGusts >= 68) windLevel = 'gale';
+  else if (windSpeed >= 30 || windGusts >= 45) windLevel = 'windy';
+  else if (windSpeed >= 18 || windGusts >= 30) windLevel = 'breezy';
+
+  const hail = [96, 99].includes(code);
+  const heavy =
+    [65, 67, 75, 82, 86, 95, 96, 99].includes(code) ||
+    precipitation >= 4 ||
+    dustLevel === 'heavy';
+
+  return {
+    period,
+    condition,
+    thermal,
+    windLevel,
+    dustLevel,
+    frost,
+    hail,
+    cloudCover: Math.max(0, Math.min(100, cloudCover)),
+    windSpeed: Math.max(0, windSpeed),
+    windGusts: Math.max(0, windGusts),
+    precipitation: Math.max(0, precipitation),
+    temperature,
+    dust: dustValue,
+    heavy
+  };
 }
 
 export function convertWeatherApiCode(code: number): number {
@@ -176,6 +346,7 @@ export const translations = {
     fullPeriod: 'كامل المدة',
     selectAll: 'اختيار الكل',
     clearSelection: 'إلغاء الاختيار',
+    resetSelection: 'إعادة الضبط',
     apply: 'تطبيق',
     participatingModels: 'النماذج المشاركة',
     hourly: 'الساعات القادمة',
@@ -220,7 +391,7 @@ export const translations = {
     useCached: 'نعرض آخر بيانات محفوظة على جهازك',
     install: 'تثبيت التطبيق',
     modelAgreement: 'توافق النماذج',
-    modelNote: 'المؤشر توضيحي ويعتمد على مقدار اختلاف درجات الحرارة بين النماذج',
+    modelNote: 'مقارنة بيانية ورقمية شاملة بين النماذج العالمية لدرجات الحرارة والأمطار والرياح والغيوم والضغط',
     maxTemperature: 'درجات الحرارة العظمى',
     precipitation: 'كميات الأمطار',
     close: 'إغلاق',
@@ -288,6 +459,7 @@ export const translations = {
     fullPeriod: 'Full range',
     selectAll: 'Select all',
     clearSelection: 'Clear selection',
+    resetSelection: 'Reset',
     apply: 'Apply',
     participatingModels: 'Participating models',
     hourly: 'Next hours',
@@ -332,7 +504,7 @@ export const translations = {
     useCached: 'Showing the latest data saved on your device',
     install: 'Install app',
     modelAgreement: 'Model agreement',
-    modelNote: 'This indicator is illustrative and based on temperature spread between models',
+    modelNote: 'Interactive chart and numerical comparison across global models for temperature, rain, wind, clouds, and pressure',
     maxTemperature: 'Maximum temperatures',
     precipitation: 'Precipitation',
     close: 'Close',
