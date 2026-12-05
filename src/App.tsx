@@ -1464,7 +1464,7 @@ function App() {
                   { icon: <FiDroplet />, label: t.humidity, value: `${Math.round(current.relativehumidity_2m)}${pctSign}` },
                   { icon: <FiWind />, label: t.wind, value: formatWind(current.windspeed_10m) },
                   { icon: <WiStrongWind />, label: t.gusts, value: formatWind(current.windgusts_10m) },
-                  { icon: <FiCompass />, label: language === 'ar' ? 'اتجاه الرياح' : 'Wind direction', value: `${Math.round(current.winddirection_10m)}°` },
+                  { icon: <FiCompass />, label: language === 'ar' ? 'اتجاه الرياح' : 'Wind direction', value: `${Math.round(current.winddirection_10m)}° · ${windCompassShort(current.winddirection_10m, language)}` },
                   { icon: <FiEye />, label: t.visibility, value: `${((currentHour?.visibility ?? 0) / 1000).toFixed(1)} ${language === 'ar' ? 'كم' : 'km'}` },
                   { icon: <FiActivity />, label: t.pressure, value: `${Math.round(current.pressure_msl)} ${language === 'ar' ? 'هكتوباسكال' : 'hPa'}` },
                   { icon: <FiCloud />, label: t.clouds, value: `${Math.round(current.cloudcover)}${pctSign}` },
@@ -1480,6 +1480,35 @@ function App() {
                   </article>
                 ))}
               </div>
+              {(() => {
+                const dustValue = typeof current.dust === 'number' && Number.isFinite(current.dust)
+                  ? Math.round(current.dust)
+                  : null;
+                const dustBadge =
+                  dustValue === null
+                    ? language === 'ar' ? 'غير متوفر' : 'Unavailable'
+                    : atmosphere.dustLevel === 'heavy'
+                      ? language === 'ar' ? 'عاصفة غبارية' : 'Heavy dust'
+                      : atmosphere.dustLevel === 'moderate'
+                        ? language === 'ar' ? 'غبار ملحوظ' : 'Moderate dust'
+                        : atmosphere.dustLevel === 'light'
+                          ? language === 'ar' ? 'غبار خفيف' : 'Light dust'
+                          : language === 'ar' ? 'هواء صافٍ' : 'Clear air';
+                return (
+                  <article className={`dust-detail-card glass-card dust-tone-${atmosphere.dustLevel}`}>
+                    <span className="dust-detail-icon"><FiWind /></span>
+                    <div className="dust-detail-body">
+                      <small>{language === 'ar' ? 'الغبار الجوي العالق' : 'Airborne dust'}</small>
+                      <strong>
+                        {dustValue !== null
+                          ? `${dustValue} ${language === 'ar' ? 'مكغ/م³' : 'µg/m³'}`
+                          : '—'}
+                      </strong>
+                    </div>
+                    <em className="dust-detail-badge">{dustBadge}</em>
+                  </article>
+                );
+              })()}
             </section>
 
             <section className="content-section sources-section">
@@ -1563,7 +1592,7 @@ function App() {
             <label>
               <span>{language === 'ar' ? 'وحدة الحرارة' : 'Temperature unit'}</span>
               <div className="segmented">
-                <button type="button" className={settings.temperature === 'c' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, temperature: 'c' }))}>{tempUnitLabel === '°م' ? 'مئوية' : 'Celsius'}</button>
+                <button type="button" className={settings.temperature === 'c' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, temperature: 'c' }))}>{language === 'ar' ? 'مئوية' : 'Celsius'}</button>
                 <button type="button" className={settings.temperature === 'f' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, temperature: 'f' }))}>{language === 'ar' ? 'فهرنهايت' : 'Fahrenheit'}</button>
               </div>
             </label>
@@ -1577,8 +1606,8 @@ function App() {
             <label>
               <span>{language === 'ar' ? 'تنسيق الوقت' : 'Time format'}</span>
               <div className="segmented">
-                <button type="button" className={settings.time === '12' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, time: '12' }))}>١٢</button>
-                <button type="button" className={settings.time === '24' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, time: '24' }))}>٢٤</button>
+                <button type="button" className={settings.time === '12' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, time: '12' }))}>{language === 'ar' ? '١٢' : '12'}</button>
+                <button type="button" className={settings.time === '24' ? 'active' : ''} onClick={() => setSettings((value) => ({ ...value, time: '24' }))}>{language === 'ar' ? '٢٤' : '24'}</button>
               </div>
             </label>
             <label className="switch-row">
