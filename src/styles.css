@@ -1201,6 +1201,64 @@ main {
   transform: translate(50%, -50%);
 }
 
+.temp-dot-badge {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  inset-inline-start: var(--dot-pos, 50%);
+  padding: 1px 6px;
+  border: 1px solid rgba(101, 221, 255, .45);
+  border-radius: 999px;
+  background: rgba(7, 29, 48, .94);
+  color: #e6f9ff;
+  font-size: .63rem;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 12px rgba(0, 8, 18, .35);
+  pointer-events: none;
+}
+
+[dir="rtl"] .temp-dot-badge {
+  transform: translateX(50%);
+}
+
+.range-hover-tip {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .range-hover-tip {
+    display: block;
+    position: absolute;
+    bottom: calc(100% + 10px);
+    left: 50%;
+    transform: translate(-50%, 4px);
+    padding: 4px 10px;
+    border: 1px solid rgba(101, 221, 255, .36);
+    border-radius: 9px;
+    background: rgba(5, 22, 38, .96);
+    color: #e9f8ff;
+    font-size: .68rem;
+    white-space: nowrap;
+    box-shadow: 0 10px 26px rgba(0, 8, 18, .45);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 15;
+    transition: opacity .15s ease, transform .15s ease;
+  }
+
+  .day-row.is-today .range-hover-tip {
+    bottom: calc(100% + 26px);
+  }
+
+  .day-row-range:hover .range-hover-tip,
+  .day-row:focus-visible .range-hover-tip {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
 .weather-summary {
   margin: 14px 0 12px;
   max-width: 650px;
@@ -1795,8 +1853,13 @@ main {
 /* Apple-Weather-Style Scannable Daily Forecast List */
 .daily-list {
   border-radius: var(--radius-xl);
-  overflow: hidden;
+  overflow: visible;
   padding: 6px 10px;
+}
+
+.day-row.is-today {
+  padding-top: 18px;
+  background: rgba(101, 221, 255, .06);
 }
 
 .day-row {
@@ -1824,8 +1887,8 @@ main {
   background: rgba(101, 221, 255, .09);
 }
 
-.day-row.is-today {
-  background: rgba(101, 221, 255, .06);
+.day-row.is-today .day-row-range {
+  padding-top: 8px;
 }
 
 .day-row-date {

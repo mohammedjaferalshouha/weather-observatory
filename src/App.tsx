@@ -1309,12 +1309,30 @@ function App() {
                             } as React.CSSProperties}
                           />
                           {todayDotPct !== null && (
-                            <i
-                              className="temp-range-dot"
-                              style={{ '--dot-pos': `${todayDotPct}%` } as React.CSSProperties}
-                              title={`${t.overview}: ${formatTemp(current.temperature_2m)}`}
-                            />
+                            <>
+                              <span
+                                className="temp-dot-badge"
+                                style={{ '--dot-pos': `${todayDotPct}%` } as React.CSSProperties}
+                                aria-label={`${language === 'ar' ? 'الآن' : 'Now'} ${formatTemp(current.temperature_2m)}`}
+                              >
+                                {formatTemp(current.temperature_2m)}
+                              </span>
+                              <i
+                                className="temp-range-dot"
+                                style={{ '--dot-pos': `${todayDotPct}%` } as React.CSSProperties}
+                              />
+                            </>
                           )}
+                          <span className="range-hover-tip" aria-hidden="true">
+                            {(() => {
+                              const spreadDisplay = Math.round(
+                                Math.abs(toTemperature(maximum, settings.temperature) - toTemperature(minimum, settings.temperature))
+                              );
+                              return language === 'ar'
+                                ? `${t.low} ${formatTemp(minimum)} · ${t.high} ${formatTemp(maximum)} · الفارق ${spreadDisplay}°${todayDotPct !== null ? ` · الآن ${formatTemp(current.temperature_2m)}` : ''}`
+                                : `${t.low} ${formatTemp(minimum)} · ${t.high} ${formatTemp(maximum)} · Spread ${spreadDisplay}°${todayDotPct !== null ? ` · Now ${formatTemp(current.temperature_2m)}` : ''}`;
+                            })()}
+                          </span>
                         </div>
                         <strong className="range-high">{formatTemp(maximum)}</strong>
                       </div>
