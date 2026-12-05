@@ -1,4 +1,4 @@
-import { Language, SceneCondition, SkyPeriod, WeatherAtmosphere, WeatherModelKey, WeatherTheme } from './types';
+import { DustLevel, Language, SceneCondition, SkyPeriod, ThermalTone, WeatherAtmosphere, WeatherModelKey, WeatherTheme, WindLevel } from './types';
 
 export const weatherModels: Array<{
   key: WeatherModelKey;
@@ -154,7 +154,13 @@ export function resolveWeatherAtmosphere(input: {
   daylightDuration?: number;
   cloudCover?: number;
   windSpeed?: number;
+  windGusts?: number;
   precipitation?: number;
+  temperature?: number;
+  apparentTemperature?: number;
+  humidity?: number;
+  visibility?: number;
+  dust?: number | null;
 }): WeatherAtmosphere {
   const {
     code,
@@ -165,7 +171,13 @@ export function resolveWeatherAtmosphere(input: {
     daylightDuration,
     cloudCover = 0,
     windSpeed = 0,
-    precipitation = 0
+    windGusts = 0,
+    precipitation = 0,
+    temperature = 20,
+    apparentTemperature = temperature,
+    humidity = 50,
+    visibility,
+    dust = null
   } = input;
 
   let condition: SceneCondition = 'clear';
@@ -176,6 +188,33 @@ export function resolveWeatherAtmosphere(input: {
   else if (code === 3 || (code === 2 && cloudCover >= 82)) condition = 'cloudy';
   else if (code === 2 || (code === 1 && cloudCover >= 25)) condition = 'partly-cloudy';
   else condition = 'clear';
+
+  const dustValue = typeof dust === 'number' && Number.isFinite(dust) ? Math.max(0, dust) : 0;
+  let dustLevel: DustLevel = 'none';
+  if (dustValue >= 800) dustLevel = 'heavy';
+  else if (dustValue >= 250) dustLevel = 'moderate';
+  else if (dustValue >= 120) dustLevel = 'light';
+  else if (
+    dust === null &&
+    typeof visibility === 'number' &&
+    visibility > 0 &&
+    visibility < 5500 &&
+    humidity < 42 &&
+    windSpeed >= 22 &&
+    code <= 3
+  ) {
+    dustLevel = 'moderate';
+  }
+
+  const isWetOrFog =
+    condition === 'rain' ||
+    condition === 'storm' ||
+    condition === 'snow' ||
+    condition === 'fog';
+
+  if (!isWetOrFog && (dustLevel === 'moderate' || dustLevel === 'heavy')) {
+    condition = 'dust';
+  }
 
   let period: SkyPeriod = isDay ? 'day' : 'night';
   const hasRegularSunCycle =
@@ -198,16 +237,42 @@ export function resolveWeatherAtmosphere(input: {
     }
   }
 
+  const frost =
+    temperature <= 1 ||
+    apparentTemperature <= -1 ||
+    [48, 56, 57, 66, 67].includes(code);
+
+  let thermal: ThermalTone = 'mild';
+  if (frost) thermal = 'freezing';
+  else if (temperature <= 8) thermal = 'cold';
+  else if (temperature >= 35 || apparentTemperature >= 38) thermal = 'hot';
+  else if (temperature >= 29 || apparentTemperature >= 31) thermal = 'warm';
+
+  let windLevel: WindLevel = 'calm';
+  if (windSpeed >= 48 || windGusts >= 68) windLevel = 'gale';
+  else if (windSpeed >= 30 || windGusts >= 45) windLevel = 'windy';
+  else if (windSpeed >= 18 || windGusts >= 30) windLevel = 'breezy';
+
+  const hail = [96, 99].includes(code);
   const heavy =
     [65, 67, 75, 82, 86, 95, 96, 99].includes(code) ||
-    precipitation >= 4;
+    precipitation >= 4 ||
+    dustLevel === 'heavy';
 
   return {
     period,
     condition,
+    thermal,
+    windLevel,
+    dustLevel,
+    frost,
+    hail,
     cloudCover: Math.max(0, Math.min(100, cloudCover)),
     windSpeed: Math.max(0, windSpeed),
+    windGusts: Math.max(0, windGusts),
     precipitation: Math.max(0, precipitation),
+    temperature,
+    dust: dustValue,
     heavy
   };
 }

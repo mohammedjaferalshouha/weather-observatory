@@ -172,10 +172,22 @@ select:focus-visible {
 .app.cond-dust {
   --accent: #8ad4e6;
   --accent-two: #a0e4cf;
-  --glass: rgba(14, 23, 34, 0.62);
-  --glass-border: rgba(235, 224, 206, 0.17);
-  --overlay-top: rgba(12, 16, 24, 0.22);
-  --overlay-mid: rgba(8, 14, 24, 0.56);
+  --glass: rgba(16, 22, 31, 0.64);
+  --glass-border: rgba(238, 224, 200, 0.18);
+  --overlay-top: rgba(14, 15, 20, 0.24);
+  --overlay-mid: rgba(9, 13, 22, 0.58);
+}
+
+.app.sky-night.cond-dust {
+  --glass: rgba(13, 18, 28, 0.58);
+  --overlay-top: rgba(7, 9, 15, 0.12);
+  --overlay-mid: rgba(7, 11, 19, 0.48);
+}
+
+.app.is-frost:not(.cond-dust) {
+  --accent: #8ce2ff;
+  --accent-two: #9ef2ea;
+  --glass-border: rgba(220, 244, 255, 0.2);
 }
 
 .app-overlay {
@@ -295,17 +307,32 @@ select:focus-visible {
 }
 
 .weather-scene.scene-period-day.scene-cond-dust {
-  --sky-bg: linear-gradient(180deg, #4b4740 0%, #7a7060 52%, #b0a085 100%);
-  --sky-sheen: radial-gradient(ellipse 90% 46% at 50% 0%, rgba(232, 214, 184, 0.16), transparent 72%);
-  --halo-bg: radial-gradient(circle, rgba(242, 214, 168, 0.22) 0%, transparent 68%);
-  --orb-bg: radial-gradient(circle, rgba(255, 244, 218, 0.72) 0%, rgba(238, 206, 152, 0.34) 52%, transparent 100%);
-  --orb-shadow: 0 0 46px rgba(238, 204, 148, 0.26);
-  --orb-opacity: 0.44;
-  --cloud-hi: rgba(224, 210, 188, 0.22);
-  --cloud-mid: rgba(154, 138, 116, 0.22);
-  --cloud-lo: rgba(84, 72, 58, 0.24);
-  --cloud-opacity: 0.56;
-  --horizon-top: rgba(178, 156, 124, 0.24);
+  --sky-bg: linear-gradient(180deg, #594d3d 0%, #8b795e 50%, #bca37d 100%);
+  --sky-sheen: radial-gradient(ellipse 92% 48% at 50% 0%, rgba(238, 214, 174, 0.2), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(248, 218, 166, 0.28) 0%, rgba(224, 186, 132, 0.1) 46%, transparent 70%);
+  --orb-bg: radial-gradient(circle, rgba(255, 244, 216, 0.72) 0%, rgba(238, 202, 144, 0.34) 52%, transparent 100%);
+  --orb-shadow: 0 0 46px rgba(238, 202, 142, 0.28);
+  --orb-opacity: 0.48;
+  --cloud-hi: rgba(232, 212, 182, 0.24);
+  --cloud-mid: rgba(164, 142, 114, 0.24);
+  --cloud-lo: rgba(92, 76, 58, 0.28);
+  --cloud-opacity: 0.58;
+  --horizon-top: rgba(196, 166, 122, 0.28);
+}
+
+.weather-scene.scene-period-day.scene-cond-clear.scene-thermal-hot,
+.weather-scene.scene-period-day.scene-cond-partly-cloudy.scene-thermal-hot {
+  --sky-bg: linear-gradient(180deg, #0d508d 0%, #2482bd 44%, #6eb3d4 78%, #d2c6a8 100%);
+  --halo-bg: radial-gradient(circle, rgba(255, 232, 168, 0.46) 0%, rgba(255, 204, 124, 0.18) 44%, transparent 74%);
+  --orb-shadow: 0 0 50px rgba(255, 224, 142, 0.52), 0 0 120px rgba(255, 198, 108, 0.26);
+  --horizon-top: rgba(228, 194, 138, 0.22);
+}
+
+.weather-scene.scene-period-day.scene-cond-clear.scene-frost,
+.weather-scene.scene-period-day.scene-cond-partly-cloudy.scene-frost {
+  --sky-bg: linear-gradient(180deg, #0c3b6f 0%, #216da7 42%, #68aed9 78%, #b0d6ea 100%);
+  --halo-bg: radial-gradient(circle, rgba(236, 248, 255, 0.34) 0%, rgba(192, 228, 252, 0.14) 44%, transparent 72%);
+  --horizon-top: rgba(178, 220, 244, 0.24);
 }
 
 /* ---------- Sky Palettes: Dawn ---------- */
@@ -482,13 +509,21 @@ select:focus-visible {
 }
 
 .weather-scene.scene-period-night.scene-cond-dust {
-  --sky-bg: linear-gradient(180deg, #121318 0%, #29282b 54%, #45413e 100%);
-  --halo-bg: radial-gradient(circle, rgba(188, 174, 152, 0.12) 0%, transparent 66%);
-  --orb-opacity: 0.34;
-  --cloud-hi: rgba(138, 130, 118, 0.18);
-  --cloud-mid: rgba(58, 54, 50, 0.3);
-  --cloud-lo: rgba(20, 19, 20, 0.44);
-  --horizon-top: rgba(84, 76, 68, 0.2);
+  --sky-bg: linear-gradient(180deg, #171412 0%, #322b24 52%, #524538 100%);
+  --sky-sheen: radial-gradient(ellipse 88% 46% at 50% 0%, rgba(196, 168, 132, 0.14), transparent 72%);
+  --halo-bg: radial-gradient(circle, rgba(212, 186, 148, 0.16) 0%, transparent 66%);
+  --orb-opacity: 0.36;
+  --cloud-hi: rgba(164, 146, 124, 0.22);
+  --cloud-mid: rgba(74, 64, 54, 0.32);
+  --cloud-lo: rgba(26, 22, 19, 0.46);
+  --horizon-top: rgba(112, 94, 74, 0.26);
+}
+
+.weather-scene.scene-period-night.scene-cond-clear.scene-frost,
+.weather-scene.scene-period-night.scene-cond-partly-cloudy.scene-frost {
+  --sky-bg: linear-gradient(180deg, #030a1e 0%, #0d2146 46%, #1f3d6a 100%);
+  --sky-sheen: radial-gradient(ellipse 88% 46% at 50% 0%, rgba(136, 194, 245, 0.16), transparent 72%);
+  --horizon-top: rgba(82, 136, 190, 0.22);
 }
 
 /* ---------- Atmospheric Layers ---------- */
@@ -563,28 +598,42 @@ select:focus-visible {
 .cloud-one {
   top: 4%;
   opacity: 0.88;
-  animation: cloudMove 68s -18s linear infinite;
+  animation: cloudMove calc(68s * var(--cloud-speed, 1)) -18s linear infinite;
 }
 
 .cloud-two {
   top: 17%;
   width: clamp(360px, 52vw, 780px);
   opacity: 0.72;
-  animation: cloudMove 92s -52s linear infinite;
+  animation: cloudMove calc(92s * var(--cloud-speed, 1)) -52s linear infinite;
 }
 
 .cloud-three {
   top: 32%;
   width: clamp(290px, 40vw, 600px);
   opacity: 0.56;
-  animation: cloudMove 80s -34s linear infinite;
+  animation: cloudMove calc(80s * var(--cloud-speed, 1)) -34s linear infinite;
 }
 
 .cloud-four {
   top: -2%;
   width: clamp(420px, 58vw, 860px);
   opacity: 0.64;
-  animation: cloudMove 110s -76s linear infinite;
+  animation: cloudMove calc(110s * var(--cloud-speed, 1)) -76s linear infinite;
+}
+
+.heat-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0.24;
+  background:
+    radial-gradient(ellipse 95% 42% at 50% 82%, rgba(255, 212, 136, 0.28), transparent 72%),
+    linear-gradient(180deg, transparent 48%, rgba(242, 194, 126, 0.14) 100%);
+  animation: heatShimmer 9s ease-in-out infinite alternate;
+}
+
+.scene-thermal-hot .heat-layer {
+  opacity: 0.42;
 }
 
 .mist-layer {
@@ -623,28 +672,135 @@ select:focus-visible {
   inset: 0;
 }
 
+.scene-dust-light:not(.scene-cond-dust) .dust-layer {
+  opacity: 0.46;
+}
+
 .scene-dust-haze {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 90% 45% at 50% 62%, rgba(212, 186, 146, 0.16), transparent 72%),
-    linear-gradient(180deg, transparent 22%, rgba(168, 142, 108, 0.18) 100%);
+    radial-gradient(ellipse 95% 48% at 50% 60%, rgba(218, 186, 136, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(164, 138, 98, 0.08) 10%, rgba(176, 146, 102, 0.24) 100%);
+}
+
+.scene-period-night .scene-dust-haze {
+  background:
+    radial-gradient(ellipse 95% 48% at 50% 60%, rgba(166, 138, 102, 0.16), transparent 72%),
+    linear-gradient(180deg, rgba(96, 80, 62, 0.08) 12%, rgba(112, 92, 68, 0.2) 100%);
+}
+
+.scene-dust-heavy .scene-dust-haze {
+  background:
+    radial-gradient(ellipse 100% 56% at 50% 58%, rgba(224, 190, 134, 0.34), transparent 76%),
+    linear-gradient(180deg, rgba(168, 140, 96, 0.14) 8%, rgba(182, 150, 102, 0.32) 100%);
+}
+
+.scene-dust-band {
+  position: absolute;
+  inset-inline: -18%;
+  height: clamp(140px, 24vh, 250px);
+  background:
+    radial-gradient(ellipse 52% 60% at 30% 52%, rgba(226, 194, 144, 0.22) 0%, transparent 74%),
+    radial-gradient(ellipse 54% 58% at 72% 48%, rgba(214, 180, 130, 0.2) 0%, transparent 76%);
+}
+
+.scene-period-night .scene-dust-band {
+  background:
+    radial-gradient(ellipse 52% 60% at 30% 52%, rgba(154, 130, 98, 0.16) 0%, transparent 74%),
+    radial-gradient(ellipse 54% 58% at 72% 48%, rgba(142, 118, 88, 0.14) 0%, transparent 76%);
+}
+
+.dust-band-one {
+  top: 22%;
+  animation: dustBandDrift calc(22s * var(--dust-speed, 1)) ease-in-out infinite alternate;
+}
+
+.dust-band-two {
+  top: 52%;
+  opacity: 0.8;
+  animation: dustBandDrift calc(28s * var(--dust-speed, 1)) -10s ease-in-out infinite alternate-reverse;
 }
 
 .dust-layer i {
   position: absolute;
+  left: -4vw;
   border-radius: 50%;
-  background: rgba(242, 224, 192, 0.72);
-  opacity: var(--mote-opacity, 0.25);
-  animation: dustFloat var(--dur, 12s) var(--delay, 0s) ease-in-out infinite;
+  background: rgba(244, 222, 184, 0.78);
+  opacity: var(--mote-opacity, 0.28);
+  animation: dustDrift calc(var(--dur, 10s) * var(--dust-speed, 1)) var(--delay, 0s) linear infinite;
+}
+
+.scene-period-night .dust-layer i {
+  background: rgba(208, 186, 150, 0.56);
+}
+
+.wind-layer {
+  position: absolute;
+  inset: 0;
+  --wind-color: rgba(222, 242, 255, 0.32);
+}
+
+.scene-cond-dust .wind-layer,
+.scene-dust-light .wind-layer {
+  --wind-color: rgba(242, 214, 168, 0.34);
+}
+
+.scene-frost .wind-layer,
+.scene-cond-snow .wind-layer {
+  --wind-color: rgba(214, 244, 255, 0.36);
+}
+
+.wind-layer i {
+  position: absolute;
+  left: -320px;
+  height: 1.5px;
+  border-radius: 999px;
+  opacity: var(--streak-opacity, 0.2);
+  background: linear-gradient(90deg, transparent 0%, var(--wind-color) 46%, rgba(255, 255, 255, 0.42) 64%, transparent 100%);
+  animation: windSweep calc(var(--dur, 3s) * var(--wind-speed-factor, 1)) var(--delay, 0s) linear infinite;
 }
 
 .rain-layer,
+.hail-layer,
 .snow-layer,
+.frost-layer,
 .star-layer,
 .lightning-layer {
   position: absolute;
   inset: 0;
+}
+
+.hail-layer i {
+  position: absolute;
+  top: -8vh;
+  border-radius: 42% 58% 54% 46%;
+  opacity: var(--pellet-opacity, 0.72);
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #d2f0ff 60%, rgba(176, 224, 252, 0.4) 100%);
+  box-shadow: 0 0 6px rgba(210, 242, 255, 0.55);
+  animation: hailFall var(--dur, 0.52s) var(--delay, 0s) linear infinite;
+}
+
+.frost-layer {
+  pointer-events: none;
+}
+
+.scene-frost-rim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 32% 28% at 0% 0%, rgba(196, 236, 255, 0.2), transparent 70%),
+    radial-gradient(ellipse 32% 28% at 100% 0%, rgba(196, 236, 255, 0.18), transparent 70%),
+    radial-gradient(ellipse 36% 26% at 0% 100%, rgba(174, 224, 252, 0.16), transparent 72%),
+    radial-gradient(ellipse 36% 26% at 100% 100%, rgba(174, 224, 252, 0.16), transparent 72%);
+}
+
+.frost-layer i {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, rgba(196, 238, 255, 0.75) 55%, transparent 100%);
+  opacity: var(--crystal-opacity, 0.38);
+  animation: frostGlint var(--dur, 6s) var(--delay, 0s) ease-in-out infinite;
 }
 
 .rain-layer i {
@@ -5212,9 +5368,33 @@ footer > p {
   from { transform: translate3d(-4%, 0, 0); }
   to { transform: translate3d(6%, 0, 0); opacity: .52; }
 }
-@keyframes dustFloat {
-  0%, 100% { transform: translate3d(0, 0, 0); }
-  50% { transform: translate3d(38px, -12px, 0); opacity: calc(var(--mote-opacity, 0.25) * 0.45); }
+@keyframes dustDrift {
+  0% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(54vw, var(--rise, 10px), 0); }
+  100% { transform: translate3d(108vw, 0, 0); }
+}
+@keyframes dustBandDrift {
+  from { transform: translate3d(-6%, 0, 0); }
+  to { transform: translate3d(8%, 0, 0); opacity: .64; }
+}
+@keyframes windSweep {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  14% { opacity: var(--streak-opacity, 0.2); }
+  50% { transform: translate3d(calc(55vw + 160px), var(--arc, 8px), 0); opacity: var(--streak-opacity, 0.2); }
+  88% { opacity: var(--streak-opacity, 0.2); }
+  100% { transform: translate3d(calc(112vw + 340px), 0, 0); opacity: 0; }
+}
+@keyframes frostGlint {
+  0%, 100% { opacity: calc(var(--crystal-opacity, 0.35) * 0.35); transform: translate3d(0, 0, 0) scale(0.8); }
+  50% { opacity: var(--crystal-opacity, 0.35); transform: translate3d(8px, 10px, 0) scale(1.18); }
+}
+@keyframes heatShimmer {
+  from { transform: translate3d(0, 0, 0) scaleY(1); }
+  to { transform: translate3d(0, -10px, 0) scaleY(1.04); }
+}
+@keyframes hailFall {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(var(--rain-shift, 18vh), 118vh, 0); }
 }
 @keyframes rainDrop {
   from { transform: translate3d(0, 0, 0) rotate(calc(var(--rain-angle, 10deg) * -1)); }
@@ -5891,7 +6071,10 @@ footer > p {
   .scene-cloud,
   .scene-celestial,
   .rain-layer,
+  .hail-layer,
   .snow-layer,
+  .frost-layer,
+  .wind-layer,
   .star-layer,
   .mist-layer,
   .dust-layer {

@@ -14,6 +14,7 @@ import { weatherModels } from '../constants';
 
 const GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast';
+const AIR_QUALITY_URL = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const REVERSE_GEOCODING_URL = 'https://api.bigdatacloud.net/data/reverse-geocode-client';
 const MODEL_NAMES = weatherModels.map((model) => model.apiName);
 const EMPTY_MODELS: ModelTemperature = {
@@ -337,11 +338,33 @@ function buildModelsUrl(coords: Coordinates): URL {
   return url;
 }
 
+async function fetchAirQualityDust(coords: Coordinates): Promise<number | null> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+  try {
+    const url = new URL(AIR_QUALITY_URL);
+    url.searchParams.set('latitude', String(coords.lat));
+    url.searchParams.set('longitude', String(coords.lon));
+    url.searchParams.set('current', 'dust');
+    url.searchParams.set('timezone', 'auto');
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const rawDust = data?.current?.dust;
+    return typeof rawDust === 'number' && Number.isFinite(rawDust) ? Math.max(0, rawDust) : null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData> {
-  const [primaryResponse, modelsResponse, modelRunTimes] = await Promise.all([
+  const [primaryResponse, modelsResponse, modelRunTimes, currentDust] = await Promise.all([
     fetch(buildPrimaryUrl(coords)),
     fetch(buildModelsUrl(coords)),
-    fetchModelRunTimes()
+    fetchModelRunTimes(),
+    fetchAirQualityDust(coords)
   ]);
 
   if (!primaryResponse.ok || !modelsResponse.ok) throw new Error('WEATHER_FAILED');
@@ -368,7 +391,8 @@ export async function fetchWeatherData(coords: Coordinates): Promise<WeatherData
     showers: numeric(primary.current.showers),
     snowfall: numeric(primary.current.snowfall),
     cloudcover: numeric(primary.current.cloud_cover),
-    pressure_msl: numeric(primary.current.pressure_msl)
+    pressure_msl: numeric(primary.current.pressure_msl),
+    dust: currentDust
   };
 
   const allHourly: HourlyForecast[] = primary.hourly.time.map((time: string, index: number) => {

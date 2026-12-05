@@ -496,17 +496,31 @@ function App() {
             daylightDuration: today?.daylight_duration,
             cloudCover: current.cloudcover,
             windSpeed: current.windspeed_10m,
-            precipitation: current.precipitation
+            windGusts: current.windgusts_10m,
+            precipitation: current.precipitation,
+            temperature: current.temperature_2m,
+            apparentTemperature: current.apparent_temperature,
+            humidity: current.relativehumidity_2m,
+            visibility: currentHour?.visibility,
+            dust: current.dust ?? null
           })
         : {
             period: 'day' as const,
             condition: 'clear' as const,
+            thermal: 'mild' as const,
+            windLevel: 'calm' as const,
+            dustLevel: 'none' as const,
+            frost: false,
+            hail: false,
             cloudCover: 0,
             windSpeed: 0,
+            windGusts: 0,
             precipitation: 0,
+            temperature: 20,
+            dust: 0,
             heavy: false
           },
-    [current, today]
+    [current, currentHour, today]
   );
   const resolvedForecastDays = useMemo(
     () => primary?.daily.map((day) =>
@@ -922,7 +936,9 @@ function App() {
   );
 
   return (
-    <div className={`app theme-${theme} sky-${atmosphere.period} cond-${atmosphere.condition}`}>
+    <div
+      className={`app theme-${theme} sky-${atmosphere.period} cond-${atmosphere.condition} thermal-${atmosphere.thermal} wind-${atmosphere.windLevel}${atmosphere.frost ? ' is-frost' : ''}${atmosphere.dustLevel !== 'none' ? ` dust-${atmosphere.dustLevel}` : ''}`}
+    >
       <WeatherScene theme={theme} atmosphere={atmosphere} reducedMotion={settings.reducedMotion} />
       <div className="app-overlay" />
       {quickSourcePortal}

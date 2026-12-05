@@ -28,12 +28,24 @@ export type SceneCondition =
   | 'fog'
   | 'dust';
 
+export type ThermalTone = 'freezing' | 'cold' | 'mild' | 'warm' | 'hot';
+export type WindLevel = 'calm' | 'breezy' | 'windy' | 'gale';
+export type DustLevel = 'none' | 'light' | 'moderate' | 'heavy';
+
 export interface WeatherAtmosphere {
   period: SkyPeriod;
   condition: SceneCondition;
+  thermal: ThermalTone;
+  windLevel: WindLevel;
+  dustLevel: DustLevel;
+  frost: boolean;
+  hail: boolean;
   cloudCover: number;
   windSpeed: number;
+  windGusts: number;
   precipitation: number;
+  temperature: number;
+  dust: number;
   heavy: boolean;
 }
 
@@ -84,6 +96,7 @@ export interface CurrentWeather {
   snowfall: number;
   cloudcover: number;
   pressure_msl: number;
+  dust?: number | null;
 }
 
 export interface HourlyForecast {

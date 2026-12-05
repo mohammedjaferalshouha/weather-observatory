@@ -36,8 +36,34 @@ interface SnowParticle {
 }
 
 interface DustParticle {
+  y: number;
+  size: number;
+  opacity: number;
+  duration: number;
+  delay: number;
+  rise: number;
+}
+
+interface WindStreak {
+  y: number;
+  width: number;
+  opacity: number;
+  duration: number;
+  delay: number;
+  arc: number;
+}
+
+interface FrostCrystal {
   x: number;
   y: number;
+  size: number;
+  opacity: number;
+  duration: number;
+  delay: number;
+}
+
+interface HailPellet {
+  x: number;
   size: number;
   opacity: number;
   duration: number;
@@ -89,17 +115,56 @@ const SNOW_FLAKES: SnowParticle[] = Array.from({ length: 36 }, (_, i) => {
   };
 });
 
-const DUST_MOTES: DustParticle[] = Array.from({ length: 20 }, (_, i) => ({
-  x: Number((seeded(i, 31) * 100).toFixed(2)),
-  y: Number((10 + seeded(i, 32) * 76).toFixed(2)),
-  size: Number((2 + seeded(i, 33) * 2.5).toFixed(2)),
-  opacity: Number((0.18 + seeded(i, 34) * 0.22).toFixed(2)),
-  duration: Number((9 + seeded(i, 35) * 8).toFixed(2)),
-  delay: Number((-seeded(i, 36) * 12).toFixed(2))
+const DUST_MOTES: DustParticle[] = Array.from({ length: 38 }, (_, i) => ({
+  y: Number((6 + seeded(i, 32) * 84).toFixed(2)),
+  size: Number((1.6 + seeded(i, 33) * 2.8).toFixed(2)),
+  opacity: Number((0.18 + seeded(i, 34) * 0.3).toFixed(2)),
+  duration: Number((6.2 + seeded(i, 35) * 7.8).toFixed(2)),
+  delay: Number((-seeded(i, 36) * 12).toFixed(2)),
+  rise: Math.round((seeded(i, 37) - 0.5) * 26)
+}));
+
+const WIND_STREAKS: WindStreak[] = Array.from({ length: 12 }, (_, i) => ({
+  y: Number((8 + seeded(i, 41) * 72).toFixed(2)),
+  width: Math.round(145 + seeded(i, 42) * 155),
+  opacity: Number((0.12 + seeded(i, 43) * 0.16).toFixed(2)),
+  duration: Number((2.3 + seeded(i, 44) * 2.1).toFixed(2)),
+  delay: Number((-seeded(i, 45) * 4.2).toFixed(2)),
+  arc: Math.round((seeded(i, 46) - 0.5) * 18)
+}));
+
+const FROST_CRYSTALS: FrostCrystal[] = Array.from({ length: 18 }, (_, i) => ({
+  x: Number((3 + seeded(i, 51) * 94).toFixed(2)),
+  y: Number((6 + seeded(i, 52) * 84).toFixed(2)),
+  size: Number((2 + seeded(i, 53) * 2.2).toFixed(2)),
+  opacity: Number((0.24 + seeded(i, 54) * 0.32).toFixed(2)),
+  duration: Number((4.8 + seeded(i, 55) * 5.2).toFixed(2)),
+  delay: Number((-seeded(i, 56) * 8).toFixed(2))
+}));
+
+const HAIL_PELLETS: HailPellet[] = Array.from({ length: 18 }, (_, i) => ({
+  x: Number((-4 + seeded(i, 61) * 108).toFixed(2)),
+  size: Number((3 + seeded(i, 62) * 2.2).toFixed(2)),
+  opacity: Number((0.55 + seeded(i, 63) * 0.32).toFixed(2)),
+  duration: Number((0.44 + seeded(i, 64) * 0.22).toFixed(2)),
+  delay: Number((-seeded(i, 65) * 1.2).toFixed(2))
 }));
 
 export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props) {
-  const { period, condition, cloudCover, windSpeed, heavy } = atmosphere;
+  const {
+    period,
+    condition,
+    thermal,
+    windLevel,
+    dustLevel,
+    frost,
+    hail,
+    cloudCover,
+    windSpeed,
+    windGusts,
+    temperature,
+    heavy
+  } = atmosphere;
   const sceneRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -165,30 +230,56 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
           ? 2
           : 4;
 
+  const effectiveWind = Math.max(windSpeed, windGusts * 0.68);
+  const cloudSpeedFactor = Number(
+    Math.max(0.36, Math.min(1, 1 - Math.max(0, effectiveWind - 10) * 0.011)).toFixed(2)
+  );
+  const dustSpeedFactor = Number(
+    Math.max(0.42, Math.min(1.05, 1 - Math.max(0, effectiveWind - 12) * 0.01)).toFixed(2)
+  );
+
   const showRain = condition === 'rain' || condition === 'storm';
   const rainCount = heavy || condition === 'storm' ? RAIN_DROPS.length : 28;
-  const rainAngle = Math.min(18, Math.max(5, Math.round(5 + windSpeed * 0.28)));
-  const rainShiftVw = Number((Math.tan((rainAngle * Math.PI) / 180) * 115).toFixed(1));
+  const rainAngle = Math.min(20, Math.max(5, Math.round(5 + effectiveWind * 0.28)));
+  const rainShiftVh = Number((Math.tan((rainAngle * Math.PI) / 180) * 115).toFixed(1));
 
   const showSnow = condition === 'snow';
   const snowCount = heavy ? SNOW_FLAKES.length : 26;
-  const snowDriftPx = Math.min(95, Math.max(18, Math.round(18 + windSpeed * 1.4)));
+  const snowDriftPx = Math.min(110, Math.max(18, Math.round(18 + effectiveWind * 1.45)));
 
   const showMist = condition === 'fog';
-  const showDust = condition === 'dust';
+  const showDust = condition === 'dust' || dustLevel !== 'none';
+  const dustMoteCount =
+    dustLevel === 'heavy' ? DUST_MOTES.length : dustLevel === 'moderate' ? 26 : 16;
+
+  const showWindStreaks = windLevel === 'windy' || windLevel === 'gale';
+  const windStreakCount = windLevel === 'gale' ? WIND_STREAKS.length : 8;
+  const windSpeedFactor = windLevel === 'gale' ? 0.72 : 1;
+
+  const showFrost = frost;
+  const showFrostCrystals = frost && temperature <= -2 && condition !== 'snow';
+  const showHeatShimmer =
+    (thermal === 'hot' || thermal === 'warm') &&
+    (period === 'day' || period === 'dusk') &&
+    (condition === 'clear' || condition === 'partly-cloudy');
+
   const showLightning = condition === 'storm';
+  const showHail = hail && condition === 'storm';
 
   const sceneVars = {
     '--rain-angle': `${rainAngle}deg`,
-    '--rain-shift': `${rainShiftVw}vh`,
+    '--rain-shift': `${rainShiftVh}vh`,
     '--snow-drift': `${snowDriftPx}px`,
+    '--cloud-speed': cloudSpeedFactor,
+    '--dust-speed': dustSpeedFactor,
+    '--wind-speed-factor': windSpeedFactor,
     '--star-layer-opacity': starLayerOpacity
   } as CSSProperties;
 
   return (
     <div
       ref={sceneRef}
-      className={`weather-scene scene-${theme} scene-period-${period} scene-cond-${condition}${heavy ? ' scene-heavy' : ''}${reducedMotion ? ' scene-still' : ''}`}
+      className={`weather-scene scene-${theme} scene-period-${period} scene-cond-${condition} scene-thermal-${thermal} scene-wind-${windLevel}${dustLevel !== 'none' ? ` scene-dust-${dustLevel}` : ''}${frost ? ' scene-frost' : ''}${heavy ? ' scene-heavy' : ''}${reducedMotion ? ' scene-still' : ''}`}
       style={sceneVars}
       aria-hidden="true"
     >
@@ -219,6 +310,8 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
         {showOrb && <div className="scene-orb" />}
       </div>
 
+      {showHeatShimmer && <div className="heat-layer" />}
+
       {showCloudCanopy && <div className="scene-cloud-canopy" />}
 
       {cloudBankCount > 0 && (
@@ -241,17 +334,37 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
       {showDust && (
         <div className="dust-layer">
           <div className="scene-dust-haze" />
-          {DUST_MOTES.map((mote, index) => (
+          <div className="scene-dust-band dust-band-one" />
+          <div className="scene-dust-band dust-band-two" />
+          {DUST_MOTES.slice(0, dustMoteCount).map((mote, index) => (
             <i
               key={index}
               style={{
-                left: `${mote.x}%`,
                 top: `${mote.y}%`,
                 width: `${mote.size}px`,
                 height: `${mote.size}px`,
                 '--mote-opacity': mote.opacity,
                 '--dur': `${mote.duration}s`,
-                '--delay': `${mote.delay}s`
+                '--delay': `${mote.delay}s`,
+                '--rise': `${mote.rise}px`
+              } as CSSProperties}
+            />
+          ))}
+        </div>
+      )}
+
+      {showWindStreaks && (
+        <div className="wind-layer">
+          {WIND_STREAKS.slice(0, windStreakCount).map((streak, index) => (
+            <i
+              key={index}
+              style={{
+                top: `${streak.y}%`,
+                width: `${streak.width}px`,
+                '--streak-opacity': streak.opacity,
+                '--dur': `${streak.duration}s`,
+                '--delay': `${streak.delay}s`,
+                '--arc': `${streak.arc}px`
               } as CSSProperties}
             />
           ))}
@@ -276,6 +389,24 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
         </div>
       )}
 
+      {showHail && (
+        <div className="hail-layer">
+          {HAIL_PELLETS.map((pellet, index) => (
+            <i
+              key={index}
+              style={{
+                left: `${pellet.x}%`,
+                width: `${pellet.size}px`,
+                height: `${pellet.size}px`,
+                '--pellet-opacity': pellet.opacity,
+                '--dur': `${pellet.duration}s`,
+                '--delay': `${pellet.delay}s`
+              } as CSSProperties}
+            />
+          ))}
+        </div>
+      )}
+
       {showSnow && (
         <div className="snow-layer">
           {SNOW_FLAKES.slice(0, snowCount).map((flake, index) => (
@@ -292,6 +423,27 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
               } as CSSProperties}
             />
           ))}
+        </div>
+      )}
+
+      {showFrost && (
+        <div className="frost-layer">
+          <div className="scene-frost-rim" />
+          {showFrostCrystals &&
+            FROST_CRYSTALS.map((crystal, index) => (
+              <i
+                key={index}
+                style={{
+                  left: `${crystal.x}%`,
+                  top: `${crystal.y}%`,
+                  width: `${crystal.size}px`,
+                  height: `${crystal.size}px`,
+                  '--crystal-opacity': crystal.opacity,
+                  '--dur': `${crystal.duration}s`,
+                  '--delay': `${crystal.delay}s`
+                } as CSSProperties}
+              />
+            ))}
         </div>
       )}
 
