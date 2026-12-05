@@ -2920,7 +2920,11 @@ main {
 .external-ref-row td,
 .external-ref-row th {
   border-top: 1px dashed rgba(255,255,255,.16);
-  opacity: .88;
+}
+
+.external-ref-row td,
+.external-ref-row .table-model-cell {
+  opacity: .86;
 }
 
 /* Table Consensus & Spread Footer */

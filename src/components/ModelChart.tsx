@@ -938,7 +938,7 @@ export default function ModelChart({
               {([
                 { key: 'daily' as const, label: language === 'ar' ? 'يومي' : 'Daily' },
                 { key: '3h' as const, label: language === 'ar' ? 'كل ٣ ساعات' : '3-Hourly' },
-                { key: 'hourly' as const, label: language === 'ar' ? 'ساعي (٤٨ س)' : 'Hourly (48h)' }
+                { key: 'hourly' as const, label: language === 'ar' ? 'ساعي' : 'Hourly' }
               ]).map((option) => (
                 <button
                   key={option.key}
