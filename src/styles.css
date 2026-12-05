@@ -196,7 +196,7 @@ select:focus-visible {
   --orb-bg: radial-gradient(circle at 46% 44%, #fffef7 0%, #fff2c6 36%, rgba(255, 224, 142, 0.68) 62%, rgba(255, 212, 120, 0) 100%);
   --orb-shadow: 0 0 38px rgba(255, 232, 168, 0.42), 0 0 96px rgba(255, 210, 126, 0.2);
   --orb-opacity: 0.9;
-  --orb-top: clamp(16px, 3vh, 38px);
+  --orb-top: clamp(98px, 12.5vh, 122px);
   --orb-end: clamp(18px, 4.2vw, 68px);
   --cloud-hi: rgba(244, 250, 255, 0.3);
   --cloud-mid: rgba(224, 239, 250, 0.18);
@@ -504,6 +504,7 @@ select:focus-visible {
   inset-inline-end: var(--orb-end);
   width: clamp(68px, 6.8vw, 98px);
   aspect-ratio: 1;
+  opacity: var(--celestial-scroll, 1);
   transition: top 900ms ease;
 }
 

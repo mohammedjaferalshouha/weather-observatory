@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useEffect, useRef } from 'react';
 import { WeatherAtmosphere, WeatherTheme } from '../types';
 
 interface Props {
@@ -100,6 +100,28 @@ const DUST_MOTES: DustParticle[] = Array.from({ length: 20 }, (_, i) => ({
 
 export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props) {
   const { period, condition, cloudCover, windSpeed, heavy } = atmosphere;
+  const sceneRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let rafId = 0;
+    const syncScrollFade = () => {
+      rafId = 0;
+      const el = sceneRef.current;
+      if (!el) return;
+      const fade = Math.max(0, Math.min(1, 1 - window.scrollY / 340));
+      el.style.setProperty('--celestial-scroll', fade.toFixed(3));
+    };
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(syncScrollFade);
+    };
+    syncScrollFade();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
 
   const showStars =
     (period === 'night' && (condition === 'clear' || condition === 'partly-cloudy')) ||
@@ -165,6 +187,7 @@ export default function WeatherScene({ theme, atmosphere, reducedMotion }: Props
 
   return (
     <div
+      ref={sceneRef}
       className={`weather-scene scene-${theme} scene-period-${period} scene-cond-${condition}${heavy ? ' scene-heavy' : ''}${reducedMotion ? ' scene-still' : ''}`}
       style={sceneVars}
       aria-hidden="true"
