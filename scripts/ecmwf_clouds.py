@@ -2,9 +2,11 @@
 """
 Whole-world ECMWF open-data forecast layers for the map (IFS 0.25°, 3-hourly, CC-BY 4.0).
 
-Downloads only the required surface messages of every 3-hour step from
-https://data.ecmwf.int/forecasts (free, no account or key) using .index files and
-HTTP Range requests, and publishes static web-ready layers to the `cloud-data` branch:
+Downloads only the required surface messages of every 3-hour step from official
+ECMWF open-data mirrors (AWS S3, Google Cloud Storage, and data.ecmwf.int; free,
+no account or key) using .index files and HTTP Range requests with persistent
+connection pooling and automatic mirror failover, and publishes static web-ready
+layers to the `cloud-data` branch:
   - tcc_XXX.png      : total cloud cover (%)
   - t2m_XXX.png      : 2 m temperature (°C)
   - rain_XXX.png     : 6-hour precipitation total (mm)
@@ -28,15 +30,18 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
+import email.utils
 import http.client
 import io
 import json
 import math
 import os
+import random
 import re
 import shutil
 import struct
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -45,7 +50,16 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-BASE = "https://data.ecmwf.int/forecasts"
+try:
+    import urllib3
+except ImportError:  # pragma: no cover - stdlib fallback if urllib3 is absent
+    urllib3 = None  # type: ignore[assignment]
+
+ECMWF_MIRRORS: tuple[tuple[str, str], ...] = (
+    ("aws", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"),
+    ("google", "https://storage.googleapis.com/ecmwf-open-data"),
+    ("ecmwf", "https://data.ecmwf.int/forecasts"),
+)
 GEFS_BASE = "https://noaa-gefs-pds.s3.amazonaws.com"
 DWD_WCS = "https://maps.dwd.de/geoserver/dwd/ows"
 EUM_OWS = "https://view.eumetsat.int/geoserver/ows"
@@ -184,49 +198,253 @@ def cape_palette() -> tuple[list[int], list[int]]:
 
 # ---------------------------------------------------------------- HTTP & GRIB
 
-RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+USER_AGENT = "weather-observatory-clouds/2.1"
+CONNECT_TIMEOUT = 15.0
+MIRROR_COOLDOWN_SEC = 30.0
+
+_HTTP_POOL_LOCK = threading.Lock()
+_HTTP_POOL: "urllib3.PoolManager | None" = None
+_NO_RETRY_REDIRECT = (
+    urllib3.util.Retry(
+        total=None,
+        connect=0,
+        read=0,
+        status=0,
+        other=0,
+        redirect=5,
+        raise_on_status=False,
+    )
+    if urllib3 is not None
+    else None
+)
+
+_MIRROR_STATE_LOCK = threading.Lock()
+_MIRROR_COOLDOWN: dict[str, float] = {}
+_MIRROR_HITS: dict[str, int] = {name: 0 for name, _ in ECMWF_MIRRORS}
+_MIRROR_FAILOVERS = 0
 
 
-def fetch(url: str, headers: dict | None = None, timeout: int = 60, retries: int = 3) -> bytes:
+class FetchError(OSError):
+    """HTTP or transport failure with optional HTTP status code."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _get_http_pool() -> "urllib3.PoolManager | None":
+    global _HTTP_POOL
+    if urllib3 is None:
+        return None
+    if _HTTP_POOL is None:
+        with _HTTP_POOL_LOCK:
+            if _HTTP_POOL is None:
+                _HTTP_POOL = urllib3.PoolManager(
+                    num_pools=16,
+                    maxsize=16,
+                    block=False,
+                    headers={"User-Agent": USER_AGENT},
+                )
+    return _HTTP_POOL
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    raw = value.strip()
+    try:
+        return max(0.0, min(60.0, float(raw)))
+    except ValueError:
+        pass
+    try:
+        dt_val = email.utils.parsedate_to_datetime(raw)
+        if dt_val.tzinfo is None:
+            dt_val = dt_val.replace(tzinfo=dt.timezone.utc)
+        delay = (dt_val - dt.datetime.now(dt.timezone.utc)).total_seconds()
+        return max(0.0, min(60.0, delay))
+    except Exception:
+        return None
+
+
+def _retry_delay(attempt: int, retry_after: str | None = None, base: float = 1.5, cap: float = 30.0) -> float:
+    ra = _parse_retry_after(retry_after)
+    if ra is not None:
+        return ra + random.uniform(0.0, 1.0)
+    exp = min(cap, base * (2 ** attempt))
+    return random.uniform(exp * 0.5, exp)
+
+
+def fetch(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 60,
+    retries: int = 4,
+    expected_length: int | None = None,
+    expect_partial: bool = False,
+) -> bytes:
+    req_headers = {"User-Agent": USER_AGENT, **(headers or {})}
+    pool = _get_http_pool()
+    transport_errors: tuple[type[BaseException], ...] = (
+        http.client.HTTPException,
+        urllib.error.URLError,
+        TimeoutError,
+        ConnectionError,
+        OSError,
+    ) + ((urllib3.exceptions.HTTPError,) if urllib3 is not None else ())
     last_error: Exception | None = None
+
     for attempt in range(retries):
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "weather-observatory-clouds/2.0", **(headers or {})}
-        )
+        retry_after: str | None = None
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.read()
+            if pool is not None:
+                req_timeout = urllib3.util.Timeout(
+                    connect=min(CONNECT_TIMEOUT, float(timeout)),
+                    read=float(timeout),
+                )
+                resp = pool.request(
+                    "GET",
+                    url,
+                    headers=req_headers,
+                    timeout=req_timeout,
+                    retries=_NO_RETRY_REDIRECT,
+                )
+                status = int(resp.status)
+                body = resp.data
+                retry_after = resp.headers.get("Retry-After")
+            else:
+                request = urllib.request.Request(url, headers=req_headers)
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    status = int(getattr(response, "status", 200))
+                    body = response.read()
+                    retry_after = response.headers.get("Retry-After")
+
+            if status in RETRYABLE_HTTP_CODES:
+                err = FetchError(f"HTTP {status} for {url}", status=status)
+                if attempt == retries - 1:
+                    raise err
+                last_error = err
+            elif status >= 400:
+                raise FetchError(f"HTTP {status} for {url}", status=status)
+            elif expect_partial and status != 206:
+                err = FetchError(f"expected HTTP 206, got {status} for {url}", status=status)
+                if attempt == retries - 1:
+                    raise err
+                last_error = err
+            elif expected_length is not None and len(body) != expected_length:
+                err = FetchError(
+                    f"incomplete byte range ({len(body)} != {expected_length}) for {url}",
+                    status=status,
+                )
+                if attempt == retries - 1:
+                    raise err
+                last_error = err
+            else:
+                return body
+        except FetchError:
+            raise
         except urllib.error.HTTPError as exc:
             if exc.code not in RETRYABLE_HTTP_CODES or attempt == retries - 1:
-                raise
+                raise FetchError(f"HTTP {exc.code} for {url}", status=exc.code) from exc
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
             last_error = exc
-        except (
-            http.client.HTTPException,
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            OSError,
-        ) as exc:
+        except transport_errors as exc:
             if attempt == retries - 1:
-                raise
+                raise FetchError(f"transport error for {url}: {exc}") from exc
             last_error = exc
-        time.sleep(1.5 * (attempt + 1))
+
+        time.sleep(_retry_delay(attempt, retry_after=retry_after))
+
     assert last_error is not None
     raise last_error
 
 
-def index_url(run: dt.datetime, step: int, stream: str) -> str:
+def _ordered_mirrors() -> list[tuple[str, str]]:
+    now_mono = time.monotonic()
+    healthy: list[tuple[str, str]] = []
+    cooling: list[tuple[float, tuple[str, str]]] = []
+    with _MIRROR_STATE_LOCK:
+        for mirror in ECMWF_MIRRORS:
+            until = _MIRROR_COOLDOWN.get(mirror[0], 0.0)
+            if until <= now_mono:
+                healthy.append(mirror)
+            else:
+                cooling.append((until, mirror))
+    cooling.sort(key=lambda item: item[0])
+    return healthy + [m for _, m in cooling]
+
+
+def _mark_mirror_degraded(mirror_name: str) -> None:
+    with _MIRROR_STATE_LOCK:
+        _MIRROR_COOLDOWN[mirror_name] = time.monotonic() + MIRROR_COOLDOWN_SEC
+
+
+def _record_mirror_hit(mirror_name: str, had_failover: bool) -> None:
+    global _MIRROR_FAILOVERS
+    with _MIRROR_STATE_LOCK:
+        _MIRROR_HITS[mirror_name] = _MIRROR_HITS.get(mirror_name, 0) + 1
+        if had_failover:
+            _MIRROR_FAILOVERS += 1
+
+
+def fetch_ecmwf_bytes(
+    rel_path: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 60,
+    expected_length: int | None = None,
+    expect_partial: bool = False,
+    waves: int = 3,
+    retries_per_mirror: int = 2,
+) -> tuple[str, bytes]:
+    """Fetch an ECMWF open-data path across official mirrors with cooldown & failover."""
+    last_error: Exception | None = None
+    had_failover = False
+
+    for wave in range(waves):
+        mirrors = _ordered_mirrors()
+        all_not_found = True
+        for idx, (mirror_name, base_url) in enumerate(mirrors):
+            url = f"{base_url}/{rel_path}"
+            try:
+                body = fetch(
+                    url,
+                    headers=headers,
+                    timeout=timeout,
+                    retries=retries_per_mirror,
+                    expected_length=expected_length,
+                    expect_partial=expect_partial,
+                )
+                _record_mirror_hit(mirror_name, had_failover)
+                return mirror_name, body
+            except FetchError as exc:
+                last_error = exc
+                if exc.status == 404:
+                    continue
+                all_not_found = False
+                had_failover = True
+                _mark_mirror_degraded(mirror_name)
+                if idx < len(mirrors) - 1 or wave < waves - 1:
+                    print(
+                        f"notice: ECMWF mirror '{mirror_name}' failed for {rel_path} ({exc}); failing over",
+                        file=sys.stderr,
+                    )
+        if all_not_found:
+            break
+        if wave < waves - 1:
+            time.sleep(_retry_delay(wave + 1, base=2.0, cap=20.0))
+
+    assert last_error is not None
+    raise last_error
+
+
+def step_rel_paths(run: dt.datetime, step: int, stream: str) -> tuple[str, str]:
     day = run.strftime("%Y%m%d")
     hh = run.strftime("%H")
-    return f"{BASE}/{day}/{hh}z/ifs/0p25/{stream}/{day}{hh}0000-{step}h-{stream}-fc.index"
+    base_rel = f"{day}/{hh}z/ifs/0p25/{stream}/{day}{hh}0000-{step}h-{stream}-fc"
+    return f"{base_rel}.index", f"{base_rel}.grib2"
 
 
-def step_index(run: dt.datetime, step: int, stream: str) -> tuple[str, dict[str, tuple[int, int]]] | None:
-    url = index_url(run, step, stream)
-    try:
-        text = fetch(url).decode()
-    except (urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
-        return None
+def _parse_surface_index(text: str) -> dict[str, tuple[int, int]] | None:
     ranges: dict[str, tuple[int, int]] = {}
     for line in text.splitlines():
         if not line.strip():
@@ -239,7 +457,51 @@ def step_index(run: dt.datetime, step: int, stream: str) -> tuple[str, dict[str,
             ranges[param] = (int(entry["_offset"]), int(entry["_length"]))
     if "tcc" not in ranges:
         return None
-    return url.replace(".index", ".grib2"), ranges
+    return ranges
+
+
+def step_index(
+    run: dt.datetime,
+    step: int,
+    stream: str,
+    probe: bool = False,
+) -> tuple[str, dict[str, tuple[int, int]]] | None:
+    idx_rel, grib_rel = step_rel_paths(run, step, stream)
+    for parse_attempt in range(1 if probe else 2):
+        mirror_name = "unknown"
+        try:
+            mirror_name, raw = fetch_ecmwf_bytes(
+                idx_rel,
+                timeout=20 if probe else 45,
+                waves=1 if probe else 3,
+                retries_per_mirror=2,
+            )
+            ranges = _parse_surface_index(raw.decode("utf-8", errors="replace"))
+        except (
+            FetchError,
+            urllib.error.HTTPError,
+            urllib.error.URLError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+        ):
+            return None
+        except (ValueError, KeyError, TypeError) as exc:
+            _mark_mirror_degraded(mirror_name)
+            print(
+                f"notice: malformed ECMWF index from mirror '{mirror_name}' for {idx_rel} ({exc}); retrying",
+                file=sys.stderr,
+            )
+            if parse_attempt == 0 and not probe:
+                time.sleep(1.5)
+                continue
+            return None
+        if ranges is not None:
+            return grib_rel, ranges
+        if probe:
+            return None
+        _mark_mirror_degraded(mirror_name)
+    return None
 
 
 def newest_complete_run(now: dt.datetime) -> tuple[dt.datetime, str, list[int]]:
@@ -252,7 +514,7 @@ def newest_complete_run(now: dt.datetime) -> tuple[dt.datetime, str, list[int]]:
             last_step = 90 if stream == "scda" else 96
             steps = [s for s in STEPS if s <= last_step]
             # The last step is published last: if it is there, the run is complete.
-            if step_index(run, steps[-1], stream) and step_index(run, steps[0], stream):
+            if step_index(run, steps[-1], stream, probe=True) and step_index(run, steps[0], stream, probe=True):
                 return run, stream, steps
     raise SystemExit("no complete ECMWF run found in the last 48 h")
 
@@ -284,10 +546,36 @@ def decode(grib: bytes) -> np.ndarray:
     return values
 
 
-def fetch_param(grib_url: str, byte_range: tuple[int, int]) -> np.ndarray:
+def fetch_param(grib_rel: str, byte_range: tuple[int, int]) -> np.ndarray:
     offset, length = byte_range
-    grib = fetch(grib_url, {"Range": f"bytes={offset}-{offset + length - 1}"}, timeout=120)
-    return decode(grib)
+    headers = {
+        "Range": f"bytes={offset}-{offset + length - 1}",
+        "Accept-Encoding": "identity",
+    }
+    last_error: Exception | None = None
+    for decode_attempt in range(2):
+        mirror_name, grib = fetch_ecmwf_bytes(
+            grib_rel,
+            headers=headers,
+            timeout=90,
+            expected_length=length,
+            expect_partial=True,
+            waves=3,
+            retries_per_mirror=2,
+        )
+        try:
+            return decode(grib)
+        except Exception as exc:
+            last_error = exc
+            _mark_mirror_degraded(mirror_name)
+            print(
+                f"notice: GRIB decode failed from mirror '{mirror_name}' for {grib_rel} ({exc}); retrying",
+                file=sys.stderr,
+            )
+            if decode_attempt == 0:
+                time.sleep(1.5)
+    assert last_error is not None
+    raise last_error
 
 
 # ---------------------------------------------------------------- Web-Mercator PNG rendering
@@ -711,7 +999,7 @@ def gefs_find_run(now: dt.datetime) -> dt.datetime | None:
             fetch(gefs_idx_url(run, 72), timeout=20)
             fetch(gefs_idx_url(run, 0), timeout=20)
             return run
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+        except (FetchError, urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
             continue
     return None
 
@@ -743,7 +1031,7 @@ def gefs_fetch_aerosols_step(
     idx_u = gefs_idx_url(run, step)
     try:
         lines = fetch(idx_u, timeout=30).decode("utf-8", errors="replace").splitlines()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+    except (FetchError, urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
         return None, None
     grib_u = idx_u[:-4]  # strip .idx
 
@@ -1402,6 +1690,7 @@ def main() -> int:
         [hex_rgba(c, 90 if idx == 0 else 255) for idx, c in enumerate(WIND_HEX)]
     )
 
+    print(f"ECMWF run: {run_iso} ({stream}, {len(steps)} steps)")
     gefs_run = gefs_find_run(now)
     gefs_run_iso = gefs_run.strftime("%Y-%m-%dT%H:%M:%SZ") if gefs_run else None
     gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
@@ -1414,15 +1703,15 @@ def main() -> int:
     frames: list[dict] = []
     step_centres: list[tuple[int, str, list[dict]]] = []
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         for step in steps:
             found = step_index(run, step, stream)
             if not found:
                 raise SystemExit(f"surface index missing for step {step}")
-            grib_url, ranges = found
+            grib_rel, ranges = found
             valid_dt = run + dt.timedelta(hours=step)
             futures = {
-                param: pool.submit(fetch_param, grib_url, brange)
+                param: pool.submit(fetch_param, grib_rel, brange)
                 for param, brange in ranges.items()
             }
             gefs_fut = None
@@ -1627,6 +1916,11 @@ def main() -> int:
                 f"gridC:{os.path.getsize(os.path.join(out, frame['gridC'])) // 1024 if 'gridC' in frame else 0}KB "
                 f"msl:{len(step_centres[-1][2]) if step_centres else 0} centres"
             )
+
+    with _MIRROR_STATE_LOCK:
+        mirror_summary = " ".join(f"{name}={count}" for name, count in _MIRROR_HITS.items())
+        failovers = _MIRROR_FAILOVERS
+    print(f"ECMWF mirror stats: {mirror_summary} failovers={failovers}")
 
     # Copy step 6 rain PNG to step 0 if step 0 was dry (tp(0) == 0).
     if len(frames) >= 3 and "rain" in frames[0] and "rain" in frames[2]:
