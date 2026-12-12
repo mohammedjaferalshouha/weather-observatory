@@ -479,15 +479,41 @@ const MapLegendCard = ({
 // Just inside ±180°: MapLibre 5 throws on setMaxBounds with exactly ±180.
 const WORLD_BOUNDS: [[number, number], [number, number]] = [[-179.99, -84.9], [179.99, 84.9]];
 let globeActive = false;
-function globeFitZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
+/**
+ * Exact closed-form perspective inverse for MapLibre GL 5 Globe projection:
+ * returns the zoom level whose projected 3D sphere diameter equals `diameterFraction * min(w, h)`.
+ */
+function globeZoomForDiameter(
+  map: { getContainer: () => HTMLElement } | null | undefined,
+  diameterFraction: number
+): number {
   const box = map?.getContainer();
-  const side = Math.min(box?.clientWidth || 800, box?.clientHeight || 600);
-  const lat = Math.min(60, Math.abs(map?.getCenter?.().lat ?? 25));
-  const k = 1 / Math.cos((lat * Math.PI) / 180);
-  return Math.min(3, Math.max(1.55, Math.log2((0.88 * k * side * Math.PI) / 512)));
+  const w = box?.clientWidth || 800;
+  const h = box?.clientHeight || 600;
+  const side = Math.min(w, h);
+  const cam = 1.5 * h;
+  const u = (0.5 * diameterFraction * side) / cam;
+  const e = cam * u * (u + Math.sqrt(1 + u * u));
+  // Reference latitude 23° (cos ≈ 0.92) keeps globe ~74–86% of viewport across all latitudes.
+  const z = Math.log2((2 * Math.PI * e * 0.92) / 512);
+  return Number(Math.min(3, Math.max(0.55, z)).toFixed(3));
+}
+function globeFitZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
+  return globeZoomForDiameter(map, 0.84);
 }
 function globeMinZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
-  return Math.max(1.42, globeFitZoom(map) - 0.16);
+  return globeZoomForDiameter(map, 0.76);
+}
+function applyGlobeZoomConstraint(map: MapLibreMap) {
+  const minZ = globeMinZoom(map);
+  map.setMinZoom(minZ);
+  // Workaround for MapLibre GL 5 InterpolatedTransform bug where setMinZoom is not forwarded to
+  // VerticalPerspectiveTransform.defaultConstrain: enforce exact minZ via public setTransformConstrain.
+  map.setTransformConstrain((lngLat, zoom) => ({
+    center: lngLat,
+    zoom: Math.max(minZ, Math.min(map.getMaxZoom(), zoom))
+  }));
+  return minZ;
 }
 function fitWorldZoom(map: { getContainer: () => HTMLElement; setMinZoom: (zoom: number) => unknown }) {
   if (globeActive) return;
@@ -1263,8 +1289,7 @@ export default function WeatherMap({
           map?.resize();
           if (map) fitWorldZoom(map);
           if (map && globeActive) {
-            const minZ = globeMinZoom(map);
-            map.setMinZoom(minZ);
+            const minZ = applyGlobeZoomConstraint(map);
             if (map.getZoom() < minZ) map.jumpTo({ zoom: minZ });
           }
         });
@@ -2407,9 +2432,10 @@ export default function WeatherMap({
     if (projection === 'globe') {
       map.setMaxBounds(null);
       const fit = globeFitZoom(map);
-      map.setMinZoom(globeMinZoom(map));
+      applyGlobeZoomConstraint(map);
       if (map.getZoom() < fit - 0.05) map.easeTo({ zoom: fit, duration: 400 });
     } else {
+      map.setTransformConstrain(undefined);
       map.setMaxBounds(WORLD_BOUNDS);
       fitWorldZoom(map);
     }

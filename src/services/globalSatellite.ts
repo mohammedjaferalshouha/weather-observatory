@@ -768,12 +768,28 @@ export async function renderSatelliteTile(
   const latN = latOf(0);
   const latS = latOf(size);
 
-  const wanted = satellitesInBox(
+  const baseWanted = satellitesInBox(
     lonW,
     Math.max(-85, latS),
     lonE,
     Math.min(85, latN),
   ).filter((key) => times[key]);
+  // For Water Vapor (Air Mass), also include any overlapping geostationary neighbor whose disc
+  // covers this tile so NASA GIBS GOES-West/East transparent tropical-green dropouts seamlessly
+  // pull real live Air Mass data from neighboring satellites first.
+  const wanted: SatKey[] = channel === "wv"
+    ? ORDER.filter((key) => {
+        if (!times[key]) return false;
+        if (baseWanted.includes(key)) return true;
+        const satLon = SATELLITES[key].lon;
+        const tileCenterLon = (lonW + lonE) / 2;
+        const halfSpan = (lonE - lonW) / 2;
+        const lonDist = Math.max(0, Math.abs(wrap(tileCenterLon - satLon)) - halfSpan);
+        const latDist = latS <= 0 && latN >= 0 ? 0 : Math.min(Math.abs(latS), Math.abs(latN));
+        const minAng = Math.acos(Math.max(-1, Math.min(1, Math.cos(latDist * DEG) * Math.cos(lonDist * DEG)))) / DEG;
+        return minAng < LIMB_ZERO;
+      })
+    : baseWanted;
   const out = new OffscreenCanvas(size, size);
   const outContext = out.getContext("2d");
   if (!outContext) throw new Error("CANVAS");
@@ -812,7 +828,8 @@ export async function renderSatelliteTile(
           }
         } else if (channel === "wv") {
           // WMO Standard Air Mass Water-Vapor RGB across ALL 5 geostationary satellites worldwide!
-          // Identical physical recipe (WV6.2 - WV7.3 / IR9.7 - IR10.8 / WV6.2) -> zero seam jumps & 100% global coverage.
+          // JMA Himawari ARM/ETC has 0% holes; for GOES-West/East we also fetch opaque Band13 IR
+          // to seamlessly patch NASA GIBS's transparent tropical-green PNG dropouts inside the disc.
           if (key === "mtg") {
             const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_fes:rgb_airmass", bbox, size, t));
             sources.mtg = { day: pixels(await loadFirst(urls, signal), size) };
@@ -820,14 +837,19 @@ export async function renderSatelliteTile(
             const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t));
             sources.iodc = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "himawari") {
-            let wvPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size);
+            let wvPx = pixels(await himawariCanvas("ARM/ETC", z, x, y, size, time, signal), size);
             if (!wvPx) {
-              wvPx = pixels(await himawariCanvas("ARM/ETC", z, x, y, size, time, signal), size);
+              wvPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size);
             }
             sources.himawari = { day: wvPx };
           } else {
+            const [am, ir] = await Promise.all([
+              gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"),
+              gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir").catch(() => null),
+            ]);
             sources[key] = {
-              day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"), size),
+              day: pixels(am, size),
+              night: pixels(ir, size),
             };
           }
         } else if (key === "mtg") {
@@ -973,6 +995,7 @@ export async function renderSatelliteTile(
       let g = 0;
       let b = 0;
       let alpha = 0;
+      let maxLimbAlpha = 0;
       let irCloudSum = 0;
       let irWeight = 0;
       let sunSum = 0;
@@ -996,6 +1019,7 @@ export async function renderSatelliteTile(
           const day = source.day;
           pa = day[o + 3];
           if (pa === 0) continue;
+          if (key === "himawari" && day[o] + day[o + 1] + day[o + 2] <= 6) continue;
           // Unified WMO Air Mass Water-Vapor RGB across all 5 geostationary satellites.
           pr = day[o];
           pg = day[o + 1];
@@ -1068,9 +1092,13 @@ export async function renderSatelliteTile(
         g += pg * w;
         b += pb * w;
         alpha += w;
+        const satLimb = limbAlpha(angles[index[key]]) * (pa / 255);
+        if (satLimb > maxLimbAlpha) maxLimbAlpha = satLimb;
       }
       // Fallback if the nominal seam-owner satellite had a transparent/missing sub-tile pixel:
-      // seamlessly fill from the nearest other loaded satellite that sees this pixel (zero ocean gaps!).
+      // 1) Pull real live pixels from the nearest overlapping satellite (e.g. GOES-East / Himawari).
+      // 2) For GOES Air Mass NASA GIBS tropical-green PNG dropouts inside the Earth disc, fill using
+      //    real live GOES Band13 IR cloud structure tinted in WMO Air Mass tropical green (0% gaps!).
       if (alpha <= 0.002) {
         let fbBestAng = LIMB_ZERO;
         let fbKey: SatKey | null = null;
@@ -1093,10 +1121,25 @@ export async function renderSatelliteTile(
             if (channel === "ir") {
               const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
               const [irR, irG, irB] = colorizeIrPixel(lum);
-              r = irR * w; g = irG * w; b = irB * w; alpha = w;
+              r = irR * w; g = irG * w; b = irB * w; alpha = w; maxLimbAlpha = w;
             } else {
-              r = day[o] * w; g = day[o + 1] * w; b = day[o + 2] * w; alpha = w;
+              r = day[o] * w; g = day[o + 1] * w; b = day[o + 2] * w; alpha = w; maxLimbAlpha = w;
             }
+          }
+        } else if (channel === "wv" && best >= 0 && angles[best] < LIMB_ZERO) {
+          const bestKey = ORDER[best];
+          const irPx = sources[bestKey]?.night;
+          const w = limbAlpha(angles[best]);
+          if (w > 0.002) {
+            const irLum = irPx && irPx[o + 3] > 0
+              ? 0.299 * irPx[o] + 0.587 * irPx[o + 1] + 0.114 * irPx[o + 2]
+              : 70;
+            const cloud = clamp01((irLum - 110) / 135);
+            const warmLift = clamp01((irLum - 55) / 70);
+            const fr = 24 + warmLift * 28 + cloud * 185;
+            const fg = 104 + warmLift * 30 + cloud * 108;
+            const fb = 18 + warmLift * 14 + cloud * 202;
+            r = fr * w; g = fg * w; b = fb * w; alpha = w; maxLimbAlpha = w;
           }
         }
       }
@@ -1117,7 +1160,7 @@ export async function renderSatelliteTile(
           cloudBase = Math.max(cloudBase, blue * clamp01((-3 - sun) / 5));
         }
         if (irWeight > 0.001) cloudBase = Math.max(cloudBase, irCloudSum / irWeight);
-        const cloud = cloudBase * Math.min(1, alpha);
+        const cloud = cloudBase * Math.min(1, Math.max(alpha, maxLimbAlpha));
         if (cloud < 0.12) continue;
         // Same palette as the forecast cloud layer: light grey → dark slate for thick cloud.
         data[o] = 200 - 110 * cloud;
@@ -1129,7 +1172,7 @@ export async function renderSatelliteTile(
       data[o] = r / alpha;
       data[o + 1] = g / alpha;
       data[o + 2] = b / alpha;
-      data[o + 3] = Math.min(1, alpha) * 255;
+      data[o + 3] = Math.min(1, Math.max(alpha, maxLimbAlpha)) * 255;
     }
   }
   outContext.putImageData(image, 0, 0);
@@ -1286,6 +1329,7 @@ export async function renderMultiSatProductTile(
       let g = 0;
       let b = 0;
       let aSum = 0;
+      let maxDiscAlpha = 0;
       for (let i = 0; i < loaded.length; i += 1) {
         const w = weights[i];
         if (w <= 0.001) continue;
@@ -1299,6 +1343,8 @@ export async function renderMultiSatProductTile(
         g += src[o + 1] * pw;
         b += src[o + 2] * pw;
         aSum += pw;
+        const da = discFade(angles[i]) * (pa / 255);
+        if (da > maxDiscAlpha) maxDiscAlpha = da;
       }
       // Fallback to nearest loaded satellite with an opaque pixel if the seam owner had a missing sub-tile.
       if (aSum <= 0.002) {
@@ -1321,6 +1367,7 @@ export async function renderMultiSatProductTile(
             g = src[o + 1] * pw;
             b = src[o + 2] * pw;
             aSum = pw;
+            maxDiscAlpha = pw;
           }
         }
       }
@@ -1328,7 +1375,7 @@ export async function renderMultiSatProductTile(
       data[o] = r / aSum;
       data[o + 1] = g / aSum;
       data[o + 2] = b / aSum;
-      data[o + 3] = Math.min(1, aSum) * 255;
+      data[o + 3] = Math.min(1, Math.max(aSum, maxDiscAlpha)) * 255;
     }
   }
   outCtx.putImageData(img, 0, 0);
