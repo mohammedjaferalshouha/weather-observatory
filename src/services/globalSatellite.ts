@@ -1100,7 +1100,10 @@ export async function renderSatelliteTile(
       // 2) For GOES Air Mass NASA GIBS tropical-green PNG dropouts inside the Earth disc, fill using
       //    real live GOES Band13 IR cloud structure tinted in WMO Air Mass tropical green (0% gaps!).
       if (alpha <= 0.002) {
-        let fbBestAng = LIMB_ZERO;
+        // On Air Mass WV, don't pull extreme grazing-angle (>50°) limb pixels from a distant
+        // neighbor (whose long atmospheric path shifts green → purple); prefer same-satellite IR fill.
+        const maxFbAng = channel === "wv" ? 50 : LIMB_ZERO;
+        let fbBestAng = maxFbAng;
         let fbKey: SatKey | null = null;
         for (const key of wanted) {
           const i = index[key];

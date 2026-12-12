@@ -646,6 +646,7 @@ export default function WeatherMap({
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
   const prevSatChannelRef = useRef<SatChannel>('geocolour');
+  const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
   const onLocationSelectRef = useRef(onLocationSelect);
@@ -2427,17 +2428,39 @@ export default function WeatherMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    const shouldFly = projectionFlyPendingRef.current;
+    projectionFlyPendingRef.current = false;
+    map.stop();
     map.setProjection({ type: projection === 'globe' ? 'globe' : 'mercator' });
     globeActive = projection === 'globe';
     if (projection === 'globe') {
       map.setMaxBounds(null);
       const fit = globeFitZoom(map);
       applyGlobeZoomConstraint(map);
-      if (map.getZoom() < fit - 0.05) map.easeTo({ zoom: fit, duration: 400 });
+      if (shouldFly) {
+        map.flyTo({
+          center: [location.lon, location.lat],
+          zoom: fit,
+          pitch: 0,
+          bearing: 0,
+          duration: 750
+        });
+      } else if (map.getZoom() < fit - 0.05) {
+        map.easeTo({ zoom: fit, duration: 400 });
+      }
     } else {
       map.setTransformConstrain(undefined);
       map.setMaxBounds(WORLD_BOUNDS);
       fitWorldZoom(map);
+      if (shouldFly) {
+        map.flyTo({
+          center: [location.lon, location.lat],
+          zoom: 5,
+          pitch: 0,
+          bearing: 0,
+          duration: 750
+        });
+      }
     }
   }, [mapReady, projection]);
 
@@ -3481,16 +3504,23 @@ export default function WeatherMap({
   }, [futureHours]);
 
   const changeProjection = (mode: ProjectionMode) => {
-    setProjection(mode);
     setPendingLocation(null);
     if (isCompactMapViewport()) setLayersOpen(false);
-    mapRef.current?.flyTo({
-      center: [location.lon, location.lat],
-      zoom: mode === 'globe' ? globeFitZoom(mapRef.current) : 5,
-      pitch: 0,
-      bearing: 0,
-      duration: 900
-    });
+    if (mode === projection) {
+      const map = mapRef.current;
+      if (map) {
+        map.flyTo({
+          center: [location.lon, location.lat],
+          zoom: mode === 'globe' ? globeFitZoom(map) : 5,
+          pitch: 0,
+          bearing: 0,
+          duration: 750
+        });
+      }
+      return;
+    }
+    projectionFlyPendingRef.current = true;
+    setProjection(mode);
   };
 
   const confirmPendingLocation = () => {
