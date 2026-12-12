@@ -4599,9 +4599,17 @@ body.map-css-fullscreen main {
   gap: 8px;
 }
 
+.timeline-slider-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
 .map-timeline input {
-  min-width: 90px;
-  flex: 1 1 130px;
+  min-width: 72px;
+  flex: 1 1 110px;
   accent-color: #65ddff;
   cursor: pointer;
 }
@@ -6229,6 +6237,17 @@ footer > p {
   .map-timeline button {
     min-height: 32px;
     padding: 4px 7px;
+  }
+
+  .map-timeline .timeline-slider-group {
+    min-width: 0;
+    flex: 1 1 0;
+    gap: 4px;
+  }
+
+  .map-timeline input {
+    min-width: 48px;
+    flex: 1 1 0;
   }
 
   .map-timeline .timeline-step-nav {

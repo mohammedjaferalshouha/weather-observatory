@@ -135,9 +135,10 @@ async function estimateTileFlow(
 async function renderNowcastTile(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
   const match = url.match(/^rvnowcast:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
   if (!match) return emptyPng();
-  const z = match[1];
-  const x = match[2];
-  const y = match[3];
+  const z = Number(match[1]);
+  const x = Number(match[2]);
+  const y = Number(match[3]);
+  const n = 2 ** z;
   const q = new URLSearchParams(match[4]);
   const host = q.get('host') ?? '';
   const currPath = q.get('curr') ?? '';
@@ -145,8 +146,12 @@ async function renderNowcastTile(url: string, signal: AbortSignal): Promise<Arra
   const step = Math.max(1, Math.min(6, Number(q.get('step') ?? '1')));
   if (!host || !currPath) return emptyPng();
 
-  const currUrl = `${host}${currPath}/256/${z}/${x}/${y}/2/1_1.png`;
-  const prevUrl = prevPath ? `${host}${prevPath}/256/${z}/${x}/${y}/2/1_1.png` : '';
+  const tileUrlAt = (path: string, tx: number, ty: number) => {
+    const wx = ((tx % n) + n) % n;
+    return `${host}${path}/256/${z}/${wx}/${ty}/2/1_1.png`;
+  };
+  const currUrl = tileUrlAt(currPath, x, y);
+  const prevUrl = prevPath ? tileUrlAt(prevPath, x, y) : '';
   const [currBuf, prevBuf] = await Promise.all([
     fetchCachedTile(currUrl, signal).catch(() => null),
     prevUrl ? fetchCachedTile(prevUrl, signal).catch(() => null) : Promise.resolve(null)
@@ -161,17 +166,44 @@ async function renderNowcastTile(url: string, signal: AbortSignal): Promise<Arra
     dy = flow.dy * step;
   }
 
-  const bitmap = await createImageBitmap(new Blob([currBuf], { type: 'image/png' }));
+  // Pull upstream neighbor tiles (almost always already in tileBlobCache) so advection never cuts off at tile edges!
+  const sx = dx > 0 ? -1 : dx < 0 ? 1 : 0;
+  const sy = dy > 0 ? -1 : dy < 0 ? 1 : 0;
+  const neighborOffsets: Array<[number, number]> = [];
+  if (sx !== 0) neighborOffsets.push([sx, 0]);
+  if (sy !== 0) neighborOffsets.push([0, sy]);
+  if (sx !== 0 && sy !== 0) neighborOffsets.push([sx, sy]);
+
+  const neighborBufs = await Promise.all(
+    neighborOffsets.map(async ([ox, oy]) => {
+      const ny = y + oy;
+      if (ny < 0 || ny >= n) return { ox, oy, buf: null as ArrayBuffer | null };
+      const u = tileUrlAt(currPath, x + ox, ny);
+      const cached = tileBlobCache.get(u);
+      const buf = cached ? cached.slice(0) : await fetchCachedTile(u, signal).catch(() => null);
+      return { ox, oy, buf };
+    })
+  );
+
   const canvas = new OffscreenCanvas(256, 256);
   const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    bitmap.close();
-    return currBuf;
-  }
+  if (!ctx) return currBuf;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   // Slight atmospheric decay & smoothing for later nowcast steps (+10..+60 min).
   ctx.globalAlpha = Math.max(0.58, 1 - step * 0.065);
-  ctx.drawImage(bitmap, dx, dy, 256, 256);
-  bitmap.close();
+
+  const drawBuf = async (buf: ArrayBuffer | null, offsetX: number, offsetY: number) => {
+    if (!buf) return;
+    const bmp = await createImageBitmap(new Blob([buf], { type: 'image/png' }));
+    ctx.drawImage(bmp, offsetX, offsetY, 256, 256);
+    bmp.close();
+  };
+
+  await drawBuf(currBuf, dx, dy);
+  for (const nb of neighborBufs) {
+    await drawBuf(nb.buf, dx + nb.ox * 256, dy + nb.oy * 256);
+  }
   return await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
 }
 
@@ -196,13 +228,19 @@ export function buildRadarCoverageMaskDataUrl(
 ): string {
   const existing = maskUrlCache.get(coverage);
   if (existing) return existing;
-  const width = 1440;
-  const height = 720;
+  const width = 2048;
+  const height = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
+
+  const punchCanvas = document.createElement('canvas');
+  punchCanvas.width = width;
+  punchCanvas.height = height;
+  const pCtx = punchCanvas.getContext('2d');
+  if (!pCtx) return '';
 
   const mercY = (lat: number) => {
     const clamped = Math.max(-maxLat, Math.min(maxLat, lat));
@@ -216,9 +254,8 @@ export function buildRadarCoverageMaskDataUrl(
   ctx.fillStyle = 'rgba(5, 14, 28, 0.44)';
   ctx.fillRect(0, 0, width, height);
 
-  // Punch clear windows wherever real ground weather radars cover the area.
-  ctx.globalCompositeOperation = 'destination-out';
-  ctx.fillStyle = '#000000';
+  // Draw radar coverage polygons onto a separate canvas, then blur lightly for silky-smooth anti-aliased edges.
+  pCtx.fillStyle = '#000000';
 
   const drawRing = (ring: number[][]) => {
     if (ring.length < 3) return;
@@ -232,20 +269,20 @@ export function buildRadarCoverageMaskDataUrl(
     }
     const shifts = crossesDateLine ? [-360, 0, 360] : [0];
     for (const shift of shifts) {
-      ctx.beginPath();
+      pCtx.beginPath();
       let prevLon = ring[0][0];
       let unwrap = prevLon;
-      ctx.moveTo(toX(unwrap + shift), toY(ring[0][1]));
+      pCtx.moveTo(toX(unwrap + shift), toY(ring[0][1]));
       for (let i = 1; i < ring.length; i += 1) {
         let lon = ring[i][0];
         if (lon - prevLon > 180) lon -= 360;
         else if (lon - prevLon < -180) lon += 360;
         prevLon = lon;
         unwrap = lon;
-        ctx.lineTo(toX(unwrap + shift), toY(ring[i][1]));
+        pCtx.lineTo(toX(unwrap + shift), toY(ring[i][1]));
       }
-      ctx.closePath();
-      ctx.fill();
+      pCtx.closePath();
+      pCtx.fill();
     }
   };
 
@@ -260,6 +297,12 @@ export function buildRadarCoverageMaskDataUrl(
       }
     }
   }
+
+  // Punch soft-feathered clear windows wherever real ground weather radars cover the area.
+  ctx.globalCompositeOperation = 'destination-out';
+  if ('filter' in ctx) ctx.filter = 'blur(3px)';
+  ctx.drawImage(punchCanvas, 0, 0);
+  if ('filter' in ctx) ctx.filter = 'none';
 
   const dataUrl = canvas.toDataURL('image/png');
   maskUrlCache.set(coverage, dataUrl);

@@ -179,8 +179,8 @@ export function singleSourceNotice(
   if (kind === 'uv') return { ar: 'مؤشر الأشعة الساعي يتغير حسب زاوية الشمس والغيوم (صفر ليلًا)', en: 'Hourly UV adjusts by solar elevation and cloud cover (0 at night)' };
   if (kind === 'dustGlobal') return { ar: 'توقع الغبار الصحراوي العالمي من NOAA GEFS-Aerosols (دقة 0.25°)', en: 'Global mineral dust forecast from NOAA GEFS-Aerosols (0.25°)' };
   if (kind === 'aerosolGlobal') return { ar: 'توقع إجمالي الهباء الجوي (غبار ودخان وملوثات) من NOAA GEFS-Aerosols (دقة 0.25°)', en: 'Global total aerosol forecast (dust, smoke, haze) from NOAA GEFS-Aerosols (0.25°)' };
-  if (kind === 'dust') return { ar: 'رصد حيّ للغبار من القمر الصناعي Meteosat-12 (لا يتغير مع زر النموذج)', en: 'Live satellite dust observation from Meteosat-12 (independent of model)' };
-  if (kind === 'fogObserved') return { ar: 'رصد حيّ للضباب والسحب المنخفضة من القمر الصناعي Meteosat-12', en: 'Live satellite fog and low cloud observation from Meteosat-12' };
+  if (kind === 'dust') return { ar: 'رصد حيّ عالمي للغبار عبر الأقمار الصناعية الخمسة (لا يتغير مع زر النموذج)', en: 'Global live 5-satellite Dust RGB observation (independent of model)' };
+  if (kind === 'fogObserved') return { ar: 'رصد حيّ للضباب والسحب المنخفضة عبر قمري Meteosat-12 وMeteosat-9', en: 'Live satellite fog and low cloud observation from Meteosat-12 & Meteosat-9' };
   if (kind === 'fogForecast') return { ar: 'توقع الضباب ومدى الرؤية السطحية من NOAA GFS (دقة 0.25°)', en: 'Surface visibility and fog forecast from NOAA GFS (0.25°)' };
   if (kind === 'satellite') return { ar: 'صور حقيقية من الأقمار الصناعية الثابتة (حركة آخر ساعتين)', en: 'Real geostationary satellite imagery (2-hour loop)' };
   if (kind === 'polarSatellite') return { ar: 'صور يومية من القمر القطبي (ناسا VIIRS)، وتغطي القطبين والعالم', en: 'Daily polar-orbiting imagery (NASA VIIRS) covering both poles and the globe' };
@@ -192,27 +192,34 @@ export function singleSourceNotice(
 
 // ---------------------------------------------------------------- colours & legends
 
-/** Discrete colour stops built from a legend's bands (first band = below the first threshold). */
-function stopsFromBands(bands: LegendBand[], thresholds: number[], transparentFirst = false): ColourStop[] {
-  const stops: ColourStop[] = [{ value: -1e9, color: transparentFirst ? [0, 0, 0, 0] : parseColour(bands[0].color) }];
-  thresholds.forEach((value, k) => stops.push({ value, color: parseColour(bands[k + 1].color) }));
-  return stops;
+/** Smooth continuous colour stops (matching globalFieldShader ramps, zero hard bands). */
+function smoothStops(entries: Array<[number, string, number?]>): ColourStop[] {
+  return entries.map(([value, hex, alpha]) => {
+    const c = parseColour(hex);
+    return { value, color: [c[0], c[1], c[2], alpha ?? c[3]] };
+  });
 }
 
-export const temperatureStops = stopsFromBands(
-  temperatureLegend.bands ?? [],
-  [-60, -55, -50, -45, -40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40]
-);
-export const precipitationStops = stopsFromBands(
-  precipitationLegend.bands ?? [],
-  [0.1, 0.3, 0.7, 1.5, 3.5, 7, 12, 18, 25, 35, 50, 70, 90, 125, 200, 300],
-  true
-);
-export const humidityStops = stopsFromBands(
-  humidityLegend.bands ?? [],
-  [15, 30, 45, 60, 70, 80, 90, 95],
-  true
-);
+export const temperatureStops: ColourStop[] = smoothStops([
+  [-62.5, '#FFF7F3'], [-57.5, '#FDE0DD'], [-52.5, '#FCC5C0'], [-47.5, '#FA9FB5'],
+  [-42.5, '#F768A1'], [-37.5, '#DD3497'], [-32.5, '#AE017E'], [-27.5, '#7A0177'],
+  [-22.5, '#680099'], [-17.5, '#0570B0'], [-12.5, '#74A9CF'], [-7.5, '#BDC9E1'],
+  [-2.5, '#EDF8FB'], [2.5, '#C7E9B4'], [7.5, '#FFFFB2'], [12.5, '#FED976'],
+  [17.5, '#FEB24C'], [22.5, '#FD8D3C'], [27.5, '#FC4E2A'], [32.5, '#E31A1C'],
+  [37.5, '#B10026'], [45.0, '#4D0000']
+]);
+export const precipitationStops: ColourStop[] = smoothStops([
+  [0.05, '#D9F99D', 0], [0.1, '#D9F99D', 155], [0.3, '#BEF264', 235],
+  [0.75, '#86EFAC'], [1.5, '#22C55E'], [3.5, '#16A34A'], [7.5, '#84CC16'],
+  [12.5, '#FACC15'], [17.5, '#F59E0B'], [25.0, '#EA580C'], [35.0, '#EF4444'],
+  [50.0, '#DC2626'], [70.0, '#E11D48'], [90.0, '#C026D3'], [125.0, '#9333EA'],
+  [200.0, '#E9D5FF'], [300.0, '#FFFFFF']
+]);
+export const humidityStops: ColourStop[] = smoothStops([
+  [10.0, '#FFFF4D', 0], [15.0, '#FFFF4D', 130], [22.5, '#FFFF4D'],
+  [37.5, '#FFFF99'], [52.5, '#FFFFCC'], [65.0, '#FFFFE6'], [75.0, '#CBFFCC'],
+  [85.0, '#66DC81'], [92.5, '#00BF00'], [97.5, '#009900'], [100.0, '#007801']
+]);
 
 const windColours = ['#B8E3FF', '#7CC6F2', '#39A8D9', '#2BB673', '#F2D13A', '#F29A2E', '#E8552B', '#C7182F', '#8E1B6E'];
 const windThresholds = [5, 10, 15, 20, 25, 30, 40, 50];
@@ -220,10 +227,11 @@ export const windBands: LegendBand[] = windColours.map((color, k) => ({
   color,
   label: k === 0 ? '< 5' : k === windColours.length - 1 ? '> 50' : `${windThresholds[k - 1]} – ${windThresholds[k]}`
 }));
-// Calm (< 5 kn) is drawn faint, so a quiet day does not wash the whole map blue and the
-// land, sea and borders stay readable (seen 1 Dec 2026 at 1920 px).
-export const windStops = stopsFromBands(windBands, windThresholds)
-  .map((stop, k) => (k === 0 ? { ...stop, color: [stop.color[0], stop.color[1], stop.color[2], 90] as [number, number, number, number] } : stop));
+export const windStops: ColourStop[] = smoothStops([
+  [0.0, '#B8E3FF', 55], [4.0, '#B8E3FF', 105], [7.5, '#7CC6F2', 215],
+  [12.5, '#39A8D9'], [17.5, '#2BB673'], [22.5, '#F2D13A'], [27.5, '#F29A2E'],
+  [35.0, '#E8552B'], [45.0, '#C7182F'], [60.0, '#8E1B6E']
+]);
 /** MapLibre `step` expression stops for the arrow colours (same colours as the legend). */
 export const windColourExpression = ['step', ['get', 'kn'], windColours[0], ...windThresholds.flatMap((value, k) => [value, windColours[k + 1]])];
 

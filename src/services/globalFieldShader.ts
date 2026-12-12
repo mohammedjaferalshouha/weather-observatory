@@ -576,53 +576,51 @@ void main() {
 
   float u;
   if (u_categorical > 0.5) {
-    // Smooth 4-corner per-category Hermite weight blending: eliminates blocky nearest-neighbor
-    // squares and polar starburst while preventing false intermediate categories at edges.
+    // 16-tap (4x4) cubic B-spline per-category kernel: strictly non-negative weights summing to 1.0,
+    // C2-smooth isotropic organic contours at any zoom level (including deep zoom & poles) with zero
+    // blocky squares, zero diamonds, and zero false intermediate categories across rain/snow borders.
     float j0 = floor(fx);
     float i0 = floor(fy);
-    float dx = fx - j0;
-    float dy = fy - i0;
-    float sx = dx * dx * (3.0 - 2.0 * dx);
-    float sy = dy * dy * (3.0 - 2.0 * dy);
-    float w00 = (1.0 - sx) * (1.0 - sy);
-    float w10 = sx * (1.0 - sy);
-    float w01 = (1.0 - sx) * sy;
-    float w11 = sx * sy;
+    float tx = fx - j0;
+    float ty = fy - i0;
+    float tx2 = tx * tx;
+    float tx3 = tx2 * tx;
+    float ty2 = ty * ty;
+    float ty3 = ty2 * ty;
+    float omx = 1.0 - tx;
+    float omy = 1.0 - ty;
+
+    float wx0 = (omx * omx * omx) / 6.0;
+    float wx1 = (3.0 * tx3 - 6.0 * tx2 + 4.0) / 6.0;
+    float wx2 = (-3.0 * tx3 + 3.0 * tx2 + 3.0 * tx + 1.0) / 6.0;
+    float wx3 = tx3 / 6.0;
+
+    float wy0 = (omy * omy * omy) / 6.0;
+    float wy1 = (3.0 * ty3 - 6.0 * ty2 + 4.0) / 6.0;
+    float wy2 = (-3.0 * ty3 + 3.0 * ty2 + 3.0 * ty + 1.0) / 6.0;
+    float wy3 = ty3 / 6.0;
 
     vec3 rgbSum = vec3(0.0);
     float alphaSum = 0.0;
     float wPrecip = 0.0;
 
-    float c00 = floor(sampleCh(j0, i0) * 255.0 / 40.0 + 0.5);
-    if (c00 >= 0.5) {
-      vec4 col00 = SAMPLE_TEX(u_lut, vec2((c00 * 40.0 + 0.5) / 256.0, 0.5));
-      rgbSum += col00.rgb * w00;
-      alphaSum += col00.a * w00;
-      wPrecip += w00;
-    }
-    float c10 = floor(sampleCh(j0 + 1.0, i0) * 255.0 / 40.0 + 0.5);
-    if (c10 >= 0.5) {
-      vec4 col10 = SAMPLE_TEX(u_lut, vec2((c10 * 40.0 + 0.5) / 256.0, 0.5));
-      rgbSum += col10.rgb * w10;
-      alphaSum += col10.a * w10;
-      wPrecip += w10;
-    }
-    float c01 = floor(sampleCh(j0, i0 + 1.0) * 255.0 / 40.0 + 0.5);
-    if (c01 >= 0.5) {
-      vec4 col01 = SAMPLE_TEX(u_lut, vec2((c01 * 40.0 + 0.5) / 256.0, 0.5));
-      rgbSum += col01.rgb * w01;
-      alphaSum += col01.a * w01;
-      wPrecip += w01;
-    }
-    float c11 = floor(sampleCh(j0 + 1.0, i0 + 1.0) * 255.0 / 40.0 + 0.5);
-    if (c11 >= 0.5) {
-      vec4 col11 = SAMPLE_TEX(u_lut, vec2((c11 * 40.0 + 0.5) / 256.0, 0.5));
-      rgbSum += col11.rgb * w11;
-      alphaSum += col11.a * w11;
-      wPrecip += w11;
+    for (int ry = 0; ry < 4; ry += 1) {
+      float wy = (ry == 0) ? wy0 : (ry == 1) ? wy1 : (ry == 2) ? wy2 : wy3;
+      float rowIdx = i0 + float(ry - 1);
+      for (int rx = 0; rx < 4; rx += 1) {
+        float wx = (rx == 0) ? wx0 : (rx == 1) ? wx1 : (rx == 2) ? wx2 : wx3;
+        float w = wx * wy;
+        float cat = floor(sampleCh(j0 + float(rx - 1), rowIdx) * 255.0 / 40.0 + 0.5);
+        if (cat >= 0.5) {
+          vec4 colTap = SAMPLE_TEX(u_lut, vec2((cat * 40.0 + 0.5) / 256.0, 0.5));
+          rgbSum += colTap.rgb * w;
+          alphaSum += colTap.a * w;
+          wPrecip += w;
+        }
+      }
     }
 
-    float edge = smoothstep(0.24, 0.56, wPrecip);
+    float edge = smoothstep(0.18, 0.48, wPrecip);
     if (wPrecip <= 0.001 || edge <= 0.002) {
       discard;
     }

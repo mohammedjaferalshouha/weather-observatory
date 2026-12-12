@@ -253,10 +253,10 @@ function bicubicSample(field: number[][], i0: number, j0: number, di: number, dj
  * source: bilinear interpolation, rows resampled in Web-Mercator so it lines up.
  * `discrete` = colour bands exactly like the legend (no blending between bands).
  */
-export function renderFieldImage(grid: RegionalGrid, field: number[][], stops: ColourStop[], discrete = false) {
-  // Banded fields (rain) get a finer image so band edges stay smooth at Levant zoom.
-  const width = discrete ? 1080 : 720;
-  const height = discrete ? 840 : 560;
+export function renderFieldImage(grid: RegionalGrid, field: number[][], stops: ColourStop[], discrete = false, smoothPx = 4) {
+  // Always use high-res canvas + clamped bicubic interpolation so GEM/JMA look smoothly blended at every zoom.
+  const width = 1080;
+  const height = 840;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -286,10 +286,7 @@ export function renderFieldImage(grid: RegionalGrid, field: number[][], stops: C
       const fj = (lon - GRID_DOMAIN.lonMin) / GRID_DOMAIN.step;
       const j0 = Math.min(grid.lons.length - 2, Math.max(0, Math.floor(fj)));
       const dj = Math.min(1, Math.max(0, fj - j0));
-      const v = discrete
-        ? bicubicSample(field, i0, j0, di, dj)
-        : field[i0][j0] * (1 - di) * (1 - dj) + field[i0][j0 + 1] * (1 - di) * dj
-          + field[i0 + 1][j0] * di * (1 - dj) + field[i0 + 1][j0 + 1] * di * dj;
+      const v = bicubicSample(field, i0, j0, di, dj);
       const [r, g, b, a] = colour(v);
       // Soft edge: the grid covers the Middle East only; fade the last ~2° so the edge of the
       // drawn area does not look like a broken, hard-cut layer (seen 1 Dec 2026 at 1920 px).
@@ -300,17 +297,15 @@ export function renderFieldImage(grid: RegionalGrid, field: number[][], stops: C
     }
   }
   context.putImageData(image, 0, 0);
-  // Continuous fields (clouds) from a 1.5° grid showed square cell edges, worst for GFS whose
-  // cloud cover jumps 0↔100 (seen 1 Dec 2026). A light blur (~half a grid cell) removes the
-  // blocks without moving any feature.
+  // Subtle smoothing eliminates coarse 1.5° grid-cell edges without losing weather structure.
   let output = canvas;
-  if (!discrete) {
+  if (!discrete && smoothPx > 0) {
     const smooth = document.createElement('canvas');
     smooth.width = width;
     smooth.height = height;
     const smoothContext = smooth.getContext('2d');
     if (smoothContext && 'filter' in smoothContext) {
-      smoothContext.filter = 'blur(10px)';
+      smoothContext.filter = `blur(${smoothPx}px)`;
       smoothContext.drawImage(canvas, 0, 0);
       output = smooth;
     }

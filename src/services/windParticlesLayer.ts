@@ -299,7 +299,7 @@ export class WindParticlesOverlay {
           const dx = pNext.x - reProj.x;
           const dy = pNext.y - reProj.y;
           const dLen = Math.hypot(dx, dy);
-          if (!Number.isFinite(dLen) || dLen < 1e-4) {
+          if (!Number.isFinite(dLen) || dLen < 1e-4 || dLen > 140) {
             this.validLattice[idx] = 0;
             continue;
           }

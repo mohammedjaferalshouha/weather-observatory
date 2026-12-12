@@ -226,7 +226,7 @@ export const satIrLegend: MapLegend = {
   noteEn: 'Deep convective tops stand out in yellow, red and magenta (very cold tops)',
   bands: makeBands(
     ['#1E293B', '#7C93B0', '#20B8E8', '#F5D632', '#E5283C', '#E040E0', '#FFFFFF'],
-    ['سطح دافئ', 'سحب منخفضة', '−25°', '−45°', '−60°', '−70°', '< −80°']
+    ['سطح دافئ / Warm surface', 'سحب منخفضة / Low cloud', '−25°', '−45°', '−60°', '−70°', '< −80°']
   )
 };
 
@@ -244,8 +244,8 @@ export const satWvLegend: MapLegend = {
 
 export const observedFogLegend: MapLegend = {
   kind: 'bands',
-  unitAr: 'رصد الضباب والسحب المنخفضة (Meteosat-12)',
-  unitEn: 'Observed fog & low cloud RGB (Meteosat-12)',
+  unitAr: 'رصد الضباب والسحب المنخفضة بالقمر الصناعي',
+  unitEn: 'Observed fog & low cloud RGB (Meteosat-12/9)',
   bands: makeBands(
     ['#4ECDC4', '#F7D060', '#C0392B'],
     ['ضباب وسحب منخفضة / Fog', 'سحب متوسطة / Mid cloud', 'سحب عالية / High cloud']
@@ -622,15 +622,15 @@ const dustLegend: MapLegend = {
 
 export function eumetsatDustRaster(times?: string | SatTimes): WeatherRasterLayer {
   const ready = typeof times === 'string' ? !!times : !!times && Object.values(times).some(Boolean);
-  const validTime = typeof times === 'string' ? times : (times?.mtg ?? times?.iodc ?? times?.goesEast);
+  const validTime = typeof times === 'string' ? times : (times?.mtg ?? times?.iodc ?? times?.himawari ?? times?.goesEast);
   return {
     legend: dustLegend,
-    attribution: '© EUMETSAT 2026 (Meteosat-12/9) · NOAA/NASA GIBS (GOES-East/West) Dust RGB',
-    labelAr: 'رصد الغبار بالقمر الصناعي · Meteosat-12/9 وGOES',
-    labelEn: 'Observed dust (satellite) · Meteosat-12/9 & GOES',
+    attribution: '© EUMETSAT 2026 (Meteosat-12/9) · JMA (Himawari-9) · NOAA/NASA GIBS (GOES-East/West) Dust RGB',
+    labelAr: 'رصد الغبار العالمي بالقمر الصناعي · 5 أقمار ثابتة',
+    labelEn: 'Global observed dust (satellite) · 5 geostationary satellites',
     maxZoom: 8,
-    noteAr: 'رصد حيّ للغبار عبر 4 أقمار (الشرق الأوسط وأفريقيا وأوروبا وآسيا والأمريكتين): الوردي/الأرجواني = غبار، الأحمر الداكن = سحب عالية. للتغطية العالمية الكاملة مع القطبين اختر «توقع الغبار الصحراوي»',
-    noteEn: 'Live 4-satellite Dust RGB (MENA, Africa, Europe, Asia & Americas): pink/magenta = dust, dark red = high cloud. Use "Dust forecast" for full global & polar coverage',
+    noteAr: 'رصد حيّ عالمي للغبار عبر الأقمار الخمسة (الشرق الأوسط وأفريقيا وأوروبا وآسيا وأستراليا والأمريكتين): الوردي/الأرجواني = غبار، الأحمر الداكن = سحب عالية. لتغطية القطبين وتوقعات 10 أيام اختر «توقع الغبار الصحراوي»',
+    noteEn: 'Live 5-satellite global Dust RGB (MENA, Africa, Europe, Asia, Australia & Americas): pink/magenta = dust, dark red = high cloud. Use "Dust forecast" for poles & 10-day forecast',
     opacity: 0.72,
     supportsForecast: false,
     tileSize: 512,
@@ -649,8 +649,8 @@ export function observedFogRaster(times?: string | SatTimes): WeatherRasterLayer
     labelAr: 'رصد الضباب والسحب المنخفضة · Meteosat-12 وMeteosat-9',
     labelEn: 'Observed fog & low clouds · Meteosat-12 & Meteosat-9',
     maxZoom: 8,
-    noteAr: 'رصد حيّ للضباب والسحب المنخفضة فوق الشرق الأوسط وأفريقيا وأوروبا وغرب وآسيا الوسطى والهند. للتغطية العالمية الكاملة اختر «الضباب والرؤية»',
-    noteEn: 'Live fog & low stratus RGB over MENA, Africa, Europe, Central & South Asia. Use "Fog & visibility" for full global coverage',
+    noteAr: 'رصد حيّ للضباب والسحب المنخفضة فوق الشرق الأوسط وأفريقيا وأوروبا وغربي ووسط وجنوب آسيا. للتغطية العالمية الكاملة اختر «الضباب والرؤية»',
+    noteEn: 'Live fog & low stratus RGB over MENA, Africa, Europe, Western, Central & South Asia. Use "Fog & visibility" for full global coverage',
     opacity: 0.72,
     supportsForecast: false,
     tileSize: 512,
@@ -713,7 +713,7 @@ export function satelliteRaster(times?: SatTimes, channel: SatChannel = 'geocolo
       labelAr: 'أقمار صناعية · قناة الأشعة تحت الحمراء المحسّنة (ليلًا ونهارًا)',
       labelEn: 'Geostationary satellites · Enhanced Thermal IR (24/7)',
       legend: satIrLegend,
-      maxZoom: 7,
+      maxZoom: 6,
       noteAr: 'تُظهر برودة قمم السحب الرعدية والعواصف بوضوح طوال الليل والنهار (حركة آخر ساعتين)',
       noteEn: 'Highlights cold convective cloud tops day and night (2-hour animation loop)',
       opacity: 0.84,

@@ -359,12 +359,12 @@ export const satelliteTileUrl = (
 ) =>
   `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}${channel !== "geocolour" ? `&ch=${channel}` : ""}`;
 
-/** Multi-satellite real-time Dust RGB tile URL (Meteosat-12 + Meteosat-9 + GOES-East + GOES-West). */
+/** Multi-satellite real-time Dust RGB tile URL (all 5 geostationary satellites: 360° global coverage). */
 export const mtgDustTileUrl = (times: string | SatTimes) => {
   if (typeof times === "string") {
     return `mtgdust://{z}/{x}/{y}?mtg=${encodeURIComponent(times)}`;
   }
-  const dustKeys: SatKey[] = ["goesWest", "goesEast", "mtg", "iodc"];
+  const dustKeys: SatKey[] = ["goesWest", "goesEast", "mtg", "iodc", "himawari"];
   return `mtgdust://{z}/{x}/{y}?${dustKeys.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
 };
 
@@ -586,7 +586,7 @@ async function xyzCanvas(
 }
 
 const himawariCanvas = (
-  product: "REP/ETC" | "B13/TBB" | "B08/TBB",
+  product: "REP/ETC" | "B13/TBB" | "B08/TBB" | "DST/ETC" | "ARM/ETC",
   z: number,
   x: number,
   y: number,
@@ -594,10 +594,15 @@ const himawariCanvas = (
   time: string,
   signal: AbortSignal,
 ) => {
-  const stamp = time.replace(/[-:TZ]/g, "").slice(0, 14);
+  const candidateStamps = recentFallbackTimes(time, 10, 4).map((t) =>
+    t.replace(/[-:TZ]/g, "").slice(0, 14),
+  );
   return xyzCanvas(
     (jz, jx, jy) =>
-      `https://www.jma.go.jp/bosai/himawari/data/satimg/${stamp}/fd/${stamp}/${product}/${jz}/${jx}/${jy}.jpg`,
+      candidateStamps.map(
+        (stamp) =>
+          `https://www.jma.go.jp/bosai/himawari/data/satimg/${stamp}/fd/${stamp}/${product}/${jz}/${jx}/${jy}.jpg`,
+      ),
     undefined,
     [3, 5],
     { lon: SATELLITES.himawari.lon, halfWidth: LIMB_ZERO + 2 },
@@ -637,8 +642,8 @@ const gibsCanvas = (
   const maxZ = gibsTileMatrixSet(layer) === "GoogleMapsCompatible_Level6" ? 6 : 7;
   const knownFallbacks = (gibsFallbacks[layer] ?? []).filter((t) => t < time);
   const candidateTimes = [...new Set([
-    ...recentFallbackTimes(time, 10, 4),
-    ...knownFallbacks.slice(0, 2),
+    ...recentFallbackTimes(time, 10, 8),
+    ...knownFallbacks.slice(0, 4),
   ])];
   return xyzCanvas(
     (jz, jx, jy) => candidateTimes.map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
@@ -815,9 +820,11 @@ export async function renderSatelliteTile(
             const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t));
             sources.iodc = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "himawari") {
-            sources.himawari = {
-              day: pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size),
-            };
+            let wvPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size);
+            if (!wvPx) {
+              wvPx = pixels(await himawariCanvas("ARM/ETC", z, x, y, size, time, signal), size);
+            }
+            sources.himawari = { day: wvPx };
           } else {
             sources[key] = {
               day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"), size),
@@ -1062,6 +1069,37 @@ export async function renderSatelliteTile(
         b += pb * w;
         alpha += w;
       }
+      // Fallback if the nominal seam-owner satellite had a transparent/missing sub-tile pixel:
+      // seamlessly fill from the nearest other loaded satellite that sees this pixel (zero ocean gaps!).
+      if (alpha <= 0.002) {
+        let fbBestAng = LIMB_ZERO;
+        let fbKey: SatKey | null = null;
+        for (const key of wanted) {
+          const i = index[key];
+          if (angles[i] >= fbBestAng) continue;
+          const src = sources[key];
+          if (!src?.day) continue;
+          const pa = src.day[o + 3];
+          if (pa === 0) continue;
+          if (key === "himawari" && src.day[o] + src.day[o + 1] + src.day[o + 2] <= 6) continue;
+          fbBestAng = angles[i];
+          fbKey = key;
+        }
+        if (fbKey) {
+          const src = sources[fbKey]!;
+          const day = src.day!;
+          const w = limbAlpha(fbBestAng) * (day[o + 3] / 255);
+          if (w > 0.002) {
+            if (channel === "ir") {
+              const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
+              const [irR, irG, irB] = colorizeIrPixel(lum);
+              r = irR * w; g = irG * w; b = irB * w; alpha = w;
+            } else {
+              r = day[o] * w; g = day[o + 1] * w; b = day[o + 2] * w; alpha = w;
+            }
+          }
+        }
+      }
       if (alpha <= 0.001) continue;
       if (cloudsMode) {
         const cr = r / alpha;
@@ -1111,9 +1149,10 @@ async function emptyTileBuffer(): Promise<ArrayBuffer> {
 }
 
 /**
- * Multi-satellite real-time Observed Dust RGB (Meteosat-12 + Meteosat-9 + GOES-East + GOES-West)
- * and Observed Fog / Low Cloud RGB (Meteosat-12 + Meteosat-9 IODC), composited with smooth 4°
- * seam blending and radial limb fade (68°→76°), covering Americas/Atlantic/Europe/Africa/MENA/Asia.
+ * Multi-satellite real-time Observed Dust RGB (all 5 geostationary satellites: Meteosat-12 +
+ * Meteosat-9 + Himawari-9 DST/ETC + GOES-East + GOES-West = 360° global coverage) and Observed
+ * Fog / Low Cloud RGB (Meteosat-12 + Meteosat-9 IODC), composited with smooth 4° seam blending
+ * and radial limb fade (69°→76°).
  */
 export async function renderMultiSatProductTile(
   url: string,
@@ -1128,7 +1167,7 @@ export async function renderMultiSatProductTile(
   const query = new URLSearchParams(match[4]);
   const legacyTime = query.get("time") ?? "";
   const allowedKeys: SatKey[] =
-    product === "dust" ? ["goesWest", "goesEast", "mtg", "iodc"] : ["mtg", "iodc"];
+    product === "dust" ? ["goesWest", "goesEast", "mtg", "iodc", "himawari"] : ["mtg", "iodc"];
   const times: SatTimes = {};
   allowedKeys.forEach((key) => {
     const val = query.get(key) || (key === "mtg" ? legacyTime : "");
@@ -1177,6 +1216,8 @@ export async function renderMultiSatProductTile(
           const ly = product === "dust" ? "msg_iodc:rgb_dust" : "msg_iodc:rgb_fog";
           const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
           sources.iodc = pixels(await loadFirst(urls, signal), size);
+        } else if (product === "dust" && key === "himawari") {
+          sources.himawari = pixels(await himawariCanvas("DST/ETC", z, x, y, size, time, signal), size);
         } else if (product === "dust" && (key === "goesEast" || key === "goesWest")) {
           sources[key] = pixels(await gibsCanvas(key, z, x, y, size, time, signal, undefined, "dust"), size);
         }
@@ -1248,14 +1289,40 @@ export async function renderMultiSatProductTile(
       for (let i = 0; i < loaded.length; i += 1) {
         const w = weights[i];
         if (w <= 0.001) continue;
-        const src = sources[loaded[i]] as Uint8ClampedArray;
+        const k = loaded[i];
+        const src = sources[k] as Uint8ClampedArray;
         const pa = src[o + 3];
         if (pa === 0) continue;
+        if (k === "himawari" && src[o] + src[o + 1] + src[o + 2] <= 6) continue;
         const pw = w * (pa / 255);
         r += src[o] * pw;
         g += src[o + 1] * pw;
         b += src[o + 2] * pw;
         aSum += pw;
+      }
+      // Fallback to nearest loaded satellite with an opaque pixel if the seam owner had a missing sub-tile.
+      if (aSum <= 0.002) {
+        let fbAng = DISC_ZERO;
+        let fbIdx = -1;
+        for (let i = 0; i < loaded.length; i += 1) {
+          if (angles[i] >= fbAng) continue;
+          const k = loaded[i];
+          const src = sources[k] as Uint8ClampedArray;
+          if (src[o + 3] === 0) continue;
+          if (k === "himawari" && src[o] + src[o + 1] + src[o + 2] <= 6) continue;
+          fbAng = angles[i];
+          fbIdx = i;
+        }
+        if (fbIdx >= 0) {
+          const src = sources[loaded[fbIdx]] as Uint8ClampedArray;
+          const pw = discFade(fbAng) * (src[o + 3] / 255);
+          if (pw > 0.002) {
+            r = src[o] * pw;
+            g = src[o + 1] * pw;
+            b = src[o + 2] * pw;
+            aSum = pw;
+          }
+        }
       }
       if (aSum <= 0.002) continue;
       data[o] = r / aSum;

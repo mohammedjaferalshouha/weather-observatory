@@ -222,15 +222,15 @@ const isCompactMapViewport = () =>
   typeof window !== 'undefined'
   && window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)').matches;
 
-/** Labels written «عربي / English» show only the page language (no mixed text in Arabic). */
-const bandText = (label?: string) => {
+/** Labels written «عربي / English» show only the active language (no mixed text in Arabic). */
+const bandText = (label: string | undefined, language: Language) => {
   if (!label || !label.includes(' / ')) return label ?? '';
   const [ar, en] = label.split(' / ');
-  return document.documentElement.lang === 'en' ? en : ar;
+  return language === 'en' ? en : ar;
 };
 
 /** Formats concise ticks directly beneath the colour strip (5 ticks on mobile, 7 on desktop). */
-function buildLegendTicks(bands: LegendBand[], maxTicks: number): string[] {
+function buildLegendTicks(bands: LegendBand[], maxTicks: number, language: Language): string[] {
   if (!bands.length) return [];
   const count = Math.min(bands.length, maxTicks);
   const indices: number[] = [];
@@ -243,7 +243,7 @@ function buildLegendTicks(bands: LegendBand[], maxTicks: number): string[] {
   }
   const unique = [...new Set(indices)];
   return unique.map((idx, pos) => {
-    const raw = bandText(bands[idx]?.label);
+    const raw = bandText(bands[idx]?.label, language);
     if (bands.length <= 5 || !raw.includes(' – ')) return raw;
     const [start, end] = raw.split(' – ');
     return pos === unique.length - 1 ? end : start;
@@ -252,14 +252,16 @@ function buildLegendTicks(bands: LegendBand[], maxTicks: number): string[] {
 
 const LegendStrip = ({
   bands,
+  language,
   label,
   compactMode = false
 }: {
   bands: LegendBand[];
+  language: Language;
   label?: string;
   compactMode?: boolean;
 }) => {
-  const ticks = buildLegendTicks(bands, compactMode ? 5 : 7);
+  const ticks = buildLegendTicks(bands, compactMode ? 5 : 7, language);
   return (
     <div className="map-legend-series">
       {label && <strong className="map-legend-series-label">{label}</strong>}
@@ -285,12 +287,12 @@ const LegendStrip = ({
   );
 };
 
-const LegendBandList = ({ bands }: { bands: LegendBand[] }) => (
+const LegendBandList = ({ bands, language }: { bands: LegendBand[]; language: Language }) => (
   <div className="map-legend-band-list" dir="ltr">
     {bands.map((band, index) => (
       <span className="map-legend-band-item" key={`${band.label}-detail-${index}`}>
         <i aria-hidden="true" style={{ backgroundColor: band.color }} />
-        <b>{bandText(band.label)}</b>
+        <b>{bandText(band.label, language)}</b>
       </span>
     ))}
   </div>
@@ -379,20 +381,20 @@ const MapLegendCard = ({
 
           {legend.kind === 'bands' && bands.length > 0 && (
             <>
-              <LegendStrip bands={bands} label={primaryLabel} compactMode={isCompactMapViewport()} />
+              <LegendStrip bands={bands} language={language} label={primaryLabel} compactMode={isCompactMapViewport()} />
               {secondaryBands.length > 0 && (
-                <LegendStrip bands={secondaryBands} label={secondaryLabel} compactMode={isCompactMapViewport()} />
+                <LegendStrip bands={secondaryBands} language={language} label={secondaryLabel} compactMode={isCompactMapViewport()} />
               )}
               <details className="map-legend-details">
                 <summary>
                   {language === 'ar' ? 'عرض جميع الفواصل الدقيقة' : 'Show all exact intervals'}
                 </summary>
                 {primaryLabel && <strong className="map-legend-detail-label">{primaryLabel}</strong>}
-                <LegendBandList bands={bands} />
+                <LegendBandList bands={bands} language={language} />
                 {secondaryBands.length > 0 && (
                   <>
                     {secondaryLabel && <strong className="map-legend-detail-label">{secondaryLabel}</strong>}
-                    <LegendBandList bands={secondaryBands} />
+                    <LegendBandList bands={secondaryBands} language={language} />
                   </>
                 )}
               </details>
@@ -427,10 +429,11 @@ const MapLegendCard = ({
             if (extra.legend.kind === 'bands' && (extra.legend.bands?.length ?? 0) > 0) {
               return (
                 <div className="map-legend-extra-block" key={`${extra.title}-${idx}`}>
-                  <LegendStrip bands={extra.legend.bands ?? []} label={extraHeading} compactMode={isCompactMapViewport()} />
+                  <LegendStrip bands={extra.legend.bands ?? []} language={language} label={extraHeading} compactMode={isCompactMapViewport()} />
                   {(extra.legend.secondaryBands?.length ?? 0) > 0 && (
                     <LegendStrip
                       bands={extra.legend.secondaryBands ?? []}
+                      language={language}
                       label={language === 'ar' ? extra.legend.secondaryLabelAr : extra.legend.secondaryLabelEn}
                       compactMode={isCompactMapViewport()}
                     />
@@ -481,7 +484,10 @@ function globeFitZoom(map?: { getContainer: () => HTMLElement; getCenter?: () =>
   const side = Math.min(box?.clientWidth || 800, box?.clientHeight || 600);
   const lat = Math.min(60, Math.abs(map?.getCenter?.().lat ?? 25));
   const k = 1 / Math.cos((lat * Math.PI) / 180);
-  return Math.min(3, Math.max(0.6, Math.log2((0.88 * k * side * Math.PI) / 512)));
+  return Math.min(3, Math.max(1.55, Math.log2((0.88 * k * side * Math.PI) / 512)));
+}
+function globeMinZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
+  return Math.max(1.42, globeFitZoom(map) - 0.16);
 }
 function fitWorldZoom(map: { getContainer: () => HTMLElement; setMinZoom: (zoom: number) => unknown }) {
   if (globeActive) return;
@@ -1247,7 +1253,7 @@ export default function WeatherMap({
           renderWorldCopies: false,
           attributionControl: false,
           fadeDuration: isCompactMapViewport() ? 0 : 300,
-          canvasContextAttributes: { antialias: !isCompactMapViewport() }
+          canvasContextAttributes: { antialias: true }
         });
         mapRef.current = map;
         if ((window as unknown as { __mapdebug?: boolean }).__mapdebug) {
@@ -1256,9 +1262,10 @@ export default function WeatherMap({
         resizeObserver = new ResizeObserver(() => {
           map?.resize();
           if (map) fitWorldZoom(map);
-          if (map && globeActive && map.getZoom() < 3) {
-            const fit = globeFitZoom(map);
-            if (Math.abs(map.getZoom() - fit) > 0.15) map.jumpTo({ zoom: fit });
+          if (map && globeActive) {
+            const minZ = globeMinZoom(map);
+            map.setMinZoom(minZ);
+            if (map.getZoom() < minZ) map.jumpTo({ zoom: minZ });
           }
         });
         resizeObserver.observe(containerRef.current);
@@ -2156,16 +2163,16 @@ export default function WeatherMap({
     if (useGlobalField || !plan || plan.type !== 'grid' || !gridField || gridField === 'pressure' || !gridLayer) return;
     const { grid, t: gridT } = plan;
     const drawn = gridField === 'temperature'
-      ? { field: grid.values.temperature_2m[gridT], stops: temperatureStops, discrete: true }
+      ? { field: grid.values.temperature_2m[gridT], stops: temperatureStops, smoothPx: 3 }
       : gridField === 'precipitation'
-        ? { field: rainWindow(grid, forecastHour)?.field, stops: precipitationStops, discrete: true }
+        ? { field: rainWindow(grid, forecastHour)?.field, stops: precipitationStops, smoothPx: 3 }
         : gridField === 'humidity'
-          ? { field: grid.values.relative_humidity_2m[gridT], stops: humidityStops, discrete: true }
+          ? { field: grid.values.relative_humidity_2m[gridT], stops: humidityStops, smoothPx: 4 }
           : gridField === 'wind'
-            ? { field: grid.values.wind_speed_10m[gridT], stops: windStops, discrete: true }
-            : { field: grid.values.cloud_cover[gridT], stops: cloudStops, discrete: false };
+            ? { field: grid.values.wind_speed_10m[gridT], stops: windStops, smoothPx: 3 }
+            : { field: grid.values.cloud_cover[gridT], stops: cloudStops, smoothPx: 7 };
     if (!drawn.field) return;
-    const image = renderFieldImage(grid, drawn.field, drawn.stops, drawn.discrete);
+    const image = renderFieldImage(grid, drawn.field, drawn.stops, false, drawn.smoothPx);
     if (!image) return;
     const add = (img: { url: string; coordinates: typeof image.coordinates }) => {
       const m = mapRef.current;
@@ -2179,7 +2186,8 @@ export default function WeatherMap({
           'raster-opacity': satelliteEnabled && gridField !== 'precipitation'
             ? Math.min(gridLayer.opacity, gridField === 'clouds' ? 0.5 : 0.74)
             : gridLayer.opacity,
-          'raster-fade-duration': 0
+          'raster-fade-duration': 0,
+          'raster-resampling': 'linear'
         }
       }, m.getLayer('lightning-cape-shader') ? 'lightning-cape-shader' : firstBaseLabelLayer(m));
     };
@@ -2399,7 +2407,7 @@ export default function WeatherMap({
     if (projection === 'globe') {
       map.setMaxBounds(null);
       const fit = globeFitZoom(map);
-      map.setMinZoom(Math.max(0.55, fit * 0.74));
+      map.setMinZoom(globeMinZoom(map));
       if (map.getZoom() < fit - 0.05) map.easeTo({ zoom: fit, duration: 400 });
     } else {
       map.setMaxBounds(WORLD_BOUNDS);
@@ -2749,7 +2757,7 @@ export default function WeatherMap({
         id: layerId,
         type: 'raster',
         source: sourceId,
-        paint: { 'raster-opacity': raster.opacity, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
+        paint: { 'raster-opacity': raster.opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
       }, firstBaseLabelLayer(map));
       return;
     }
@@ -3185,10 +3193,10 @@ export default function WeatherMap({
     alsoDrawn.push(language === 'ar' ? `القمر القطبي (${polarDate || 'يومي'})` : `polar satellite (${polarDate || 'daily'})`);
   }
   if (observedDustEnabled && primary !== 'obsDust') {
-    alsoDrawn.push(language === 'ar' ? 'رصد الغبار بالقمر الصناعي (Meteosat-12)' : 'observed satellite dust (Meteosat-12)');
+    alsoDrawn.push(language === 'ar' ? 'رصد الغبار العالمي (5 أقمار)' : 'global observed dust (5 satellites)');
   }
   if (observedFogEnabled && primary !== 'obsFog') {
-    alsoDrawn.push(language === 'ar' ? 'رصد الضباب بالقمر الصناعي (Meteosat-12)' : 'observed satellite fog (Meteosat-12)');
+    alsoDrawn.push(language === 'ar' ? 'رصد الضباب بالقمر الصناعي (Meteosat-12/9)' : 'observed satellite fog (Meteosat-12/9)');
   }
   if (fieldRaster && primary !== 'field') alsoDrawn.push(fieldSourceLabel(fieldRaster, language));
   if (lightningEnabled && primary !== 'lightning') {
@@ -4165,43 +4173,45 @@ export default function WeatherMap({
               >
                 {playing ? <FiPause /> : <FiPlay />}
               </button>
-              <button
-                type="button"
-                className="timeline-step-nav"
-                aria-label={language === 'ar' ? 'الخطوة السابقة' : 'Previous step'}
-                onClick={() => {
-                  setPlaying(false);
-                  setAnimHour(null);
-                  setForecastHourIndex((i) => Math.max(0, i - 1));
-                }}
-              >
-                {language === 'ar' ? <FiChevronRight /> : <FiChevronLeft />}
-              </button>
-              <input
-                type="range"
-                dir="ltr"
-                className="timeline-forecast-slider"
-                min="0"
-                max={Math.max(0, futureHours.length - 1)}
-                value={activeStepIndex}
-                onChange={(event) => {
-                  setAnimHour(null);
-                  setForecastHourIndex(Number(event.target.value));
-                }}
-                aria-label={language === 'ar' ? 'شريط زمن التوقع حتى 10 أيام' : '10-day forecast timeline'}
-              />
-              <button
-                type="button"
-                className="timeline-step-nav"
-                aria-label={language === 'ar' ? 'الخطوة التالية' : 'Next step'}
-                onClick={() => {
-                  setPlaying(false);
-                  setAnimHour(null);
-                  setForecastHourIndex((i) => Math.min(futureHours.length - 1, i + 1));
-                }}
-              >
-                {language === 'ar' ? <FiChevronLeft /> : <FiChevronRight />}
-              </button>
+              <div className="timeline-slider-group" dir="ltr">
+                <button
+                  type="button"
+                  className="timeline-step-nav"
+                  aria-label={language === 'ar' ? 'الخطوة السابقة' : 'Previous step'}
+                  onClick={() => {
+                    setPlaying(false);
+                    setAnimHour(null);
+                    setForecastHourIndex((i) => Math.max(0, i - 1));
+                  }}
+                >
+                  <FiChevronLeft />
+                </button>
+                <input
+                  type="range"
+                  dir="ltr"
+                  className="timeline-forecast-slider"
+                  min="0"
+                  max={Math.max(0, futureHours.length - 1)}
+                  value={activeStepIndex}
+                  onChange={(event) => {
+                    setAnimHour(null);
+                    setForecastHourIndex(Number(event.target.value));
+                  }}
+                  aria-label={language === 'ar' ? 'شريط زمن التوقع حتى 10 أيام' : '10-day forecast timeline'}
+                />
+                <button
+                  type="button"
+                  className="timeline-step-nav"
+                  aria-label={language === 'ar' ? 'الخطوة التالية' : 'Next step'}
+                  onClick={() => {
+                    setPlaying(false);
+                    setAnimHour(null);
+                    setForecastHourIndex((i) => Math.min(futureHours.length - 1, i + 1));
+                  }}
+                >
+                  <FiChevronRight />
+                </button>
+              </div>
               <strong className="timeline-step-pill">{forecastTimeLabel}</strong>
               <button
                 type="button"
