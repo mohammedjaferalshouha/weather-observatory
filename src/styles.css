@@ -4567,7 +4567,7 @@ body.map-css-fullscreen main {
   background: rgba(255,255,255,.16);
 }
 
-.map-status > div {
+.map-status > div:not(.map-status-collapsed-summary) {
   min-width: 0;
   display: grid;
   gap: 2px;
@@ -6142,6 +6142,12 @@ footer > p {
 
   .map-status.is-collapsed .map-status-toggle {
     position: static;
+  }
+
+  .map-status.is-collapsed strong {
+    display: inline;
+    -webkit-line-clamp: unset;
+    white-space: nowrap;
   }
 
   .map-status > div:nth-child(3) {

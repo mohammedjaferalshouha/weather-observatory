@@ -613,6 +613,7 @@ export default function WeatherMap({
   const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
+  const prevSatChannelRef = useRef<SatChannel>('geocolour');
   const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
   const onLocationSelectRef = useRef(onLocationSelect);
@@ -1155,8 +1156,10 @@ export default function WeatherMap({
   );
 
   // Live satellite observation overlays (clearly separated from numerical GEFS dust/aerosol fields!).
-  const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(mtgTimes.dust), [mtgTimes.dust]);
-  const currentObservedFogRaster = useMemo(() => observedFogRaster(mtgTimes.fog), [mtgTimes.fog]);
+  const effectiveDustTime = mtgTimes.dust ?? mtgTimes.geo;
+  const effectiveFogTime = mtgTimes.fog ?? mtgTimes.geo;
+  const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(effectiveDustTime), [effectiveDustTime]);
+  const currentObservedFogRaster = useMemo(() => observedFogRaster(effectiveFogTime), [effectiveFogTime]);
 
   // Active satellite frame (supports 2-hour 6-frame animation loop across GeoColour / IR / Water Vapor!).
   const safeSatFrameIndex = satHistory.length
@@ -1170,12 +1173,12 @@ export default function WeatherMap({
   const satLoopEligible = satelliteEnabled && !radarEnabled && satHistory.length > 1;
   const satLoopActive = satLoopEligible && (field === 'none' || satLoopMode);
 
-  const needsGeo = satelliteEnabled || (field === 'clouds' && forecastHour === 0);
+  const needsGeo = satelliteEnabled || (field === 'clouds' && forecastHour === 0) || layersOpen;
   const satCloudsNow = field === 'clouds' && forecastHour === 0;
   const needsSatTimes = satelliteEnabled || satCloudsNow;
-  const needsDustMtg = observedDustEnabled || (field === 'dust' && !hasGlobalDust);
-  const needsFogMtg = observedFogEnabled;
-  const needsLightning = lightningEnabled && forecastHour === 0;
+  const needsDustMtg = observedDustEnabled || (field === 'dust' && !hasGlobalDust) || layersOpen;
+  const needsFogMtg = observedFogEnabled || layersOpen;
+  const needsLightning = (lightningEnabled && forecastHour === 0) || layersOpen;
 
   useEffect(() => {
     languageRef.current = language;
@@ -2564,12 +2567,13 @@ export default function WeatherMap({
       raster: WeatherRasterLayer,
       belowField = false,
       minzoom = 0,
-      opacityOverride?: number
+      opacityOverride?: number,
+      forceRecreate = false
     ) => {
       const opacity = opacityOverride ?? (belowField && fieldRaster ? Math.min(raster.opacity, fullCover ? 0.42 : 0.62) : raster.opacity);
       const existing = map.getSource(sourceId) as RasterTileSource | undefined;
       const beforeId = belowField ? beforeFieldAnchor() : firstBaseLabelLayer(map);
-      if (enabled && raster.tileUrl && existing && map.getLayer(layerId) && typeof existing.setTiles === 'function') {
+      if (!forceRecreate && enabled && raster.tileUrl && existing && map.getLayer(layerId) && typeof existing.setTiles === 'function') {
         const current = (existing as unknown as { tiles?: string[] }).tiles?.[0];
         if (current !== raster.tileUrl) existing.setTiles([raster.tileUrl]);
         map.setPaintProperty(layerId, 'raster-opacity', opacity);
@@ -2645,6 +2649,11 @@ export default function WeatherMap({
       if (map.getSource(worldSourceId)) map.removeSource(worldSourceId);
     }
 
+    // Force fresh tile source whenever spectral channel switches (GeoColour <-> IR <-> WV)
+    // so tiles from the previous channel NEVER stay mixed on screen during transition!
+    const channelChanged = prevSatChannelRef.current !== satChannel;
+    prevSatChannelRef.current = satChannel;
+
     configureRaster(
       satelliteEnabled,
       'satellite-source',
@@ -2652,7 +2661,8 @@ export default function WeatherMap({
       sat,
       true,
       useSatWorldBase ? 3 : 0,
-      satTargetOpacity
+      satTargetOpacity,
+      channelChanged
     );
 
     // 3. Observed Meteosat-12 Dust RGB (can combine with radar — opacity steps back to 0.45 when radar is on!).
@@ -3373,9 +3383,9 @@ export default function WeatherMap({
                   : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily peak`)
                 : `${forecastTimeLabel} · ${dayClock(fieldRaster.validTime)}`
         : observedDustEnabled
-          ? satelliteImageText(mtgTimes.dust)
+          ? satelliteImageText(effectiveDustTime)
           : observedFogEnabled
-            ? satelliteImageText(mtgTimes.fog)
+            ? satelliteImageText(effectiveFogTime)
             : lightningEnabled
               ? (forecastHour === 0
                 ? (mtgTimes.lightning

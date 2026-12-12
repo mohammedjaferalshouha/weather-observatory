@@ -62,12 +62,12 @@ GIBS_BASE = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best"
 JMA_BASE = "https://www.jma.go.jp/bosai/himawari/data/satimg"
 RADAR_DB_URL = "https://raw.githubusercontent.com/rainviewer/weather-radar-database/master/weather-radar-database.json"
 
-# 10-day forecast horizon: 3-hourly 0..144h (49 steps) + 6-hourly 150..240h (16 steps) = 65 steps.
-STEPS = list(range(0, 145, 3)) + list(range(150, 241, 6))
+# Full 10-day forecast horizon from any hour of day: 3-hourly 0..144h + 6-hourly 150..258h (68 steps).
+STEPS = list(range(0, 145, 3)) + list(range(150, 259, 6))
 SAT_SIZE = 2048
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 6
+FIELDS_VERSION = 7
 
 # Raw numeric RGB grid encoding ranges — MUST stay identical to src/services/globalFieldShader.ts.
 TEMP_MIN = -65.0
@@ -400,7 +400,7 @@ def step_index(
     return None
 
 
-def newest_complete_run(now: dt.datetime, max_step: int = 240) -> tuple[dt.datetime, str, list[int]]:
+def newest_complete_run(now: dt.datetime, max_step: int = 258) -> tuple[dt.datetime, str, list[int]]:
     """Prefer newest complete 00/12 UTC `oper` run (up to 240h / 10 days); fall back to `scda`."""
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
@@ -442,6 +442,24 @@ def decode(grib: bytes) -> np.ndarray:
     lon0 = ((lon0 + 180.0) % 360.0) - 180.0
     shift = int(round((lon0 + 180.0) / (360.0 / ni)))
     values = np.roll(values, shift, axis=1)
+    return values
+
+
+def decode_1d_grib(grib: bytes) -> np.ndarray:
+    """Decode an unstructured / 1D GRIB2 message (e.g. DWD ICON-EU icosahedral mesh) as float32."""
+    import eccodes
+
+    handle = eccodes.codes_new_from_message(grib)
+    try:
+        values = eccodes.codes_get_values(handle).astype(np.float32)
+        try:
+            if eccodes.codes_get(handle, "bitmapPresent"):
+                missing = float(eccodes.codes_get(handle, "missingValue"))
+                values = np.where(values == missing, np.nan, values)
+        except Exception:
+            pass
+    finally:
+        eccodes.codes_release(handle)
     return values
 
 
@@ -1271,26 +1289,80 @@ def resample_regional_into_global(
     return out
 
 
-def icon_eu_fetch_step(run: dt.datetime, step: int) -> dict[str, tuple[np.ndarray, float, float, float, float]]:
-    """Fetch DWD ICON-EU 0.0625° surface parameters for `step` (0..120h)."""
+def icon_eu_build_grid_map(run: dt.datetime) -> dict | None:
+    """
+    Download DWD ICON-EU cell coordinates (CLAT/CLON) once per run and build a fast
+    cell→0.25° (721×1440) global lookup table with a smooth 2° (8-pixel) feathered border.
+    """
+    run_tag = urllib.parse.quote(run.strftime("%Y-%m-%dT%H:00"), safe="")
+    try:
+        raw_lat = fetch(f"{DWD_ICON_EU_BASE}/CLAT/r/{run_tag}/s/PT000H00M.grib2", timeout=30, retries=2)
+        raw_lon = fetch(f"{DWD_ICON_EU_BASE}/CLON/r/{run_tag}/s/PT000H00M.grib2", timeout=30, retries=2)
+        clat = decode_1d_grib(raw_lat)
+        clon = decode_1d_grib(raw_lon)
+    except Exception as exc:
+        print(f"warning: ICON-EU CLAT/CLON failed: {exc}", file=sys.stderr)
+        return None
+    if clat.size == 0 or clat.size != clon.size:
+        return None
+    # Guard radians vs degrees.
+    if float(np.nanmax(np.abs(clat))) <= 2.0:
+        clat = np.degrees(clat).astype(np.float32)
+        clon = np.degrees(clon).astype(np.float32)
+    valid = np.isfinite(clat) & np.isfinite(clon) & (clat >= -90.0) & (clat <= 90.0)
+    rows = np.clip(np.rint((90.0 - clat) * 4.0).astype(np.int32), 0, 720)
+    cols = (np.rint(((clon + 180.0) % 360.0) * 4.0).astype(np.int32)) % 1440
+    flat_idx = rows * 1440 + cols
+
+    counts = np.bincount(flat_idx[valid], minlength=721 * 1440).reshape(721, 1440)
+    inside = counts > 0
+    # Pure-NumPy 8-pixel (~2°) inward distance feather for seamless blending into global grids.
+    d = np.where(inside, 8.0, 0.0).astype(np.float32)
+    for _ in range(8):
+        up = np.pad(d[:-1, :], ((1, 0), (0, 0)), constant_values=0.0)
+        dn = np.pad(d[1:, :], ((0, 1), (0, 0)), constant_values=0.0)
+        lt = np.roll(d, 1, axis=1)
+        rt = np.roll(d, -1, axis=1)
+        d = np.where(inside, np.minimum(d, np.minimum(np.minimum(up, dn), np.minimum(lt, rt)) + 1.0), 0.0)
+    weight = np.clip(d / 8.0, 0.0, 1.0).astype(np.float32)
+    print(f"ICON-EU grid map ready: {int(valid.sum())} cells -> {int(inside.sum())} 0.25° pixels")
+    return {"valid": valid, "flat_idx": flat_idx, "weight": weight, "size": clat.size}
+
+
+def project_icon_eu_to_global(grid_map: dict, vals: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """Area-average 1D ICON-EU (~7 km) cell values onto the 721×1440 global grid with 2° feather."""
+    if vals.size != grid_map["size"]:
+        return fallback.astype(np.float32, copy=True)
+    valid = grid_map["valid"] & np.isfinite(vals)
+    idx = grid_map["flat_idx"][valid]
+    w_vals = vals[valid].astype(np.float64)
+    sums = np.bincount(idx, weights=w_vals, minlength=721 * 1440).reshape(721, 1440)
+    cnts = np.bincount(idx, minlength=721 * 1440).reshape(721, 1440)
+    has = cnts > 0
+    mean_g = np.where(has, sums / np.maximum(cnts, 1), 0.0).astype(np.float32)
+    w = np.where(has, grid_map["weight"], 0.0).astype(np.float32)
+    return (mean_g * w + fallback.astype(np.float32) * (1.0 - w)).astype(np.float32)
+
+
+def icon_eu_fetch_step(run: dt.datetime, step: int) -> dict[str, np.ndarray]:
+    """Fetch DWD ICON-EU 0.0625° (~7 km) icosahedral surface parameters for `step` (0..120h)."""
     if step < 0 or step > 120:
         return {}
-    # ICON-EU is hourly 0..78h, 3-hourly 81..120h.
     if step > 78 and step % 3 != 0:
         return {}
     run_tag = urllib.parse.quote(run.strftime("%Y-%m-%dT%H:00"), safe="")
     step_file = f"PT{step:03d}H00M.grib2"
     params = ["T_2M", "RELHUM_2M", "CLCT", "TOT_PREC", "U_10M", "V_10M", "PMSL"]
 
-    def grab(p: str) -> tuple[np.ndarray, float, float, float, float] | None:
+    def grab(p: str) -> np.ndarray | None:
         url = f"{DWD_ICON_EU_BASE}/{p}/r/{run_tag}/s/{step_file}"
         try:
             raw = fetch(url, timeout=30, retries=2)
-            return decode_regional(raw)
+            return decode_1d_grib(raw)
         except Exception:
             return None
 
-    out: dict[str, tuple[np.ndarray, float, float, float, float]] = {}
+    out: dict[str, np.ndarray] = {}
     with ThreadPoolExecutor(max_workers=4) as subpool:
         futs = {p: subpool.submit(grab, p) for p in params}
         for p, fut in futs.items():
@@ -2044,7 +2116,7 @@ def main() -> int:
     previous = None
     previous_dir = None
     force = "--force" in sys.argv
-    max_step = 240
+    max_step = 258
     if "--steps-max" in sys.argv:
         max_step = int(sys.argv[sys.argv.index("--steps-max") + 1])
     if "--previous-manifest" in sys.argv:
@@ -2097,6 +2169,7 @@ def main() -> int:
     icon_run = icon_eu_find_run(now)
     icon_run_iso = icon_run.strftime("%Y-%m-%dT%H:%M:%SZ") if icon_run else None
     print(f"ICON-EU run: {icon_run_iso or 'unavailable'}")
+    icon_grid_map = icon_eu_build_grid_map(icon_run) if icon_run is not None else None
 
     gefs_run = gefs_find_run(now)
     gefs_run_iso = gefs_run.strftime("%Y-%m-%dT%H:%M:%SZ") if gefs_run else None
@@ -2138,7 +2211,7 @@ def main() -> int:
 
             icon_step = None
             icon_fut = None
-            if icon_run is not None:
+            if icon_run is not None and icon_grid_map is not None:
                 raw_ih = (valid_dt - icon_run).total_seconds() / 3600.0
                 if 0.0 <= raw_ih <= 120.0:
                     icon_step = int(round(raw_ih / 3.0)) * 3
@@ -2235,35 +2308,29 @@ def main() -> int:
             base_wind = _mean_arrays([ec_wind, gfs_wind])
             base_msl = _mean_arrays([ec.get("msl"), gfs.get("msl")])
 
-            if icon_raw:
+            if icon_raw and icon_grid_map is not None:
                 if "T_2M" in icon_raw and base_t2m is not None:
-                    arr, la0, la1, lo0, lo1 = icon_raw["T_2M"]
-                    icon_t2m = resample_regional_into_global(arr - 273.15, la0, la1, lo0, lo1, base_t2m)
+                    icon_t2m = project_icon_eu_to_global(icon_grid_map, icon_raw["T_2M"] - 273.15, base_t2m)
                 if "RELHUM_2M" in icon_raw and base_rh is not None:
-                    arr, la0, la1, lo0, lo1 = icon_raw["RELHUM_2M"]
-                    icon_rh = resample_regional_into_global(np.clip(arr, 0.0, 100.0), la0, la1, lo0, lo1, base_rh)
+                    icon_rh = project_icon_eu_to_global(icon_grid_map, np.clip(icon_raw["RELHUM_2M"], 0.0, 100.0), base_rh)
                 if "CLCT" in icon_raw and base_tcc is not None:
-                    arr, la0, la1, lo0, lo1 = icon_raw["CLCT"]
-                    icon_tcc = resample_regional_into_global(np.clip(arr, 0.0, 100.0), la0, la1, lo0, lo1, base_tcc)
+                    icon_tcc = project_icon_eu_to_global(icon_grid_map, np.clip(icon_raw["CLCT"], 0.0, 100.0), base_tcc)
                 if "TOT_PREC" in icon_raw and base_rain is not None and icon_step is not None:
-                    arr, la0, la1, lo0, lo1 = icon_raw["TOT_PREC"]
-                    icon_tp_history[icon_step] = np.maximum(0.0, arr)
+                    arr = np.maximum(0.0, icon_raw["TOT_PREC"])
+                    icon_tp_history[icon_step] = arr
                     if icon_step >= 6 and (icon_step - 6) in icon_tp_history:
                         r6 = np.maximum(0.0, arr - icon_tp_history[icon_step - 6])
                     else:
-                        r6 = np.maximum(0.0, arr)
-                    icon_rain6 = resample_regional_into_global(r6, la0, la1, lo0, lo1, base_rain)
+                        r6 = arr
+                    icon_rain6 = project_icon_eu_to_global(icon_grid_map, r6, base_rain)
                     for old_k in list(icon_tp_history.keys()):
                         if old_k < icon_step - 9:
                             icon_tp_history.pop(old_k, None)
                 if "U_10M" in icon_raw and "V_10M" in icon_raw and base_wind is not None:
-                    u_a, la0, la1, lo0, lo1 = icon_raw["U_10M"]
-                    v_a = icon_raw["V_10M"][0]
-                    spd_i = (np.hypot(u_a, v_a) * 1.943844).astype(np.float32)
-                    icon_wind = resample_regional_into_global(spd_i, la0, la1, lo0, lo1, base_wind)
+                    spd_i = (np.hypot(icon_raw["U_10M"], icon_raw["V_10M"]) * 1.943844).astype(np.float32)
+                    icon_wind = project_icon_eu_to_global(icon_grid_map, spd_i, base_wind)
                 if "PMSL" in icon_raw and base_msl is not None:
-                    arr, la0, la1, lo0, lo1 = icon_raw["PMSL"]
-                    icon_msl = resample_regional_into_global(arr, la0, la1, lo0, lo1, base_msl)
+                    icon_msl = project_icon_eu_to_global(icon_grid_map, icon_raw["PMSL"], base_msl)
 
             # ---------------- True Multi-Model Blend (Consensus Mean!) ----------------
             blend_t2m = _mean_arrays([ec_t2m, gfs_t2m, icon_t2m])

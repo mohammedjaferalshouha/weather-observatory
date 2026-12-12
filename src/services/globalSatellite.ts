@@ -645,23 +645,23 @@ function colorizeIrPixel(v: number): [number, number, number] {
   return [190 + f * 65, 35 + f * 220, 210 + f * 45];
 }
 
-/** Meteorological Water Vapor palette: dry upper troughs = amber/bronze, moist jet/clouds = teal/blue/white. */
+/** Meteorological Water Vapor palette: dry upper troughs = amber/bronze, moist jet/clouds = teal/cyan/white. */
 function colorizeWvPixel(v: number): [number, number, number] {
   const t = clamp01(v / 255);
-  if (t < 0.30) {
-    const f = t / 0.30;
-    return [68 + f * 96, 36 + f * 58, 18 + f * 22];
+  if (t < 0.24) {
+    const f = t / 0.24;
+    return [78 + f * 96, 38 + f * 58, 16 + f * 18];
   }
-  if (t < 0.52) {
-    const f = (t - 0.30) / 0.22;
-    return [164 - f * 124, 94 + f * 34, 40 + f * 108];
+  if (t < 0.42) {
+    const f = (t - 0.24) / 0.18;
+    return [174 - f * 136, 96 + f * 32, 34 + f * 114];
   }
-  if (t < 0.76) {
-    const f = (t - 0.52) / 0.24;
-    return [34 + f * 72, 128 + f * 82, 152 + f * 88];
+  if (t < 0.68) {
+    const f = (t - 0.42) / 0.26;
+    return [38 + f * 64, 128 + f * 82, 148 + f * 92];
   }
-  const f = (t - 0.76) / 0.24;
-  return [106 + f * 149, 210 + f * 45, 240 + f * 15];
+  const f = (t - 0.68) / 0.32;
+  return [102 + f * 153, 210 + f * 45, 240 + f * 15];
 }
 
 function pixels(source: ImageBitmap | OffscreenCanvas | null, size: number) {
