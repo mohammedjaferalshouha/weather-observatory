@@ -7,7 +7,7 @@
 const OWS = 'https://view.eumetsat.int/geoserver/ows';
 const TIME_TTL = 2 * 60 * 1000;
 
-export type MtgLayer = 'mtg_fd:rgb_geocolour' | 'mtg_fd:rgb_dust' | 'mtg_fd:li_afa' | 'mtg_fd:ir105_hrfi';
+export type MtgLayer = 'mtg_fd:rgb_geocolour' | 'mtg_fd:rgb_dust' | 'mtg_fd:rgb_fog' | 'mtg_fd:li_afa' | 'mtg_fd:ir105_hrfi';
 
 const timeCache = new Map<string, { at: number; time: string }>();
 

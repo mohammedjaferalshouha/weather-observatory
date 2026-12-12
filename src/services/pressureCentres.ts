@@ -11,6 +11,7 @@ export interface PressureCentre {
   lat: number;
   lon: number;
   hPa: number;
+  tier?: 'major' | 'regional';
 }
 
 /** Parabolic refinement of an extremum between three samples (−0.5…0.5 cells). */
@@ -49,17 +50,18 @@ export function findCentres(grid: RegionalGrid, t: number): PressureCentre[] {
       }
       if (!count) continue;
       const contrast = Math.abs(sum / count - value);
-      // Physical check: around a real low the 10 m wind turns anticlockwise (NH), around a high
-      // clockwise. Sea-level pressure over high ground (Hejaz, Yemen) can show a false
-      // "high" with cyclonic wind; such centres are dropped.
-      if ((isMin || isMax) && contrast >= 1.5 && circulationAgrees(grid, t, i, j, isMin ? 'low' : 'high')) {
+      const kind: 'low' | 'high' | null = isMin ? 'low' : isMax ? 'high' : null;
+      const minContrast = kind === 'high' ? 0.85 : 1.4;
+      const highPressureOk = kind !== 'high' || value >= 1015;
+      if (kind && highPressureOk && contrast >= minContrast && circulationAgrees(grid, t, i, j, kind)) {
         const fi = refine(field[i - 1][j], value, field[i + 1][j]);
         const fj = refine(field[i][j - 1], value, field[i][j + 1]);
         centres.push({
-          kind: isMin ? 'low' : 'high',
+          kind,
           lat: lats[i] + fi * GRID_DOMAIN.step,
           lon: lons[j] + fj * GRID_DOMAIN.step,
-          hPa: Math.round(value)
+          hPa: Math.round(value),
+          tier: (kind === 'low' ? value <= 1004 || contrast >= 2.6 : value >= 1024 || contrast >= 1.7) ? 'major' : 'regional'
         });
       }
     }
@@ -94,7 +96,9 @@ function circulationAgrees(grid: RegionalGrid, t: number, i: number, j: number, 
   }
   if (count < 8) return true;
   const mean = sum / count;
-  return kind === 'low' ? mean > 0 : mean < 0;
+  // Calm anticyclone cores over land often have weak surface winds; only drop clearly cyclonic highs.
+  if (kind === 'high') return mean < 2.5;
+  return mean > -0.3;
 }
 
 /** Centres of a model grid (ECMWF by default) at a forecast step. */

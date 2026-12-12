@@ -922,6 +922,7 @@ function App() {
             location={location}
             forecastSource={forecastSource}
             customBlendModels={customBlendModels}
+            reducedMotion={settings.reducedMotion}
             onForecastSourceChange={setForecastSource}
             onUseCurrentLocation={useMyLocation}
             locating={locating}
@@ -1025,7 +1026,17 @@ function App() {
                   <span>{t.localTime} · {localTime}</span>
                   {(location.source === 'coordinates' || location.source === 'geolocation') && (
                     <small className="location-coordinates">
-                      {location.lat.toFixed(5)}، {location.lon.toFixed(5)}
+                      {language === 'ar' ? (
+                        <>
+                          <span>خط العرض <bdi dir="ltr">{Math.abs(location.lat).toFixed(4)}°</bdi> {location.lat >= 0 ? 'ش' : 'ج'}</span>
+                          {' · '}
+                          <span>خط الطول <bdi dir="ltr">{Math.abs(location.lon).toFixed(4)}°</bdi> {location.lon >= 0 ? 'ق' : 'غ'}</span>
+                        </>
+                      ) : (
+                        <span dir="ltr">
+                          {Math.abs(location.lat).toFixed(4)}° {location.lat >= 0 ? 'N' : 'S'} · {Math.abs(location.lon).toFixed(4)}° {location.lon >= 0 ? 'E' : 'W'}
+                        </span>
+                      )}
                     </small>
                   )}
                 </div>

@@ -3,18 +3,15 @@ import type { PressureCentre } from './pressureCentres';
 import { SHADER_FIELD_SPEC, type ShaderField } from './globalFieldShader';
 
 /**
- * Whole-world ECMWF open-data forecast layers (IFS 0.25°, 3-hourly, CC-BY 4.0).
- *
- * Rendered every 3 hours by .github/workflows/ecmwf-clouds.yml (scripts/ecmwf_clouds.py)
- * and force-pushed to the repository's `cloud-data` branch; read here from
- * raw.githubusercontent.com (CORS allowed). No key, no quota per visitor: everyone reads
- * the same static files. If the job stops, the last snapshot stays and its run time is shown;
- * beyond the last frame (or if a field is missing) the map falls back to DWD / Open-Meteo.
+ * Whole-world multi-model open-data forecast layers (ECMWF IFS + NOAA GFS + DWD ICON-EU + GEFS).
+ * Published to `cloud-data` on main (and `cloud-data-preview` on feature branches / deploy previews).
  */
+export type GlobalModelKey = 'blend' | 'ecmwf' | 'gfs' | 'icon';
+
 export interface CloudFrame {
   step: number;
   valid: string;
-  file: string;
+  file?: string;
   t2m?: string;
   rain?: string;
   wind?: string;
@@ -22,11 +19,28 @@ export interface CloudFrame {
   rh?: string;
   cape?: string;
   msl?: string;
+  blendMsl?: string;
+  gfsMsl?: string;
   gridA?: string;
   gridB?: string;
   gridC?: string;
+  gridD?: string;
+  gridE?: string;
+  blendA?: string;
+  blendB?: string;
+  blendD?: string;
+  blendE?: string;
+  gfsA?: string;
+  gfsB?: string;
+  gfsD?: string;
+  gfsE?: string;
+  iconA?: string;
+  iconB?: string;
+  windUv?: string;
+  jetUv?: string;
   hasDust?: boolean;
   hasAerosol?: boolean;
+  hasHourlyUv?: boolean;
   uvDay?: string;
 }
 
@@ -42,8 +56,13 @@ export interface CloudManifest {
   generated: string;
   maxLat: number;
   fieldsVersion?: number;
-  mslTracks?: string;
+  gfsRun?: string;
+  iconRun?: string;
   gefsRun?: string;
+  mslTracks?: string;
+  blendMslTracks?: string;
+  gfsMslTracks?: string;
+  radarCoverage?: string;
   uvDays?: string[];
   satWorld?: SatWorldManifest;
   frames: CloudFrame[];
@@ -52,12 +71,13 @@ export interface CloudManifest {
 export interface GlobalIsobarFeature {
   type: 'Feature';
   geometry: { type: 'LineString'; coordinates: [number, number][] };
-  properties: { hPa: number };
+  properties: { hPa?: number; dam?: number };
 }
 
 export interface GlobalPressureFrame {
   isobars: { type: 'FeatureCollection'; features: GlobalIsobarFeature[] };
   centres: PressureCentre[];
+  z500?: { type: 'FeatureCollection'; features: GlobalIsobarFeature[] };
 }
 
 export interface GlobalTrackPoint extends PressureCentre {
@@ -67,15 +87,22 @@ export interface GlobalTrackPoint extends PressureCentre {
 
 export interface GlobalPressureTrack {
   kind: 'low' | 'high';
+  tier?: 'major' | 'regional';
   points: GlobalTrackPoint[];
 }
 
-/** Compact global wind arrow tuple: [lon, lat, speedKnots, bearingToDeg]. */
 export type GlobalWindVector = [number, number, number, number];
+
+const REPO_RAW = 'https://raw.githubusercontent.com/mohammedjaferalshouha/weather-observatory';
+const isPreviewHost = () =>
+  typeof window !== 'undefined'
+  && /^(localhost|127\.0\.0\.1|deploy-preview-)/.test(window.location.hostname);
 
 export const CLOUD_DATA_BASE: string =
   (import.meta.env.VITE_CLOUD_DATA_BASE as string | undefined)
-  ?? 'https://raw.githubusercontent.com/mohammedjaferalshouha/weather-observatory/cloud-data';
+  ?? `${REPO_RAW}/${isPreviewHost() ? 'cloud-data-preview' : 'cloud-data'}`;
+
+let activeBase = CLOUD_DATA_BASE;
 
 const TTL = 15 * 60 * 1000;
 let cache: { at: number; manifest: CloudManifest } | null = null;
@@ -85,18 +112,36 @@ const jsonCache = new Map<string, unknown>();
 const jsonPending = new Map<string, Promise<unknown>>();
 const imageCache = new Map<string, HTMLImageElement>();
 const imagePending = new Map<string, Promise<HTMLImageElement>>();
-const MAX_CACHED_IMAGES = 48;
+const MAX_CACHED_IMAGES = 96;
+
+async function fetchManifestFrom(base: string, bucket: number): Promise<CloudManifest> {
+  const response = await fetch(`${base}/manifest.json?b=${bucket}`);
+  if (!response.ok) throw new Error(`CLOUD_MANIFEST_${response.status}`);
+  const manifest = (await response.json()) as CloudManifest;
+  if (!manifest?.frames?.length || !manifest.run) throw new Error('CLOUD_MANIFEST_EMPTY');
+  return manifest;
+}
 
 export async function loadCloudManifest(): Promise<CloudManifest> {
   if (cache && Date.now() - cache.at < TTL) return cache.manifest;
   if (pending) return pending;
-  // 10-minute bucket in the query: a fresh copy after a new run without defeating caching.
   const bucket = Math.floor(Date.now() / 600000);
-  pending = fetch(`${CLOUD_DATA_BASE}/manifest.json?b=${bucket}`)
-    .then(async (response) => {
-      if (!response.ok) throw new Error(`CLOUD_MANIFEST_${response.status}`);
-      const manifest = (await response.json()) as CloudManifest;
-      if (!manifest?.frames?.length || !manifest.run) throw new Error('CLOUD_MANIFEST_EMPTY');
+  pending = fetchManifestFrom(CLOUD_DATA_BASE, bucket)
+    .then((manifest) => {
+      activeBase = CLOUD_DATA_BASE;
+      return manifest;
+    })
+    .catch(async (err) => {
+      // On preview hosts, fall back cleanly to production `cloud-data` if preview branch hasn't finished yet.
+      if (CLOUD_DATA_BASE.endsWith('/cloud-data-preview')) {
+        const fallbackBase = `${REPO_RAW}/cloud-data`;
+        const manifest = await fetchManifestFrom(fallbackBase, bucket);
+        activeBase = fallbackBase;
+        return manifest;
+      }
+      throw err;
+    })
+    .then((manifest) => {
       if (cache && cache.manifest.run !== manifest.run) {
         jsonCache.clear();
         imageCache.clear();
@@ -104,34 +149,58 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
       cache = { at: Date.now(), manifest };
       return manifest;
     })
-    .finally(() => { pending = null; });
+    .finally(() => {
+      pending = null;
+    });
   return pending;
 }
 
-/** Nearest 3-hourly frame to the step's valid time; none when it is more than 2 h away. */
+/** Available forecast lead hours from the loaded manifest (relative to now, snapped to 3h/6h). */
+export function manifestForecastHours(manifest: CloudManifest | null, now = Date.now()): number[] {
+  if (!manifest?.frames?.length) return [0, 3, 6, 9, 12, 18, 24, 36, 48, 72];
+  const baseSlot = mapStepTime(0, now);
+  const hours: number[] = [];
+  const seen = new Set<number>();
+  for (const frame of manifest.frames) {
+    const validMs = Date.parse(frame.valid);
+    if (!Number.isFinite(validMs)) continue;
+    const h = Math.round((validMs - baseSlot) / 3600000);
+    if (h < 0 || seen.has(h)) continue;
+    seen.add(h);
+    hours.push(h);
+  }
+  if (!hours.length) return [0, 6, 12, 24, 48, 72];
+  if (!seen.has(0)) hours.unshift(0);
+  return hours.sort((a, b) => a - b);
+}
+
+/** Nearest frame to the requested lead hour; tolerates up to 3.5h gap for 6-hourly day 7-10 steps. */
 export function cloudFrameFor(manifest: CloudManifest, forecastHour: number) {
   const target = mapStepTime(forecastHour);
   let best: CloudFrame | undefined;
   let gap = Infinity;
   for (const frame of manifest.frames) {
     const d = Math.abs(Date.parse(frame.valid) - target);
-    if (d < gap) { gap = d; best = frame; }
+    if (d < gap) {
+      gap = d;
+      best = frame;
+    }
   }
-  return best && gap <= 2 * 3600000 ? best : undefined;
+  return best && gap <= 3.5 * 3600000 ? best : undefined;
 }
 
 export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>
-  `${CLOUD_DATA_BASE}/${fileName}?run=${encodeURIComponent(manifest.run)}`;
+  `${activeBase}/${fileName}?run=${encodeURIComponent(manifest.run)}`;
 
 export const cloudFrameUrl = (manifest: CloudManifest, frame: CloudFrame) =>
-  globalFileUrl(manifest, frame.file);
+  frame.file ? globalFileUrl(manifest, frame.file) : '';
 
 export const satWorldUrl = (manifest: CloudManifest | null, kind: 'picture' | 'clouds'): string => {
   const sw = manifest?.satWorld;
   if (!sw) return '';
   const fileName = kind === 'picture' ? sw.picture : sw.clouds;
   if (!fileName) return '';
-  return `${CLOUD_DATA_BASE}/${fileName}?t=${encodeURIComponent(sw.updatedAt || manifest.generated)}`;
+  return `${activeBase}/${fileName}?t=${encodeURIComponent(sw.updatedAt || manifest.generated)}`;
 };
 
 export const cloudImageCoordinates = (manifest: CloudManifest) => {
@@ -152,23 +221,59 @@ async function fetchCachedJson<T>(url: string): Promise<T> {
         jsonCache.set(url, data);
         return data;
       })
-      .finally(() => { jsonPending.delete(url); });
+      .finally(() => {
+        jsonPending.delete(url);
+      });
     jsonPending.set(url, req);
   }
   return req;
 }
 
-export function loadGlobalPressureFrame(
-  manifest: CloudManifest,
-  frame: CloudFrame
-): Promise<GlobalPressureFrame | null> {
-  if (!frame.msl) return Promise.resolve(null);
-  return fetchCachedJson<GlobalPressureFrame>(globalFileUrl(manifest, frame.msl));
+export function resolvePressureFile(frame: CloudFrame | undefined, model: GlobalModelKey): string | undefined {
+  if (!frame) return undefined;
+  if (model === 'blend') return frame.blendMsl ?? frame.msl;
+  if (model === 'gfs') return frame.gfsMsl ?? frame.msl;
+  return frame.msl;
 }
 
-export function loadGlobalPressureTracks(manifest: CloudManifest): Promise<GlobalPressureTrack[]> {
-  if (!manifest.mslTracks) return Promise.resolve([]);
-  return fetchCachedJson<GlobalPressureTrack[]>(globalFileUrl(manifest, manifest.mslTracks));
+export function loadGlobalPressureFrame(
+  manifest: CloudManifest,
+  frame: CloudFrame,
+  model: GlobalModelKey = 'ecmwf'
+): Promise<GlobalPressureFrame | null> {
+  const file = resolvePressureFile(frame, model);
+  if (!file) return Promise.resolve(null);
+  return fetchCachedJson<GlobalPressureFrame>(globalFileUrl(manifest, file));
+}
+
+export function loadGlobalPressureTracks(
+  manifest: CloudManifest,
+  model: GlobalModelKey = 'ecmwf'
+): Promise<GlobalPressureTrack[]> {
+  const file =
+    model === 'blend'
+      ? (manifest.blendMslTracks ?? manifest.mslTracks)
+      : model === 'gfs'
+        ? (manifest.gfsMslTracks ?? manifest.mslTracks)
+        : manifest.mslTracks;
+  if (!file) return Promise.resolve([]);
+  return fetchCachedJson<GlobalPressureTrack[]>(globalFileUrl(manifest, file));
+}
+
+export interface RadarCoverageGeoJson {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    geometry:
+      | { type: 'Polygon'; coordinates: number[][][] }
+      | { type: 'MultiPolygon'; coordinates: number[][][][] };
+    properties?: Record<string, unknown>;
+  }>;
+}
+
+export function loadRadarCoverage(manifest: CloudManifest): Promise<RadarCoverageGeoJson | null> {
+  if (!manifest.radarCoverage) return Promise.resolve(null);
+  return fetchCachedJson<RadarCoverageGeoJson>(globalFileUrl(manifest, manifest.radarCoverage));
 }
 
 export function loadGlobalWindVectors(
@@ -179,15 +284,43 @@ export function loadGlobalWindVectors(
   return fetchCachedJson<GlobalWindVector[]>(globalFileUrl(manifest, frame.windVec));
 }
 
+/**
+ * Resolves the raw RGB grid filename for a given field and model (blend / ecmwf / gfs / icon).
+ * Falls back cleanly to ECMWF when a sub-model doesn't carry a specific slot (e.g. ICON > 120h).
+ */
 export function gridFileForField(
   frame: CloudFrame | undefined,
-  field: ShaderField
-): string | undefined {
+  field: ShaderField,
+  model: GlobalModelKey = 'ecmwf'
+): { file: string; actualModel: GlobalModelKey } | undefined {
   if (!frame) return undefined;
   const slot = SHADER_FIELD_SPEC[field].slot;
-  if (slot === 'gridA') return frame.gridA;
-  if (slot === 'gridB') return frame.gridB;
-  return frame.gridC;
+  if (slot === 'gridC') {
+    return frame.gridC ? { file: frame.gridC, actualModel: 'ecmwf' } : undefined;
+  }
+  if (slot === 'gridA') {
+    if (model === 'blend' && frame.blendA) return { file: frame.blendA, actualModel: 'blend' };
+    if (model === 'gfs' && frame.gfsA) return { file: frame.gfsA, actualModel: 'gfs' };
+    if (model === 'icon' && frame.iconA) return { file: frame.iconA, actualModel: 'icon' };
+    return frame.gridA ? { file: frame.gridA, actualModel: 'ecmwf' } : undefined;
+  }
+  if (slot === 'gridB') {
+    if (model === 'blend' && frame.blendB) return { file: frame.blendB, actualModel: 'blend' };
+    if (model === 'gfs' && frame.gfsB) return { file: frame.gfsB, actualModel: 'gfs' };
+    if (model === 'icon' && frame.iconB) return { file: frame.iconB, actualModel: 'icon' };
+    return frame.gridB ? { file: frame.gridB, actualModel: 'ecmwf' } : undefined;
+  }
+  if (slot === 'gridD') {
+    if (model === 'blend' && frame.blendD) return { file: frame.blendD, actualModel: 'blend' };
+    if (model === 'gfs' && frame.gfsD) return { file: frame.gfsD, actualModel: 'gfs' };
+    return frame.gridD ? { file: frame.gridD, actualModel: 'ecmwf' } : undefined;
+  }
+  if (slot === 'gridE') {
+    if (model === 'blend' && frame.blendE) return { file: frame.blendE, actualModel: 'blend' };
+    if (model === 'gfs' && frame.gfsE) return { file: frame.gfsE, actualModel: 'gfs' };
+    return frame.gridE ? { file: frame.gridE, actualModel: 'ecmwf' } : undefined;
+  }
+  return undefined;
 }
 
 export function getCachedGlobalGridImage(
@@ -197,7 +330,6 @@ export function getCachedGlobalGridImage(
   const url = globalFileUrl(manifest, fileName);
   const existing = imageCache.get(url);
   if (existing) {
-    // Refresh LRU order.
     imageCache.delete(url);
     imageCache.set(url, existing);
   }
@@ -245,18 +377,15 @@ export function loadGlobalGridImage(
 export function prefetchGlobalGridImage(
   manifest: CloudManifest,
   frame: CloudFrame | undefined,
-  field: ShaderField
+  field: ShaderField,
+  model: GlobalModelKey = 'ecmwf'
 ): void {
-  const fileName = gridFileForField(frame, field);
-  if (!fileName) return;
-  if (getCachedGlobalGridImage(manifest, fileName)) return;
-  loadGlobalGridImage(manifest, fileName).catch(() => undefined);
+  const resolved = gridFileForField(frame, field, model);
+  if (!resolved) return;
+  if (getCachedGlobalGridImage(manifest, resolved.file)) return;
+  loadGlobalGridImage(manifest, resolved.file).catch(() => undefined);
 }
 
-/**
- * A model other than ECMWF: its own Middle-East grid inside the box, the whole-world ECMWF
- * image everywhere else (soft 2° hand-over, so no box edge and no doubled veil).
- */
 export async function cloudsWithModelInset(
   manifest: CloudManifest,
   frame: CloudFrame,
@@ -264,6 +393,8 @@ export async function cloudsWithModelInset(
   box: { latMin: number; latMax: number; lonMin: number; lonMax: number },
   fade: number
 ) {
+  const worldUrl = cloudFrameUrl(manifest, frame);
+  if (!worldUrl) return inset;
   const load = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.crossOrigin = 'anonymous';
@@ -271,7 +402,7 @@ export async function cloudsWithModelInset(
     image.onerror = () => reject(new Error('CLOUD_IMAGE'));
     image.src = url;
   });
-  const [world, model] = await Promise.all([load(cloudFrameUrl(manifest, frame)), load(inset.url)]);
+  const [world, model] = await Promise.all([load(worldUrl), load(inset.url)]);
   const size = world.naturalWidth;
   const height = world.naturalHeight;
   const canvas = document.createElement('canvas');

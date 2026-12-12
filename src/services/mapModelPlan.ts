@@ -161,20 +161,33 @@ const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1
 
 /** Notice for fields/overlays that have one source only and don't follow the model buttons. */
 export function singleSourceNotice(
-  kind: 'uv' | 'dust' | 'dustGlobal' | 'aerosolGlobal' | 'satellite' | 'polarSatellite' | 'radar' | 'cloudsNow' | 'lightningNow',
+  kind:
+    | 'uv'
+    | 'dust'
+    | 'dustGlobal'
+    | 'aerosolGlobal'
+    | 'fogObserved'
+    | 'fogForecast'
+    | 'satellite'
+    | 'polarSatellite'
+    | 'radar'
+    | 'cloudsNow'
+    | 'lightningNow',
   source: ForecastSource
 ): Notice | undefined {
   const selected = isModel(source);
-  if (kind === 'uv') return { ar: 'للأشعة مصدر واحد (الأرصاد الألمانية)، ولا تتغير مع زر النموذج', en: 'UV has a single source (DWD) and does not follow the model buttons' };
-  if (kind === 'dustGlobal') return { ar: 'الغبار العالمي من نموذج GEFS (NOAA · دقة 0.25°)، ولا يتغير مع زر النموذج', en: 'Global dust comes from NOAA GEFS-Aerosols (0.25°) and does not follow the model buttons' };
-  if (kind === 'aerosolGlobal') return { ar: 'إجمالي الهباء الجوي العالمي (غبار ودخان وملوثات) من نموذج GEFS (NOAA · دقة 0.25°)، ولا يتغير مع زر النموذج', en: 'Global total aerosols (dust, smoke, haze) come from NOAA GEFS-Aerosols (0.25°) and do not follow the model buttons' };
-  if (kind === 'dust') return { ar: 'الغبار المرصود من القمر الصناعي Meteosat-12، ولا يتغير مع زر النموذج', en: 'Observed dust comes from Meteosat-12 and does not follow the model buttons' };
-  if (kind === 'satellite') return { ar: 'صورة حقيقية من الأقمار الصناعية، ولا تتغير مع زر النموذج', en: 'Real satellite image; does not follow the model buttons' };
+  if (kind === 'uv') return { ar: 'مؤشر الأشعة الساعي يتغير حسب زاوية الشمس والغيوم (صفر ليلًا)', en: 'Hourly UV adjusts by solar elevation and cloud cover (0 at night)' };
+  if (kind === 'dustGlobal') return { ar: 'توقع الغبار الصحراوي العالمي من NOAA GEFS-Aerosols (دقة 0.25°)', en: 'Global mineral dust forecast from NOAA GEFS-Aerosols (0.25°)' };
+  if (kind === 'aerosolGlobal') return { ar: 'توقع إجمالي الهباء الجوي (غبار ودخان وملوثات) من NOAA GEFS-Aerosols (دقة 0.25°)', en: 'Global total aerosol forecast (dust, smoke, haze) from NOAA GEFS-Aerosols (0.25°)' };
+  if (kind === 'dust') return { ar: 'رصد حيّ للغبار من القمر الصناعي Meteosat-12 (لا يتغير مع زر النموذج)', en: 'Live satellite dust observation from Meteosat-12 (independent of model)' };
+  if (kind === 'fogObserved') return { ar: 'رصد حيّ للضباب والسحب المنخفضة من القمر الصناعي Meteosat-12', en: 'Live satellite fog and low cloud observation from Meteosat-12' };
+  if (kind === 'fogForecast') return { ar: 'توقع الضباب ومدى الرؤية السطحية من NOAA GFS (دقة 0.25°)', en: 'Surface visibility and fog forecast from NOAA GFS (0.25°)' };
+  if (kind === 'satellite') return { ar: 'صور حقيقية من الأقمار الصناعية الثابتة (حركة آخر ساعتين)', en: 'Real geostationary satellite imagery (2-hour loop)' };
   if (kind === 'polarSatellite') return { ar: 'صور يومية من القمر القطبي (ناسا VIIRS)، وتغطي القطبين والعالم', en: 'Daily polar-orbiting imagery (NASA VIIRS) covering both poles and the globe' };
-  if (kind === 'radar') return { ar: 'رصد حقيقي من الرادار، ولا يتغير مع زر النموذج', en: 'Real radar observation; does not follow the model buttons' };
+  if (kind === 'radar') return { ar: 'رصد حيّ من الرادار + توقع قصير المدى (+10…+60 د)؛ المناطق الداكنة خارج تغطية الرادار', en: 'Live radar + short-term advection nowcast (+10…+60 min); dark regions are outside radar coverage' };
   if (!selected) return undefined;
-  if (kind === 'cloudsNow') return { ar: '«الآن» غيوم حقيقية من القمر الصناعي؛ النموذج المختار يظهر من +6', en: '"Now" shows real satellite clouds; the selected model shows from +6' };
-  return { ar: '«الآن» بروق مرصودة فعلًا؛ النموذج المختار يظهر من +6', en: '"Now" shows observed lightning; the selected model shows from +6' };
+  if (kind === 'cloudsNow') return { ar: '«الآن» غيوم حقيقية من القمر الصناعي؛ توقع النموذج المختار يبدأ من +3 ساعات', en: '"Now" shows real satellite clouds; the selected model starts at +3 h' };
+  return { ar: '«الآن» بروق مرصودة فعلًا؛ توقع العواصف (CAPE) يبدأ من +3 ساعات', en: '"Now" shows observed lightning; CAPE thunderstorm forecast starts at +3 h' };
 }
 
 // ---------------------------------------------------------------- colours & legends
@@ -192,12 +205,12 @@ export const temperatureStops = stopsFromBands(
 );
 export const precipitationStops = stopsFromBands(
   precipitationLegend.bands ?? [],
-  [0.1, 0.5, 1, 2, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100, 150, 200, 300],
+  [0.1, 0.3, 0.7, 1.5, 3.5, 7, 12, 18, 25, 35, 50, 70, 90, 125, 200, 300],
   true
 );
 export const humidityStops = stopsFromBands(
   humidityLegend.bands ?? [],
-  [15, 30, 45, 60, 70, 80, 90, 95, 100],
+  [15, 30, 45, 60, 70, 80, 90, 95],
   true
 );
 

@@ -4,12 +4,18 @@ import {
   FiActivity,
   FiCheck,
   FiChevronDown,
+  FiChevronLeft,
+  FiChevronRight,
   FiChevronUp,
   FiCloud,
+  FiCloudRain,
+  FiCloudSnow,
+  FiCompass,
   FiCrosshair,
   FiDroplet,
   FiEye,
   FiEyeOff,
+  FiFastForward,
   FiGlobe,
   FiInfo,
   FiLayers,
@@ -17,6 +23,7 @@ import {
   FiMapPin,
   FiMaximize2,
   FiMinimize2,
+  FiNavigation,
   FiPause,
   FiPlay,
   FiSun,
@@ -31,7 +38,8 @@ import { translations, weatherModels } from '../constants';
 import {
   fetchActiveCyclones,
   fetchRadarFrames,
-  fetchWeatherMapReading
+  fetchWeatherMapReading,
+  type RadarFrame
 } from '../services/weatherMapService';
 import {
   capeStops,
@@ -43,7 +51,6 @@ import {
   GridModelKey,
   loadModelGrid,
   rainWindow,
-  RegionalGrid,
   renderFieldImage
 } from '../services/regionalGrid';
 import { latestMtgTime } from '../services/mtgImagery';
@@ -60,19 +67,25 @@ import {
   loadGlobalPressureFrame,
   loadGlobalPressureTracks,
   loadGlobalWindVectors,
+  loadRadarCoverage,
+  manifestForecastHours,
   prefetchGlobalGridImage,
+  resolvePressureFile,
   satWorldUrl,
-  type CloudFrame,
   type CloudManifest,
+  type GlobalModelKey,
   type GlobalPressureFrame,
   type GlobalPressureTrack,
-  type GlobalWindVector
+  type GlobalWindVector,
+  type RadarCoverageGeoJson
 } from '../services/globalClouds';
 import {
   GlobalFieldShaderLayer,
+  sampleGridScalar,
   type ShaderField
 } from '../services/globalFieldShader';
 import {
+  latestSatelliteHistory,
   latestSatelliteTimes,
   onSatelliteFrameIncomplete,
   oldestSatelliteTime,
@@ -80,9 +93,22 @@ import {
   satelliteListText,
   satellitesInBox,
   satelliteTileUrl,
+  type SatChannel,
   type SatKey,
   type SatTimes
 } from '../services/globalSatellite';
+import {
+  buildAdaptiveWindArrows,
+  decodeWindUvImage,
+  WindParticlesOverlay,
+  type DecodedWindGrid
+} from '../services/windParticlesLayer';
+import {
+  buildRadarCoverageMaskDataUrl,
+  radarNowcastTileUrl,
+  radarPastTileUrl,
+  registerRadarProtocols
+} from '../services/radarNowcast';
 import { bearing, buildTracks, findCentres, isobarFeatures, PressureTrack, trackPointAt } from '../services/pressureCentres';
 import {
   FieldPlan,
@@ -102,21 +128,28 @@ import {
   windStops
 } from '../services/mapModelPlan';
 import {
-  aerosolRaster,
   cloudLegend,
+  eumetsatDustRaster,
   fieldSourceLabel,
+  fogLegend,
   globalAerosolRaster,
   globalDustLegend,
+  gustsLegend,
   humidityLegend,
+  jet250Legend,
   latestPolarDate,
   lightningRaster,
+  observedFogRaster,
   polarSatelliteRaster,
   precipitationLegend,
+  ptypeLegend,
   radarLegend,
   satelliteRaster,
+  temp850Legend,
   temperatureLegend,
   uvLegend,
-  weatherRasterForField
+  weatherRasterForField,
+  z500Legend
 } from '../services/weatherTileService';
 import type { LegendBand, MapLegend, WeatherRasterLayer } from '../services/weatherTileService';
 import {
@@ -133,6 +166,7 @@ interface Props {
   location: Coordinates;
   forecastSource: ForecastSource;
   customBlendModels: WeatherModelKey[];
+  reducedMotion?: boolean;
   onForecastSourceChange: (source: ForecastSource) => void;
   onLocationSelect: (location: Coordinates) => void;
   onUseCurrentLocation: () => void;
@@ -140,6 +174,7 @@ interface Props {
 }
 
 type ProjectionMode = 'flat' | 'globe';
+type FieldGroup = 'surface' | 'hazards' | 'upper';
 
 const emptyFeatureCollection = {
   type: 'FeatureCollection' as const,
@@ -148,57 +183,107 @@ const emptyFeatureCollection = {
 
 const fieldOptions: Array<{
   key: WeatherMapField;
+  group: FieldGroup;
   ar: string;
   en: string;
   icon: React.ReactNode;
 }> = [
-  { key: 'none', ar: 'بدون حقل طقس', en: 'No weather field', icon: <FiMap /> },
-  { key: 'temperature', ar: 'الحرارة', en: 'Temperature', icon: <FiThermometer /> },
-  { key: 'precipitation', ar: 'الهطول', en: 'Precipitation', icon: <FiDroplet /> },
-  { key: 'clouds', ar: 'الغيوم', en: 'Clouds', icon: <FiCloud /> },
-  { key: 'wind', ar: 'الرياح', en: 'Wind', icon: <FiWind /> },
-  { key: 'humidity', ar: 'الرطوبة', en: 'Humidity', icon: <FiDroplet /> },
-  { key: 'pressure', ar: 'الضغط', en: 'Pressure', icon: <FiActivity /> },
-  { key: 'uv', ar: 'الأشعة', en: 'UV', icon: <FiSun /> },
-  { key: 'dust', ar: 'الغبار', en: 'Dust', icon: <FiWind /> }
+  { key: 'none', group: 'surface', ar: 'بدون حقل طقس', en: 'No weather field', icon: <FiMap /> },
+  { key: 'temperature', group: 'surface', ar: 'الحرارة', en: 'Temperature', icon: <FiThermometer /> },
+  { key: 'precipitation', group: 'surface', ar: 'الهطول', en: 'Precipitation', icon: <FiCloudRain /> },
+  { key: 'clouds', group: 'surface', ar: 'الغيوم', en: 'Clouds', icon: <FiCloud /> },
+  { key: 'wind', group: 'surface', ar: 'الرياح', en: 'Wind', icon: <FiWind /> },
+  { key: 'gusts', group: 'surface', ar: 'هبّات الرياح', en: 'Wind gusts', icon: <FiNavigation /> },
+  { key: 'humidity', group: 'surface', ar: 'الرطوبة', en: 'Humidity', icon: <FiDroplet /> },
+  { key: 'pressure', group: 'surface', ar: 'الضغط', en: 'Pressure', icon: <FiActivity /> },
+  { key: 'uv', group: 'surface', ar: 'الأشعة الساعية', en: 'Hourly UV', icon: <FiSun /> },
+  { key: 'ptype', group: 'hazards', ar: 'نوع الهطول', en: 'Precip type', icon: <FiCloudSnow /> },
+  { key: 'fog', group: 'hazards', ar: 'الضباب والرؤية', en: 'Fog & visibility', icon: <FiEye /> },
+  { key: 'dust', group: 'hazards', ar: 'توقع الغبار الصحراوي', en: 'Dust forecast', icon: <FiWind /> },
+  { key: 'aerosol', group: 'hazards', ar: 'توقع إجمالي الهباء', en: 'Total aerosol', icon: <FiCloud /> },
+  { key: 'temp850', group: 'upper', ar: 'حرارة 850 هكتوباسكال', en: '850 hPa temp', icon: <FiThermometer /> },
+  { key: 'z500', group: 'upper', ar: 'ارتفاع 500 هكتوباسكال', en: '500 hPa height', icon: <FiCompass /> },
+  { key: 'jet250', group: 'upper', ar: 'التيار النفاث 250', en: '250 hPa jet', icon: <FiFastForward /> }
 ];
+
+const jetArrowColourExpression = [
+  'step',
+  ['get', 'kn'],
+  '#38BDF8',
+  70, '#22C55E',
+  90, '#FACC15',
+  115, '#F97316',
+  140, '#EF4444',
+  165, '#D946EF',
+  180, '#FFFFFF'
+];
+
+const isCompactMapViewport = () =>
+  typeof window !== 'undefined'
+  && window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)').matches;
 
 /** Labels written «عربي / English» show only the page language (no mixed text in Arabic). */
 const bandText = (label?: string) => {
-  if (!label || !label.includes(' / ')) return label;
+  if (!label || !label.includes(' / ')) return label ?? '';
   const [ar, en] = label.split(' / ');
   return document.documentElement.lang === 'en' ? en : ar;
 };
 
+/** Formats concise ticks directly beneath the colour strip (5 ticks on mobile, 7 on desktop). */
+function buildLegendTicks(bands: LegendBand[], maxTicks: number): string[] {
+  if (!bands.length) return [];
+  const count = Math.min(bands.length, maxTicks);
+  const indices: number[] = [];
+  if (count <= 1) {
+    indices.push(0);
+  } else {
+    for (let i = 0; i < count; i += 1) {
+      indices.push(Math.round((i * (bands.length - 1)) / (count - 1)));
+    }
+  }
+  const unique = [...new Set(indices)];
+  return unique.map((idx, pos) => {
+    const raw = bandText(bands[idx]?.label);
+    if (bands.length <= 5 || !raw.includes(' – ')) return raw;
+    const [start, end] = raw.split(' – ');
+    return pos === unique.length - 1 ? end : start;
+  });
+}
+
 const LegendStrip = ({
   bands,
-  label
+  label,
+  compactMode = false
 }: {
   bands: LegendBand[];
   label?: string;
-}) => (
-  <div className="map-legend-series">
-    {label && <strong className="map-legend-series-label">{label}</strong>}
-    <div
-      className="map-legend-band-strip"
-      dir="ltr"
-      style={{ gridTemplateColumns: `repeat(${bands.length}, minmax(4px, 1fr))` }}
-    >
-      {bands.map((band, index) => (
-        <span
-          key={`${band.label}-${index}`}
-          aria-hidden="true"
-          style={{ backgroundColor: band.color }}
-        />
-      ))}
+  compactMode?: boolean;
+}) => {
+  const ticks = buildLegendTicks(bands, compactMode ? 5 : 7);
+  return (
+    <div className="map-legend-series">
+      {label && <strong className="map-legend-series-label">{label}</strong>}
+      <div
+        className="map-legend-band-strip"
+        dir="ltr"
+        style={{ gridTemplateColumns: `repeat(${bands.length}, minmax(4px, 1fr))` }}
+      >
+        {bands.map((band, index) => (
+          <span
+            key={`${band.label}-${index}`}
+            aria-hidden="true"
+            style={{ backgroundColor: band.color }}
+          />
+        ))}
+      </div>
+      <div className="map-legend-boundaries" dir="ltr">
+        {ticks.map((tick, idx) => (
+          <span key={`${tick}-${idx}`}>{tick}</span>
+        ))}
+      </div>
     </div>
-    <div className="map-legend-boundaries" dir="ltr">
-      <span>{bandText(bands[0]?.label)}</span>
-      {bands.length > 2 && <span>{bandText(bands[Math.floor((bands.length - 1) / 2)]?.label)}</span>}
-      {bands.length > 1 && <span>{bandText(bands[bands.length - 1]?.label)}</span>}
-    </div>
-  </div>
-);
+  );
+};
 
 const LegendBandList = ({ bands }: { bands: LegendBand[] }) => (
   <div className="map-legend-band-list" dir="ltr">
@@ -216,14 +301,21 @@ const MapLegendCard = ({
   legend,
   note,
   title,
-  extras
+  extras,
+  showRadarCoverageKey,
+  showParticlesToggle,
+  particlesActive,
+  onToggleParticles
 }: {
   language: Language;
   legend: MapLegend;
   note?: string;
   title: string;
-  /** Secondary layer legends when multiple overlays (radar, dust, lightning + field) are active together. */
   extras?: Array<{ title: string; legend: MapLegend }>;
+  showRadarCoverageKey?: boolean;
+  showParticlesToggle?: boolean;
+  particlesActive?: boolean;
+  onToggleParticles?: () => void;
 }) => {
   const bands = legend.bands ?? [];
   const secondaryBands = legend.secondaryBands ?? [];
@@ -231,10 +323,9 @@ const MapLegendCard = ({
   const secondaryLabel = language === 'ar' ? legend.secondaryLabelAr : legend.secondaryLabelEn;
   const unit = language === 'ar' ? legend.unitAr : legend.unitEn;
   const legendNote = language === 'ar' ? legend.noteAr : legend.noteEn;
-  // Phone: the full legend (two strips, notes, the field strip under lightning) covered half
-  // the map (PC review 1 Dec 2026) — start as one compact strip, details one tap away.
+  // On mobile phones, start collapsed so >80% of the live map stays unobscured.
   const [compact, setCompact] = useState(() => isCompactMapViewport());
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => isCompactMapViewport());
   const hasMore = !!(secondaryBands.length || (extras && extras.length > 0) || legendNote || note || legend.kind === 'bands');
   const collapseLabel = collapsed
     ? (language === 'ar' ? 'إظهار مفتاح الألوان' : 'Expand legend')
@@ -249,6 +340,16 @@ const MapLegendCard = ({
         <strong>{title}</strong>
         {unit && <span>{unit}</span>}
         <div className="map-legend-actions">
+          {!collapsed && showParticlesToggle && onToggleParticles && (
+            <button
+              type="button"
+              className={`map-legend-more${particlesActive ? ' active' : ''}`}
+              aria-pressed={!!particlesActive}
+              onClick={onToggleParticles}
+            >
+              <FiWind /> {language === 'ar' ? 'الجسيمات' : 'Flow'}
+            </button>
+          )}
           {!collapsed && isCompactMapViewport() && hasMore && (
             <button type="button" className="map-legend-more" aria-expanded={!compact} onClick={() => setCompact((c) => !c)}>
               {compact ? (language === 'ar' ? 'تفاصيل ▾' : 'More ▾') : (language === 'ar' ? 'إخفاء ▴' : 'Less ▴')}
@@ -269,11 +370,18 @@ const MapLegendCard = ({
 
       {!collapsed && (
         <>
+          {showRadarCoverageKey && (
+            <div className="map-radar-coverage-key">
+              <span><i className="cov-inside" /> {language === 'ar' ? 'ضمن تغطية الرادار' : 'Inside radar coverage'}</span>
+              <span><i className="cov-outside" /> {language === 'ar' ? 'خارج تغطية الرادار' : 'No radar coverage'}</span>
+            </div>
+          )}
+
           {legend.kind === 'bands' && bands.length > 0 && (
             <>
-              <LegendStrip bands={bands} label={primaryLabel} />
+              <LegendStrip bands={bands} label={primaryLabel} compactMode={isCompactMapViewport()} />
               {secondaryBands.length > 0 && (
-                <LegendStrip bands={secondaryBands} label={secondaryLabel} />
+                <LegendStrip bands={secondaryBands} label={secondaryLabel} compactMode={isCompactMapViewport()} />
               )}
               <details className="map-legend-details">
                 <summary>
@@ -309,7 +417,7 @@ const MapLegendCard = ({
           {legend.kind === 'pressure' && (
             <div className="map-symbol-legend map-pressure-legend" dir="ltr">
               <span className="map-isobar-sample" />
-              <b>1015 hPa</b>
+              <b>1015 hPa · L / H</b>
             </div>
           )}
 
@@ -319,11 +427,12 @@ const MapLegendCard = ({
             if (extra.legend.kind === 'bands' && (extra.legend.bands?.length ?? 0) > 0) {
               return (
                 <div className="map-legend-extra-block" key={`${extra.title}-${idx}`}>
-                  <LegendStrip bands={extra.legend.bands ?? []} label={extraHeading} />
+                  <LegendStrip bands={extra.legend.bands ?? []} label={extraHeading} compactMode={isCompactMapViewport()} />
                   {(extra.legend.secondaryBands?.length ?? 0) > 0 && (
                     <LegendStrip
                       bands={extra.legend.secondaryBands ?? []}
                       label={language === 'ar' ? extra.legend.secondaryLabelAr : extra.legend.secondaryLabelEn}
+                      compactMode={isCompactMapViewport()}
                     />
                   )}
                 </div>
@@ -335,7 +444,7 @@ const MapLegendCard = ({
                   <strong className="map-legend-series-label">{extraHeading}</strong>
                   <div className="map-symbol-legend map-pressure-legend" dir="ltr">
                     <span className="map-isobar-sample" />
-                    <b>1015 hPa</b>
+                    <b>1015 hPa · L / H</b>
                   </div>
                 </div>
               );
@@ -364,21 +473,12 @@ const MapLegendCard = ({
   );
 };
 
-const futureHours = [0, 6, 12, 24, 48, 72];
-const isCompactMapViewport = () =>
-  typeof window !== 'undefined'
-  && window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)').matches;
-
-// Just inside ±180°: MapLibre 5 throws on setMaxBounds with exactly ±180 (seen 1 Dec 2026).
+// Just inside ±180°: MapLibre 5 throws on setMaxBounds with exactly ±180.
 const WORLD_BOUNDS: [[number, number], [number, number]] = [[-179.99, -84.9], [179.99, 84.9]];
-/** Lowest zoom at which one world still fills the map width (flat map, 512-px world at z0). */
 let globeActive = false;
-/** Zoom at which the globe's diameter (≈ 512·2^z/π px) is ~80 % of the map's short side. */
 function globeFitZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
   const box = map?.getContainer();
   const side = Math.min(box?.clientWidth || 800, box?.clientHeight || 600);
-  // MapLibre's globe shrinks by cos(latitude of the centre) at a given zoom; compensate so the
-  // ball really fills ~88 % of the short side (measured 65 % on the PC at 2560 before).
   const lat = Math.min(60, Math.abs(map?.getCenter?.().lat ?? 25));
   const k = 1 / Math.cos((lat * Math.PI) / 180);
   return Math.min(3, Math.max(0.6, Math.log2((0.88 * k * side * Math.PI) / 512)));
@@ -409,7 +509,6 @@ const toCyclonesGeoJson = (cyclones: TropicalCycloneFeature[]) => ({
   }))
 });
 
-/** White arrow pointing north (SDF, so MapLibre can colour it). */
 const createArrowIcon = () => {
   const canvas = document.createElement('canvas');
   canvas.width = 48;
@@ -474,11 +573,33 @@ const createMapIcon = (kind: 'pin' | 'cyclone') => {
   return context.getImageData(0, 0, 64, 64);
 };
 
+const globalModelLabels = (model: GlobalModelKey, language: Language) => {
+  if (model === 'blend') {
+    return language === 'ar'
+      ? { short: 'تجميع النماذج (ECMWF + GFS + ICON)', detail: 'متوسط النماذج العالمية (ECMWF + GFS + ICON)' }
+      : { short: 'Multi-model blend (ECMWF + GFS + ICON)', detail: 'Global multi-model consensus (ECMWF + GFS + ICON)' };
+  }
+  if (model === 'gfs') {
+    return language === 'ar'
+      ? { short: 'نموذج GFS الأمريكي (NOAA)', detail: 'نموذج GFS الأمريكي (دقة ~25 كم) للعالم كله' }
+      : { short: 'NOAA GFS model', detail: 'NOAA GFS global model (~25 km)' };
+  }
+  if (model === 'icon') {
+    return language === 'ar'
+      ? { short: 'نموذج ICON الأوروبي (~7 كم فوق المتوسط)', detail: 'نموذج DWD ICON-EU عالي الدقة (~7 كم فوق الأردن والمتوسط وأوروبا)' }
+      : { short: 'DWD ICON-EU (~7 km Levant/Europe)', detail: 'High-resolution DWD ICON-EU (~7 km over Jordan, East Med & Europe)' };
+  }
+  return language === 'ar'
+    ? { short: 'ECMWF الأوروبي', detail: 'النموذج الأوروبي ECMWF (IFS · دقة ~25 كم) للعالم كله' }
+    : { short: 'ECMWF IFS', detail: 'European ECMWF model (IFS · ~25 km) covering the whole world' };
+};
+
 export default function WeatherMap({
   language,
   location,
   forecastSource,
   customBlendModels,
+  reducedMotion = false,
   onForecastSourceChange,
   onLocationSelect,
   onUseCurrentLocation,
@@ -488,10 +609,11 @@ export default function WeatherMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
-  const aerosolShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const weatherFieldShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
+  const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
+  const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
   const onLocationSelectRef = useRef(onLocationSelect);
   const readingAbortRef = useRef<AbortController | null>(null);
@@ -499,18 +621,26 @@ export default function WeatherMap({
   const gestureStartRef = useRef<{ x: number; y: number } | null>(null);
   const gestureMovedRef = useRef(false);
   const gestureResetTimerRef = useRef<number | null>(null);
+
   const [projection, setProjection] = useState<ProjectionMode>('flat');
   const [field, setField] = useState<WeatherMapField>('temperature');
   const [radarEnabled, setRadarEnabled] = useState(false);
   const [satelliteEnabled, setSatelliteEnabled] = useState(false);
+  const [satChannel, setSatChannel] = useState<SatChannel>('geocolour');
+  const [satHistory, setSatHistory] = useState<SatTimes[]>([]);
+  const [satFrameIndex, setSatFrameIndex] = useState(0);
+  const [satLoopMode, setSatLoopMode] = useState(false);
   const [polarSatelliteEnabled, setPolarSatelliteEnabled] = useState(false);
   const [polarDate, setPolarDate] = useState('');
   const [satLiveDetailZoom, setSatLiveDetailZoom] = useState(false);
-  const [aerosolEnabled, setAerosolEnabled] = useState(false);
+  const [regionalPressureZoom, setRegionalPressureZoom] = useState(true);
+  const [observedDustEnabled, setObservedDustEnabled] = useState(false);
+  const [observedFogEnabled, setObservedFogEnabled] = useState(false);
   const [cyclonesEnabled, setCyclonesEnabled] = useState(false);
   const [lightningEnabled, setLightningEnabled] = useState(false);
+  const [windParticlesEnabled, setWindParticlesEnabled] = useState(() => !reducedMotion);
   const [layersOpen, setLayersOpen] = useState(false);
-  const [statusCollapsed, setStatusCollapsed] = useState(false);
+  const [statusCollapsed, setStatusCollapsed] = useState(() => isCompactMapViewport());
   const [overlaysHidden, setOverlaysHidden] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -522,61 +652,138 @@ export default function WeatherMap({
   const [shaderFailed, setShaderFailed] = useState(false);
   const [shaderFieldLoading, setShaderFieldLoading] = useState(false);
   const [forecastHourIndex, setForecastHourIndex] = useState(0);
-  const [radarFrames, setRadarFrames] = useState<Array<{ host: string; path: string; time: number }>>([]);
+  const [playSpeed, setPlaySpeed] = useState<1 | 2>(1);
+  const [radarFrames, setRadarFrames] = useState<RadarFrame[]>([]);
   const [radarFrameIndex, setRadarFrameIndex] = useState(0);
+  const [radarCoverage, setRadarCoverage] = useState<RadarCoverageGeoJson | null>(null);
   const [playing, setPlaying] = useState(false);
   const [creditsOpen, setCreditsOpen] = useState(false);
   const [pendingLocation, setPendingLocation] = useState<Coordinates | null>(null);
   const [selectedFieldReading, setSelectedFieldReading] = useState<{ text: string } | null>(null);
-  // Newest Meteosat-12 frame times (ISO), refreshed while a satellite-based layer is on.
-  const [mtgTimes, setMtgTimes] = useState<{ geo?: string; dust?: string; lightning?: string }>({});
-  // Whole-world satellite picture: newest frame of each geostationary satellite, and the
-  // satellites inside the current view (named in the source card).
+  const [mtgTimes, setMtgTimes] = useState<{ geo?: string; dust?: string; fog?: string; lightning?: string }>({});
   const [satTimes, setSatTimes] = useState<SatTimes>({});
   const [viewSats, setViewSats] = useState<SatKey[]>(['mtg']);
-  // Open-Meteo model grids loaded so far (one per model, loaded only when needed).
   const [grids, setGrids] = useState<GridState>({});
-  // Whole-world ECMWF open-data forecast layers (manifest + precomputed pressure & wind vectors).
   const [cloudManifest, setCloudManifest] = useState<CloudManifest | null>(null);
   const [cloudManifestStatus, setCloudManifestStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [globalPressureData, setGlobalPressureData] = useState<{ run: string; key: string; frame: GlobalPressureFrame } | null>(null);
+  const [pressureLoadFailedKey, setPressureLoadFailedKey] = useState('');
   const [globalPressureTracks, setGlobalPressureTracks] = useState<GlobalPressureTrack[]>([]);
   const [globalWindVectors, setGlobalWindVectors] = useState<{ run: string; key: string; vectors: GlobalWindVector[] } | null>(null);
-  // Pressure animation: the exact forecast hour shown while playing (null = the step button).
+  const [decodedWindGrid, setDecodedWindGrid] = useState<{ key: string; grid: DecodedWindGrid; isJet: boolean } | null>(null);
+  const [viewportNonce, setViewportNonce] = useState(0);
   const [animHour, setAnimHour] = useState<number | null>(null);
+
   const selectedCoordinates = pendingLocation ?? location;
-  const forecastHour = futureHours[forecastHourIndex];
+  const futureHours = useMemo(() => manifestForecastHours(cloudManifest), [cloudManifest]);
+  const safeHourIndex = Math.min(forecastHourIndex, Math.max(0, futureHours.length - 1));
+  const forecastHour = futureHours[safeHourIndex] ?? 0;
+
+  useEffect(() => {
+    if (forecastHourIndex >= futureHours.length && futureHours.length > 0) {
+      setForecastHourIndex(futureHours.length - 1);
+    }
+  }, [forecastHourIndex, futureHours.length]);
+
+  useEffect(() => {
+    if (reducedMotion) setWindParticlesEnabled(false);
+  }, [reducedMotion]);
+
+  // Resolve requested global model from the forecast source selector:
+  // blend/custom -> true multi-model mean ('blend'); ecmwf/gfs/icon -> native global shader grids!
+  // gem/jma -> continue using Open-Meteo regional model grids.
+  const requestedGlobalModel: GlobalModelKey | null =
+    forecastSource === 'blend' || forecastSource === 'custom'
+      ? 'blend'
+      : forecastSource === 'ecmwf'
+        ? 'ecmwf'
+        : forecastSource === 'gfs'
+          ? 'gfs'
+          : forecastSource === 'icon'
+            ? 'icon'
+            : null;
+  const effectiveGlobalModel: GlobalModelKey = requestedGlobalModel ?? 'ecmwf';
+
   const pressureHour = field === 'pressure' && animHour !== null ? animHour : forecastHour;
-  const isDefaultOrEcmwf = forecastSource === 'ecmwf' || !(forecastSource in GRID_MODELS);
-  const isGlobalCapableField = field === 'temperature' || field === 'precipitation' || field === 'wind'
-    || field === 'humidity' || field === 'pressure' || field === 'dust' || field === 'uv'
-    || (field === 'clouds' && forecastHour > 0);
+  const isGlobalModelSource = requestedGlobalModel !== null;
+  const isSingleGlobalOnlyField =
+    field === 'dust'
+    || field === 'aerosol'
+    || field === 'uv'
+    || field === 'gusts'
+    || field === 'ptype'
+    || field === 'fog'
+    || field === 'temp850'
+    || field === 'z500'
+    || field === 'jet250';
+  const isGlobalCapableField =
+    field === 'temperature'
+    || field === 'precipitation'
+    || field === 'wind'
+    || field === 'humidity'
+    || field === 'pressure'
+    || (field === 'clouds' && forecastHour > 0)
+    || isSingleGlobalOnlyField;
+
   const waitingForGlobalManifest = cloudManifestStatus === 'loading'
-    && (isDefaultOrEcmwf || field === 'dust' || field === 'uv')
+    && (isGlobalModelSource || isSingleGlobalOnlyField)
     && isGlobalCapableField;
-  const waitingForGlobalCape = cloudManifestStatus === 'loading' && isDefaultOrEcmwf && lightningEnabled && forecastHour > 0;
+  const waitingForGlobalCape = cloudManifestStatus === 'loading'
+    && isGlobalModelSource
+    && lightningEnabled
+    && forecastHour > 0;
+
   const globalFieldFrame = cloudManifest
     ? cloudFrameFor(cloudManifest, field === 'pressure' ? pressureHour : forecastHour)
     : undefined;
+
   const hasGlobalDust = field === 'dust' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasDust;
-  const hasGlobalUv = field === 'uv' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.uvDay;
+  const hasGlobalAerosol = field === 'aerosol' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasAerosol;
+  const hasGlobalUv = field === 'uv' && !!globalFieldFrame?.gridC && (!!globalFieldFrame?.hasHourlyUv || !!globalFieldFrame?.uvDay);
+
+  const shaderMainField: ShaderField | null =
+    field === 'temperature'
+    || field === 'precipitation'
+    || field === 'wind'
+    || field === 'gusts'
+    || field === 'humidity'
+    || (field === 'clouds' && forecastHour > 0)
+    || field === 'ptype'
+    || field === 'fog'
+    || field === 'temp850'
+    || field === 'z500'
+    || field === 'jet250'
+    || hasGlobalDust
+    || hasGlobalAerosol
+    || hasGlobalUv
+      ? field
+      : null;
+
+  const resolvedShaderGrid = shaderMainField
+    ? gridFileForField(globalFieldFrame, shaderMainField, effectiveGlobalModel)
+    : undefined;
+
+  const resolvedPressureFile = resolvePressureFile(globalFieldFrame, effectiveGlobalModel);
+
   const globalFieldFile = (() => {
     if (!globalFieldFrame) return undefined;
+    if (field === 'pressure') return resolvedPressureFile;
+    if (resolvedShaderGrid) return resolvedShaderGrid.file;
     if (field === 'clouds') return forecastHour > 0 ? globalFieldFrame.file : undefined;
     if (field === 'temperature') return globalFieldFrame.t2m;
     if (field === 'precipitation') return globalFieldFrame.rain;
     if (field === 'wind') return globalFieldFrame.wind;
     if (field === 'humidity') return globalFieldFrame.rh;
-    if (field === 'pressure') return globalFieldFrame.msl;
-    if (field === 'dust') return hasGlobalDust ? globalFieldFrame.gridC : undefined;
-    if (field === 'uv') return hasGlobalUv ? globalFieldFrame.gridC : undefined;
     return undefined;
   })();
+
   const globalCloudBase = field === 'clouds' && forecastHour > 0 && cloudManifest
     ? cloudFrameFor(cloudManifest, forecastHour)
     : undefined;
-  const useGlobalFieldDirect = (!!globalFieldFile && isDefaultOrEcmwf) || hasGlobalDust || hasGlobalUv;
-  /** Fields the model buttons drive (when not served directly by global ECMWF static layers). */
+
+  const useGlobalFieldDirect = (!!globalFieldFile && isGlobalModelSource) || isSingleGlobalOnlyField && !!globalFieldFile;
+
+  /** Fields the regional Open-Meteo grid drives (GEM / JMA or fallback if global manifest fails). */
   const gridField: GridField | null = !useGlobalFieldDirect && !waitingForGlobalManifest
     && (field === 'temperature' || field === 'precipitation' || field === 'wind'
       || field === 'humidity' || field === 'pressure' || (field === 'clouds' && forecastHour > 0))
@@ -591,12 +798,15 @@ export default function WeatherMap({
     && !!fieldPlan
     && (fieldPlan.type === 'unavailable' || (fieldPlan.type === 'dwd' && forecastSource !== 'icon'));
   const useGlobalField = useGlobalFieldDirect || useGlobalFieldFallback;
-  const useGlobalPressure = useGlobalField && field === 'pressure' && !!globalFieldFrame?.msl;
-  const useGlobalWind = useGlobalField && field === 'wind' && !!globalFieldFrame?.wind;
+  const useGlobalPressure = useGlobalField && field === 'pressure' && !!resolvedPressureFile;
+  const needsZ500Contours = field === 'z500' && !!resolvedPressureFile;
+  const useGlobalWind = useGlobalField && (field === 'wind' || field === 'gusts' || field === 'jet250');
+
   const globalCapeFrame = cloudManifest && lightningEnabled && forecastHour > 0
     ? cloudFrameFor(cloudManifest, forecastHour)
     : undefined;
-  const useGlobalCapeDirect = !!globalCapeFrame?.cape && isDefaultOrEcmwf;
+  const resolvedCapeGrid = gridFileForField(globalCapeFrame, 'cape', effectiveGlobalModel);
+  const useGlobalCapeDirect = !!(resolvedCapeGrid || globalCapeFrame?.cape) && isGlobalModelSource;
   const capePlan = useMemo<FieldPlan | null>(
     () => lightningEnabled && forecastHour > 0 && !useGlobalCapeDirect && !waitingForGlobalCape
       ? planField('cape', forecastHour, forecastSource, grids)
@@ -604,63 +814,74 @@ export default function WeatherMap({
     [forecastHour, forecastSource, grids, lightningEnabled, useGlobalCapeDirect, waitingForGlobalCape]
   );
   const useGlobalCape = useGlobalCapeDirect
-    || (!!globalCapeFrame?.cape && (!capePlan || capePlan.type === 'unavailable'));
-  const shaderMainField: ShaderField | null =
-    field === 'temperature'
-    || field === 'precipitation'
-    || field === 'wind'
-    || field === 'humidity'
-    || (field === 'clouds' && forecastHour > 0)
-    || hasGlobalDust
-    || hasGlobalUv
-      ? field
-      : null;
-  const globalGridFile = useGlobalField && shaderMainField
-    ? gridFileForField(globalFieldFrame, shaderMainField)
-    : undefined;
+    || (!!(resolvedCapeGrid || globalCapeFrame?.cape) && (!capePlan || capePlan.type === 'unavailable'));
+
+  const globalGridFile = useGlobalField && resolvedShaderGrid ? resolvedShaderGrid.file : undefined;
+  const actualGlobalModel: GlobalModelKey = resolvedShaderGrid?.actualModel
+    ?? (field === 'pressure'
+      ? (effectiveGlobalModel === 'blend' && globalFieldFrame?.blendMsl
+        ? 'blend'
+        : effectiveGlobalModel === 'gfs' && globalFieldFrame?.gfsMsl
+          ? 'gfs'
+          : 'ecmwf')
+      : effectiveGlobalModel);
   const useShaderField = !shaderFailed && !!globalGridFile && !!cloudManifest && !!shaderMainField;
-  const useShaderCape = !shaderFailed && useGlobalCape && !!cloudManifest && !!globalCapeFrame?.gridB;
-  /** Global static ECMWF layer, DWD tiles, or satellite observation for the field. */
+  const useShaderCape = !shaderFailed && useGlobalCape && !!cloudManifest && !!resolvedCapeGrid;
+
+  /** Global multi-model shader/static layer, DWD tiles, or satellite observation for the field. */
   const tileRaster = useMemo<WeatherRasterLayer | null>(
     () => {
       if (field === 'none') return null;
       if (useGlobalField && globalFieldFrame && globalFieldFile && cloudManifest) {
         const coords = cloudImageCoordinates(cloudManifest);
-        const notBlend = forecastSource === 'ecmwf';
+        const mLabel = globalModelLabels(actualGlobalModel, language);
+        const runForModel =
+          actualGlobalModel === 'gfs'
+            ? (cloudManifest.gfsRun ?? cloudManifest.run)
+            : actualGlobalModel === 'icon'
+              ? (cloudManifest.iconRun ?? cloudManifest.run)
+              : cloudManifest.run;
         const commonGlobal = {
-          attribution: 'ECMWF open data (CC-BY 4.0) · IFS 0.25°',
+          attribution: actualGlobalModel === 'blend'
+            ? 'ECMWF IFS + NOAA GFS + DWD ICON-EU'
+            : actualGlobalModel === 'gfs'
+              ? 'NOAA GFS 0.25° Open Data'
+              : actualGlobalModel === 'icon'
+                ? 'DWD ICON-EU 0.0625° · ECMWF global'
+                : 'ECMWF open data (CC-BY 4.0) · IFS 0.25°',
           gridVariable: undefined,
-          gridModel: notBlend ? 'ecmwf' : undefined,
+          gridModel: actualGlobalModel,
           maxZoom: 10,
-          runTime: cloudManifest.run,
+          runTime: runForModel,
           supportsForecast: true,
           tileSize: 512,
           tileUrl: '',
           validTime: globalFieldFrame.valid
         };
+
         if (field === 'clouds') {
           return {
             ...commonGlobal,
-            labelAr: 'توقع غطاء الغيوم · ECMWF · يغطي العالم كله',
-            labelEn: 'Cloud-cover forecast · ECMWF · whole world',
+            labelAr: `توقع غطاء الغيوم · ${mLabel.short}`,
+            labelEn: `Cloud-cover forecast · ${mLabel.short}`,
             legend: cloudLegend,
-            noteAr: 'هذا توقع من النموذج الأوروبي وليس رصدًا؛ دقته حوالي 25 كم. للغيوم الحقيقية الآن اختر «الآن»',
-            noteEn: 'ECMWF model forecast, not an observation; about 25 km detail. Pick "Now" for real observed clouds',
-            imageUrl: cloudFrameUrl(cloudManifest, globalFieldFrame),
+            noteAr: `${mLabel.detail} · للغيوم الحقيقية المرصودة الآن اختر «الآن»`,
+            noteEn: `${mLabel.detail} · pick "Now" for live satellite clouds`,
+            imageUrl: globalFieldFrame.file ? cloudFrameUrl(cloudManifest, globalFieldFrame) : undefined,
             imageCoordinates: coords,
-            opacity: 0.85,
+            opacity: 0.84,
             timeKind: 'instant'
           };
         }
         if (field === 'temperature') {
           return {
             ...commonGlobal,
-            labelAr: 'حرارة على ارتفاع 2 م · ECMWF · يغطي العالم كله',
-            labelEn: '2 m temperature · ECMWF · whole world',
+            labelAr: `حرارة على ارتفاع 2 م · ${mLabel.short}`,
+            labelEn: `2 m temperature · ${mLabel.short}`,
             legend: temperatureLegend,
-            noteAr: 'النموذج الأوروبي ECMWF (دقة ~25 كم) للعالم كله',
-            noteEn: 'European ECMWF model (~25 km) covering the whole world',
-            imageUrl: globalFileUrl(cloudManifest, globalFieldFile),
+            noteAr: mLabel.detail,
+            noteEn: mLabel.detail,
+            imageUrl: globalFieldFrame.t2m ? globalFileUrl(cloudManifest, globalFieldFrame.t2m) : undefined,
             imageCoordinates: coords,
             opacity: 0.78,
             timeKind: 'instant'
@@ -673,14 +894,14 @@ export default function WeatherMap({
             : undefined;
           return {
             ...commonGlobal,
-            labelAr: 'مجموع المطر كل 6 ساعات · ECMWF · يغطي العالم كله',
-            labelEn: '6-hour rain total · ECMWF · whole world',
+            labelAr: `مجموع المطر كل 6 ساعات · ${mLabel.short}`,
+            labelEn: `6-hour rain total · ${mLabel.short}`,
             legend: precipitationLegend,
-            noteAr: 'النموذج الأوروبي ECMWF (دقة ~25 كم) للعالم كله',
-            noteEn: 'European ECMWF model (~25 km) covering the whole world',
-            imageUrl: globalFileUrl(cloudManifest, globalFieldFile),
+            noteAr: mLabel.detail,
+            noteEn: mLabel.detail,
+            imageUrl: globalFieldFrame.rain ? globalFileUrl(cloudManifest, globalFieldFrame.rain) : undefined,
             imageCoordinates: coords,
-            opacity: 0.72,
+            opacity: 0.78,
             timeKind: 'window6h',
             windowStart
           };
@@ -688,26 +909,40 @@ export default function WeatherMap({
         if (field === 'wind') {
           return {
             ...commonGlobal,
-            labelAr: 'رياح على ارتفاع 10 م · ECMWF · يغطي العالم كله',
-            labelEn: '10 m wind · ECMWF · whole world',
+            labelAr: `رياح على ارتفاع 10 م · ${mLabel.short}`,
+            labelEn: `10 m wind · ${mLabel.short}`,
             legend: gridWindLegend,
-            noteAr: 'النموذج الأوروبي ECMWF (دقة ~25 كم) للعالم كله',
-            noteEn: 'European ECMWF model (~25 km) covering the whole world',
-            imageUrl: globalFileUrl(cloudManifest, globalFieldFile),
+            noteAr: language === 'ar'
+              ? `${mLabel.detail} · الجسيمات والأسهم التفاعلية تُظهر اتجاه الريح`
+              : `${mLabel.detail} · streamlines and arrows show wind direction`,
+            noteEn: `${mLabel.detail} · streamlines and arrows show wind direction`,
+            imageUrl: globalFieldFrame.wind ? globalFileUrl(cloudManifest, globalFieldFrame.wind) : undefined,
             imageCoordinates: coords,
-            opacity: 0.62,
+            opacity: 0.64,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'gusts') {
+          return {
+            ...commonGlobal,
+            labelAr: `هبّات الرياح 10 م · ${mLabel.short}`,
+            labelEn: `10 m wind gusts · ${mLabel.short}`,
+            legend: gustsLegend,
+            noteAr: mLabel.detail,
+            noteEn: mLabel.detail,
+            opacity: 0.76,
             timeKind: 'instant'
           };
         }
         if (field === 'humidity') {
           return {
             ...commonGlobal,
-            labelAr: 'الرطوبة النسبية على ارتفاع 2 م · ECMWF · يغطي العالم كله',
-            labelEn: '2 m relative humidity · ECMWF · whole world',
+            labelAr: `الرطوبة النسبية 2 م · ${mLabel.short}`,
+            labelEn: `2 m relative humidity · ${mLabel.short}`,
             legend: humidityLegend,
-            noteAr: 'النموذج الأوروبي ECMWF (دقة ~25 كم) للعالم كله',
-            noteEn: 'European ECMWF model (~25 km) covering the whole world',
-            imageUrl: globalFileUrl(cloudManifest, globalFieldFile),
+            noteAr: mLabel.detail,
+            noteEn: mLabel.detail,
+            imageUrl: globalFieldFrame.rh ? globalFileUrl(cloudManifest, globalFieldFrame.rh) : undefined,
             imageCoordinates: coords,
             opacity: 0.76,
             timeKind: 'instant'
@@ -716,18 +951,80 @@ export default function WeatherMap({
         if (field === 'pressure') {
           return {
             ...commonGlobal,
-            labelAr: 'الضغط عند سطح البحر ومسارات المنخفضات · ECMWF · يغطي العالم كله',
-            labelEn: 'Sea-level pressure and low tracks · ECMWF · whole world',
+            labelAr: `الضغط عند سطح البحر ومسارات المنخفضات · ${mLabel.short}`,
+            labelEn: `Sea-level pressure & storm tracks · ${mLabel.short}`,
             legend: {
               kind: 'pressure',
               unitAr: 'هكتوباسكال',
               unitEn: 'hPa',
-              noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز خلال التوقع، والسهم = اتجاه حركته. اضغط ▶ لتشوف الحركة',
-              noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed line = the centre\'s track; arrow = movement direction. Press ▶ to animate'
+              noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز خلال التوقع',
+              noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed lines trace centre tracks across the forecast'
             },
-            noteAr: 'النموذج الأوروبي ECMWF للعالم كله',
-            noteEn: 'European ECMWF model covering the whole world',
+            noteAr: mLabel.detail,
+            noteEn: mLabel.detail,
             opacity: 0.95,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'ptype') {
+          return {
+            ...commonGlobal,
+            labelAr: `نوع الهطول السطحي · ${mLabel.short}`,
+            labelEn: `Surface precipitation type · ${mLabel.short}`,
+            legend: ptypeLegend,
+            noteAr: language === 'ar' ? 'يميز المطر عن الثلج والمطر المتجمد والبرد' : 'Distinguishes rain, snow, mix, freezing rain and ice',
+            noteEn: 'Distinguishes rain, snow, mix, freezing rain and ice',
+            opacity: 0.84,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'fog') {
+          return {
+            ...commonGlobal,
+            attribution: 'NOAA GFS 0.25° · Surface visibility',
+            labelAr: 'توقع الضباب ومدى الرؤية الأفقية · NOAA GFS',
+            labelEn: 'Fog & horizontal visibility forecast · NOAA GFS',
+            legend: fogLegend,
+            noteAr: language === 'ar' ? 'الأصفر = ضباب كثيف (رؤية < 1 كم) · لرصد الضباب الحقيقي الآن فعّل «رصد الضباب بالقمر الصناعي»' : 'Yellow = dense fog (< 1 km) · toggle satellite fog under Observations for live view',
+            noteEn: 'Yellow = dense fog (< 1 km) · toggle satellite fog under Observations for live view',
+            opacity: 0.82,
+            runTime: cloudManifest.gfsRun ?? cloudManifest.run,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'temp850') {
+          return {
+            ...commonGlobal,
+            labelAr: `حرارة 850 هكتوباسكال (ارتفاع ~1.5 كم) · ${mLabel.short}`,
+            labelEn: `850 hPa temperature (~1.5 km) · ${mLabel.short}`,
+            legend: temp850Legend,
+            noteAr: language === 'ar' ? 'مفتاح تتبّع الكتل القطبية وفرص الثلوج على المرتفعات' : 'Key layer for cold air masses and mountain snowfall potential',
+            noteEn: 'Key layer for cold air masses and mountain snowfall potential',
+            opacity: 0.78,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'z500') {
+          return {
+            ...commonGlobal,
+            labelAr: `ارتفاع الجهد 500 هكتوباسكال (خطوط كل 6 ديكامتر) · ${mLabel.short}`,
+            labelEn: `500 hPa geopotential height (6 dam contours) · ${mLabel.short}`,
+            legend: z500Legend,
+            noteAr: language === 'ar' ? 'الأخاديد العلوية والأحواض الباردة التي تقود المنخفضات السطحية' : 'Upper troughs and ridges steering surface weather systems',
+            noteEn: 'Upper troughs and ridges steering surface weather systems',
+            opacity: 0.74,
+            timeKind: 'instant'
+          };
+        }
+        if (field === 'jet250') {
+          return {
+            ...commonGlobal,
+            labelAr: `التيار النفاث العلوي 250 هكتوباسكال · ${mLabel.short}`,
+            labelEn: `250 hPa upper jet stream · ${mLabel.short}`,
+            legend: jet250Legend,
+            noteAr: language === 'ar' ? 'رياح التروبوبوز (~10 كم) مع جسيمات وأسهم الاتجاه' : 'Tropopause-level winds (~10 km) with streamlines and direction arrows',
+            noteEn: 'Tropopause-level winds (~10 km) with streamlines and direction arrows',
+            opacity: 0.8,
             timeKind: 'instant'
           };
         }
@@ -736,31 +1033,43 @@ export default function WeatherMap({
             ...commonGlobal,
             attribution: 'NOAA GEFS-Aerosols · 0.25° global',
             gridModel: undefined,
-            labelAr: 'توقع الغبار العالمي · NOAA GEFS · دقة 0.25° (كل 3 ساعات)',
-            labelEn: 'Global dust forecast · NOAA GEFS · 0.25° (3-hourly)',
+            labelAr: 'توقع الغبار الصحراوي العالمي · NOAA GEFS · دقة 0.25°',
+            labelEn: 'Global mineral dust forecast · NOAA GEFS · 0.25°',
             legend: globalDustLegend,
-            noteAr: 'عمق بصري للغبار الصحراوي (AOD) للعالم كله كل 3 ساعات · لإجمالي الهباء الجوي (دخان وملوثات وغبار) فعّل «الغبار والهباء الجوي» في قسم الرصد',
-            noteEn: 'Global desert dust optical depth (AOD) every 3 h · enable "Dust and aerosols" under Observations for global total aerosols (dust, smoke, haze)',
+            noteAr: 'توقع رقمي للغبار الصحراوي فقط (AOD 550 نانومتر) · للرصد الحقيقي المباشر فعّل «رصد الغبار بالقمر الصناعي»',
+            noteEn: 'Numerical mineral dust forecast (AOD 550 nm) · enable Observed Dust under Observations for live satellite dust',
             opacity: 0.76,
             runTime: cloudManifest.gefsRun,
             timeKind: 'instant',
             validTime: globalFieldFrame.valid
           };
         }
-        if (field === 'uv' && hasGlobalUv && globalFieldFrame.uvDay) {
+        if (field === 'aerosol' && hasGlobalAerosol) {
+          return globalAerosolRaster(cloudManifest.gefsRun, globalFieldFrame.valid);
+        }
+        if (field === 'uv' && hasGlobalUv) {
+          const isHourly = !!globalFieldFrame.hasHourlyUv;
           return {
             ...commonGlobal,
-            attribution: 'DWD Open Data · UVI_Global_CL (0.25°)',
+            attribution: isHourly ? 'NOAA GFS / DWD · Hourly UV 0.25°' : 'DWD Open Data · UVI_Global_CL (0.25°)',
             gridModel: undefined,
-            labelAr: 'الأرصاد الألمانية · أعلى مؤشر أشعة فوق بنفسجية باليوم · عالمي',
-            labelEn: 'DWD · daily maximum UV index · global',
+            labelAr: isHourly
+              ? 'مؤشر الأشعة فوق البنفسجية الساعي (معدّل بالغيوم والليل) · عالمي'
+              : 'الأرصاد الألمانية · أعلى مؤشر أشعة فوق بنفسجية باليوم · عالمي',
+            labelEn: isHourly
+              ? 'Hourly UV index (cloud & night adjusted) · global'
+              : 'DWD · daily maximum UV index · global',
             legend: uvLegend,
-            noteAr: 'أعلى قيمة في اليوم (وقت الظهر) بدقة 0.25° للعالم كله؛ تتغير مع اليوم لا مع الساعة',
-            noteEn: 'Daily maximum UV index (around noon) at 0.25° globally; changes per day, not per hour',
-            opacity: 0.72,
-            runTime: undefined,
-            timeKind: 'daily',
-            validTime: `${globalFieldFrame.uvDay}T12:00:00Z`
+            noteAr: isHourly
+              ? 'يتغير مع كل خطوة زمنية حسب ارتفاع الشمس والغطاء السحابي — ويصبح 0 تلقائيًا في مناطق الليل'
+              : 'أعلى قيمة في اليوم (وقت الظهر) بدقة 0.25° للعالم كله',
+            noteEn: isHourly
+              ? 'Updates every step by solar elevation and cloud cover — automatically 0 at night'
+              : 'Daily maximum UV index (around noon) at 0.25° globally',
+            opacity: 0.74,
+            runTime: isHourly ? (cloudManifest.gfsRun ?? cloudManifest.run) : undefined,
+            timeKind: isHourly ? 'instant' : 'daily',
+            validTime: isHourly ? globalFieldFrame.valid : `${globalFieldFrame.uvDay}T12:00:00Z`
           };
         }
       }
@@ -769,9 +1078,25 @@ export default function WeatherMap({
       if (fieldPlan.type === 'dwd') return weatherRasterForField(field, forecastHour, mtgTimes.dust, fieldPlan.variant);
       return null;
     },
-    [cloudManifest, field, fieldPlan, forecastHour, forecastSource, globalFieldFile, globalFieldFrame, hasGlobalDust, hasGlobalUv, mtgTimes.dust, useGlobalField, waitingForGlobalManifest]
+    [
+      actualGlobalModel,
+      cloudManifest,
+      field,
+      fieldPlan,
+      forecastHour,
+      globalFieldFile,
+      globalFieldFrame,
+      hasGlobalAerosol,
+      hasGlobalDust,
+      hasGlobalUv,
+      language,
+      mtgTimes.dust,
+      useGlobalField,
+      waitingForGlobalManifest
+    ]
   );
-  /** Description of a grid-drawn field, shaped like a tile layer so legends and texts work the same. */
+
+  /** Regional Open-Meteo grid layer (for GEM / JMA). */
   const gridLayer = useMemo<WeatherRasterLayer | null>(() => {
     if (!gridField || !fieldPlan || (fieldPlan.type !== 'grid' && fieldPlan.type !== 'loading')) return null;
     const model = fieldPlan.model;
@@ -786,29 +1111,21 @@ export default function WeatherMap({
         kind: 'pressure',
         unitAr: 'هكتوباسكال',
         unitEn: 'hPa',
-        noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز خلال 72 ساعة (نقطة كل 6 ساعات)، والسهم = اتجاه حركته. اضغط ▶ لتشوف الحركة ساعة بساعة',
-        noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed line = the centre\'s track over 72 h (a dot every 6 h); the arrow shows where it moves. Press ▶ to watch it hour by hour'
+        noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز',
+        noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed line = centre track'
       }
       : gridLegends[gridField];
     const insetWorld = gridField === 'clouds' && !!globalCloudBase && model !== 'ecmwf';
     const noteAr = insetWorld
-      ? `توقع وليس رصدًا: داخل الشرق الأوسط من ${GRID_MODELS[model].ar} (دقة ~150 كم)، وباقي العالم من ECMWF (دقة ~25 كم)`
-      : gridField === 'clouds'
-      ? 'توقع الغيوم للعالم كله غير متوفر الآن، لذلك المرسوم يغطي الشرق الأوسط فقط (توقع من النموذج وليس رصدًا، دقته حوالي 150 كم)'
+      ? `داخل الشرق الأوسط من ${GRID_MODELS[model].ar}، وباقي العالم من ECMWF`
       : gridField === 'pressure'
         ? 'مرسومة لمنطقة الشرق الأوسط (من ليبيا لإيران ومن اليمن لتركيا)'
-        : gridField === 'temperature' || gridField === 'precipitation' || gridField === 'wind'
-          ? `داخل الشرق الأوسط من ${GRID_MODELS[model].ar} (دقة ~150 كم)، وباقي العالم من الأرصاد الألمانية (ICON/AICON)`
-          : 'دقة الشبكة حوالي 150 كم، ومرسومة لمنطقة الشرق الأوسط';
+        : `داخل الشرق الأوسط من ${GRID_MODELS[model].ar}، وباقي العالم من النموذج العالمي`;
     const noteEn = insetWorld
-      ? `Forecast, not an observation: the Middle East from ${GRID_MODELS[model].en} (~150 km), the rest of the world from ECMWF (~25 km)`
-      : gridField === 'clouds'
-      ? 'The whole-world cloud forecast is not available right now, so the map covers the Middle East only (a model forecast, not an observation; about 150 km detail)'
+      ? `Middle East from ${GRID_MODELS[model].en}, rest of the world from ECMWF`
       : gridField === 'pressure'
         ? 'Drawn for the Middle East (Libya to Iran, Yemen to Turkey)'
-        : gridField === 'temperature' || gridField === 'precipitation' || gridField === 'wind'
-          ? `The Middle East from ${GRID_MODELS[model].en} (~150 km); the rest of the world from DWD (ICON/AICON)`
-          : 'About 150 km grid detail, drawn for the Middle East';
+        : `Middle East from ${GRID_MODELS[model].en}, rest of the world from the global model`;
     return {
       attribution: `Open-Meteo · ${GRID_MODELS[model].en}`,
       gridModel: model,
@@ -818,7 +1135,7 @@ export default function WeatherMap({
       maxZoom: 10,
       noteAr,
       noteEn,
-      opacity: gridField === 'clouds' ? 0.85 : gridField === 'wind' ? 0.55 : gridField === 'precipitation' ? 0.72 : 0.78,
+      opacity: gridField === 'clouds' ? 0.85 : gridField === 'wind' ? 0.55 : gridField === 'precipitation' ? 0.74 : 0.78,
       runTime: grid?.runTime,
       supportsForecast: true,
       tileSize: 512,
@@ -828,28 +1145,36 @@ export default function WeatherMap({
       windowStart: window?.windowStart
     };
   }, [fieldPlan, forecastHour, globalCloudBase, gridField, pressureHour]);
+
   const fieldRaster = tileRaster ?? gridLayer;
-  /** Outside the Middle-East model grid the map was empty — a hard box at world zoom (PC review
-   *  1 Dec 2026). Temperature, rain and wind fill the rest of the world from DWD's global model
-   *  under the grid (the grid's 2° soft edge hides the hand-over). */
   const outsideRaster = useMemo(
     () => gridLayer && (gridField === 'temperature' || gridField === 'precipitation' || gridField === 'wind')
       ? weatherRasterForField(gridField, forecastHour, mtgTimes.dust)
       : null,
     [forecastHour, gridField, gridLayer, mtgTimes.dust]
   );
-  const useGlobalAerosol = !shaderFailed && !!cloudManifest && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasAerosol;
-  const currentAerosolRaster = useMemo(
-    () => (useGlobalAerosol && cloudManifest && globalFieldFrame
-      ? globalAerosolRaster(cloudManifest.gefsRun, globalFieldFrame.valid)
-      : aerosolRaster(mtgTimes.dust)),
-    [cloudManifest, globalFieldFrame, mtgTimes.dust, useGlobalAerosol]
-  );
+
+  // Live satellite observation overlays (clearly separated from numerical GEFS dust/aerosol fields!).
+  const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(mtgTimes.dust), [mtgTimes.dust]);
+  const currentObservedFogRaster = useMemo(() => observedFogRaster(mtgTimes.fog), [mtgTimes.fog]);
+
+  // Active satellite frame (supports 2-hour 6-frame animation loop across GeoColour / IR / Water Vapor!).
+  const safeSatFrameIndex = satHistory.length
+    ? Math.min(satFrameIndex, satHistory.length - 1)
+    : 0;
+  const isLatestSatFrame = !satHistory.length || safeSatFrameIndex === satHistory.length - 1;
+  const activeLoopSatTimes: SatTimes = satHistory.length
+    ? satHistory[safeSatFrameIndex]
+    : satTimes;
+
+  const satLoopEligible = satelliteEnabled && !radarEnabled && satHistory.length > 1;
+  const satLoopActive = satLoopEligible && (field === 'none' || satLoopMode);
+
   const needsGeo = satelliteEnabled || (field === 'clouds' && forecastHour === 0);
-  /** The five-satellite composite is needed: satellite picture or observed clouds at "Now". */
   const satCloudsNow = field === 'clouds' && forecastHour === 0;
   const needsSatTimes = satelliteEnabled || satCloudsNow;
-  const needsDust = (aerosolEnabled && !useGlobalAerosol) || (field === 'dust' && !hasGlobalDust);
+  const needsDustMtg = observedDustEnabled || (field === 'dust' && !hasGlobalDust);
+  const needsFogMtg = observedFogEnabled;
   const needsLightning = lightningEnabled && forecastHour === 0;
 
   useEffect(() => {
@@ -857,6 +1182,7 @@ export default function WeatherMap({
     onLocationSelectRef.current = onLocationSelect;
   }, [language, onLocationSelect]);
 
+  // Initialize MapLibre GL map once.
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     let active = true;
@@ -864,6 +1190,7 @@ export default function WeatherMap({
     let resizeObserver: ResizeObserver | null = null;
     let mapHasLoaded = false;
     const mapContainer = containerRef.current;
+
     const onPointerDown = (event: PointerEvent) => {
       gestureStartRef.current = { x: event.clientX, y: event.clientY };
       gestureMovedRef.current = false;
@@ -894,6 +1221,7 @@ export default function WeatherMap({
         const maplibregl = await import('maplibre-gl');
         if (!active || !containerRef.current) return;
         registerSatelliteProtocol(maplibregl);
+        registerRadarProtocols(maplibregl);
         if (maplibregl.getRTLTextPluginStatus() === 'unavailable') {
           maplibregl.setRTLTextPlugin(
             'https://unpkg.com/@mapbox/mapbox-gl-rtl-text@0.3.0/dist/mapbox-gl-rtl-text.js',
@@ -905,23 +1233,18 @@ export default function WeatherMap({
           style: 'https://tiles.openfreemap.org/styles/liberty',
           center: [location.lon, location.lat],
           zoom: 5,
-          // One world only: no repeated copies (two Irbid pins / two satellite discs) on wide screens.
-          // (The world bounds and the minimum zoom are set once the map has a size — see the
-          // projection effect.)
           renderWorldCopies: false,
           attributionControl: false,
           fadeDuration: isCompactMapViewport() ? 0 : 300,
           canvasContextAttributes: { antialias: !isCompactMapViewport() }
         });
         mapRef.current = map;
-        // Test hook for the automated visual checks (only when the test harness sets it).
         if ((window as unknown as { __mapdebug?: boolean }).__mapdebug) {
           (window as unknown as { __map?: unknown }).__map = map;
         }
         resizeObserver = new ResizeObserver(() => {
           map?.resize();
           if (map) fitWorldZoom(map);
-          // Globe zoomed out: keep the ball sized to the (new) box.
           if (map && globeActive && map.getZoom() < 3) {
             const fit = globeFitZoom(map);
             if (Math.abs(map.getZoom() - fit) > 0.15) map.jumpTo({ zoom: fit });
@@ -940,14 +1263,14 @@ export default function WeatherMap({
         map.on('load', () => {
           if (!map) return;
           mapHasLoaded = true;
-          // Keep the credits folded behind the (i) button so they never run under the legend.
           containerRef.current?.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
-          // GPU bicubic weather-field layers sit above satellite/dust and below city labels, radar, wind arrows & isobars.
+
+          // Save original water fill colour so precipitation mode can darken sea water cleanly.
+          if (map.getLayer('water')) {
+            origWaterColorRef.current = map.getPaintProperty('water', 'fill-color');
+          }
+
           const labelBefore = firstBaseLabelLayer(map);
-          const aerosolShader = new GlobalFieldShaderLayer({
-            id: 'aerosol-field-shader',
-            onFailed: () => setShaderFailed(true)
-          });
           const fieldShader = new GlobalFieldShaderLayer({
             id: 'weather-field-shader',
             onFailed: () => setShaderFailed(true)
@@ -956,14 +1279,15 @@ export default function WeatherMap({
             id: 'lightning-cape-shader',
             onFailed: () => setShaderFailed(true)
           });
-          aerosolShaderRef.current = aerosolShader;
           weatherFieldShaderRef.current = fieldShader;
           lightningCapeShaderRef.current = capeShader;
-          map.addLayer(aerosolShader, labelBefore);
           map.addLayer(fieldShader, labelBefore);
           map.addLayer(capeShader, labelBefore);
-          // Crisp coastline overlay above weather fields (below country borders & city labels)
-          // so land/sea boundaries & islands stay clearly legible even under heavy precipitation.
+
+          // Animated streamline particles overlay synchronized to Flat & 3D Globe.
+          windParticlesRef.current = new WindParticlesOverlay(map, isCompactMapViewport());
+
+          // Crisp coastline overlay above weather fields (below country borders & city labels).
           if (map.getSource('openmaptiles')) {
             const coastFilter = [
               'all',
@@ -998,13 +1322,35 @@ export default function WeatherMap({
               }
             }, labelBefore);
           }
-          const syncSatZoom = () => {
+
+          // Static global radar coverage perimeter (0 RainViewer API calls).
+          map.addSource('radar-coverage', { type: 'geojson', data: emptyFeatureCollection });
+          map.addLayer({
+            id: 'radar-coverage-outline',
+            type: 'line',
+            source: 'radar-coverage',
+            layout: { visibility: 'none' },
+            paint: {
+              'line-color': '#38bdf8',
+              'line-width': 1.15,
+              'line-dasharray': [3, 2],
+              'line-opacity': 0.55
+            }
+          }, labelBefore);
+
+          const syncZoomStates = () => {
             if (!map) return;
-            const live = map.getZoom() >= 3;
+            const z = map.getZoom();
+            const live = z >= 3;
+            const reg = z >= 3.2;
             setSatLiveDetailZoom((prev) => (prev === live ? prev : live));
+            setRegionalPressureZoom((prev) => (prev === reg ? prev : reg));
+            setViewportNonce((n) => n + 1);
           };
-          map.on('zoomend', syncSatZoom);
-          syncSatZoom();
+          map.on('zoomend', syncZoomStates);
+          map.on('moveend', () => setViewportNonce((n) => n + 1));
+          syncZoomStates();
+
           map.addImage('selected-pin-icon', createMapIcon('pin'), { pixelRatio: 2 });
           map.addImage('cyclone-map-icon', createMapIcon('cyclone'), { pixelRatio: 2 });
           map.addSource('selected-location', {
@@ -1025,7 +1371,6 @@ export default function WeatherMap({
               'icon-anchor': 'bottom',
               'icon-allow-overlap': true, 'icon-ignore-placement': true,
               'text-field': ['get', 'reading'],
-              // OpenFreeMap only serves Noto Sans glyphs; the MapLibre default font 404s.
               'text-font': ['Noto Sans Regular'],
               'text-offset': [0, -3.35],
               'text-size': 13,
@@ -1060,7 +1405,6 @@ export default function WeatherMap({
             layout: {
               visibility: 'none',
               'text-field': ['get', 'name'],
-              // OpenFreeMap only serves Noto Sans glyphs; the MapLibre default font 404s.
               'text-font': ['Noto Sans Regular'],
               'text-offset': [0, 1.8],
               'text-size': 12
@@ -1072,10 +1416,11 @@ export default function WeatherMap({
             }
           });
 
+          // Pressure H/L markers: allow-overlap = true so H/L NEVER hide behind city labels!
           map.addSource('pressure-centres', {
             type: 'geojson',
             data: emptyFeatureCollection,
-            attribution: 'Open-Meteo'
+            attribution: 'ECMWF / GFS'
           });
           map.addLayer({
             id: 'pressure-centres-label',
@@ -1085,21 +1430,54 @@ export default function WeatherMap({
               visibility: 'none',
               'text-field': ['get', 'label'],
               'text-size': 15,
-              'text-allow-overlap': false,
+              'text-allow-overlap': true,
               'text-ignore-placement': false,
-              'text-padding': 4,
+              'symbol-sort-key': ['match', ['get', 'tier'], 'major', 0, 1],
+              'text-padding': 2,
               'text-font': ['Noto Sans Bold']
             },
             paint: {
               'text-color': ['match', ['get', 'kind'], 'low', '#ff3b3b', '#2f7bff'],
               'text-halo-color': '#ffffff',
-              'text-halo-width': 2
+              'text-halo-width': 2.2
             }
           });
 
-          // Model-grid overlays (model buttons): wind arrows, isobars, L/H tracks.
+          // 500 hPa geopotential height contours (6-dam intervals, e.g. 552, 564, 576).
+          map.addSource('z500-contours', { type: 'geojson', data: emptyFeatureCollection });
+          map.addLayer({
+            id: 'z500-contours-casing',
+            type: 'line',
+            source: 'z500-contours',
+            layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+            paint: { 'line-color': '#0b1929', 'line-width': 3.2, 'line-opacity': 0.55 }
+          }, 'pressure-centres-label');
+          map.addLayer({
+            id: 'z500-contours-line',
+            type: 'line',
+            source: 'z500-contours',
+            layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+            paint: { 'line-color': '#f8fafc', 'line-width': 1.65 }
+          }, 'pressure-centres-label');
+          map.addLayer({
+            id: 'z500-contours-label',
+            type: 'symbol',
+            source: 'z500-contours',
+            layout: {
+              visibility: 'none',
+              'symbol-placement': 'line',
+              'symbol-spacing': 260,
+              'text-field': ['concat', ['to-string', ['get', 'dam']], ' dam'],
+              'text-font': ['Noto Sans Bold'],
+              'text-size': 11,
+              'text-keep-upright': true
+            },
+            paint: { 'text-color': '#ffffff', 'text-halo-color': '#0c1f33', 'text-halo-width': 2.2 }
+          }, 'pressure-centres-label');
+
+          // Wind / Jet arrows (zoom-adaptive density!).
           map.addImage('grid-arrow-icon', createArrowIcon(), { pixelRatio: 2, sdf: true });
-          map.addSource('grid-wind', { type: 'geojson', data: emptyFeatureCollection, attribution: 'Open-Meteo' });
+          map.addSource('grid-wind', { type: 'geojson', data: emptyFeatureCollection });
           map.addLayer({
             id: 'grid-wind-arrows',
             type: 'symbol',
@@ -1107,12 +1485,12 @@ export default function WeatherMap({
             layout: {
               visibility: 'none',
               'icon-image': 'grid-arrow-icon',
-              'icon-size': ['interpolate', ['linear'], ['get', 'kn'], 0, 0.55, 20, 0.85, 50, 1.15],
+              'icon-size': ['interpolate', ['linear'], ['get', 'kn'], 0, 0.52, 20, 0.82, 50, 1.12],
               'icon-rotate': ['get', 'to'],
               'icon-rotation-alignment': 'map',
               'icon-allow-overlap': false,
               'icon-ignore-placement': false,
-              'icon-padding': 6
+              'icon-padding': 4
             },
             paint: {
               'icon-color': windColourExpression as never,
@@ -1120,7 +1498,8 @@ export default function WeatherMap({
               'icon-halo-width': 1.2
             }
           }, 'pressure-centres-label');
-          map.addSource('isobars', { type: 'geojson', data: emptyFeatureCollection, attribution: 'Open-Meteo' });
+
+          map.addSource('isobars', { type: 'geojson', data: emptyFeatureCollection });
           map.addLayer({
             id: 'isobars-casing',
             type: 'line',
@@ -1142,7 +1521,7 @@ export default function WeatherMap({
             layout: {
               visibility: 'none',
               'symbol-placement': 'line',
-              'symbol-spacing': 320,
+              'symbol-spacing': 300,
               'text-field': ['to-string', ['get', 'hPa']],
               'text-font': ['Noto Sans Regular'],
               'text-size': 11,
@@ -1150,7 +1529,8 @@ export default function WeatherMap({
             },
             paint: { 'text-color': '#1b2a3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.2 }
           }, 'pressure-centres-label');
-          map.addSource('pressure-tracks', { type: 'geojson', data: emptyFeatureCollection, attribution: 'Open-Meteo' });
+
+          map.addSource('pressure-tracks', { type: 'geojson', data: emptyFeatureCollection });
           map.addLayer({
             id: 'pressure-tracks-line',
             type: 'line',
@@ -1183,9 +1563,7 @@ export default function WeatherMap({
             id: 'pressure-tracks-labels',
             type: 'symbol',
             source: 'pressure-tracks',
-            // Zoomed out (whole world, globe) the 12-hourly time labels piled up on top of the
-            // L/H names (1 Dec 2026 preview): show them from the regional zoom only.
-            minzoom: 3.6,
+            minzoom: 3.5,
             filter: ['all', ['==', ['geometry-type'], 'Point'], ['==', ['get', 'role'], 'dot'], ['has', 'label']],
             layout: {
               visibility: 'none',
@@ -1273,27 +1651,38 @@ export default function WeatherMap({
       mapContainer.removeEventListener('pointerup', onPointerEnd);
       mapContainer.removeEventListener('pointercancel', onPointerEnd);
       resizeObserver?.disconnect();
-      aerosolShaderRef.current = null;
+      windParticlesRef.current?.destroy();
+      windParticlesRef.current = null;
       weatherFieldShaderRef.current = null;
       lightningCapeShaderRef.current = null;
       map?.remove();
       mapRef.current = null;
     };
-    // The map instance is created once. Reactive data is updated in focused effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Tint base-map water dark muted navy during precipitation so sea never clashes with rain!
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !map.getLayer('water')) return;
+    if (field === 'precipitation') {
+      map.setPaintProperty('water', 'fill-color', '#1a2f44');
+    } else if (origWaterColorRef.current !== undefined) {
+      map.setPaintProperty('water', 'fill-color', origWaterColorRef.current as never);
+    }
+  }, [field, mapReady]);
 
   // Coastline outline stays visible above weather layers (hidden on plain base map).
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    const vis = (field !== 'none' || radarEnabled || aerosolEnabled || lightningEnabled) ? 'visible' : 'none';
+    const vis = (field !== 'none' || radarEnabled || observedDustEnabled || observedFogEnabled || lightningEnabled) ? 'visible' : 'none';
     ['weather-coastline-halo', 'weather-coastline-outline'].forEach((id) => {
       if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [aerosolEnabled, field, lightningEnabled, mapReady, radarEnabled]);
+  }, [field, lightningEnabled, mapReady, observedDustEnabled, observedFogEnabled, radarEnabled]);
 
-  // Resolve newest complete UTC day for NASA VIIRS NOAA-20 polar-orbiting imagery when toggled on.
+  // Resolve newest complete UTC day for NASA VIIRS NOAA-20 polar-orbiting imagery.
   useEffect(() => {
     if (!polarSatelliteEnabled || polarDate) return;
     let cancelled = false;
@@ -1303,15 +1692,18 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [polarDate, polarSatelliteEnabled]);
 
-  // DWD's map server can take 5–15 s per tile (measured 1 Dec 2026), so say the layer is
-  // still loading instead of showing a bare map that looks broken.
+  // Track non-shader raster tile loading with a safety watchdog so spinner NEVER hangs forever.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    if (useShaderField || field === 'none') {
+      setFieldLoading(false);
+      return;
+    }
     const check = () => {
       const m = mapRef.current;
       if (!m) return;
-      const loading = ['weather-field-source', 'weather-grid-source']
+      const isLoading = ['weather-field-source', 'weather-grid-source']
         .some((id) => {
           if (!m.getSource(id)) return false;
           if (id === 'weather-field-source' && tileRaster?.observedClouds && m.getSource('weather-clouds-world-source') && m.getZoom() < 3) {
@@ -1319,20 +1711,41 @@ export default function WeatherMap({
           }
           return !m.isSourceLoaded(id);
         });
-      setFieldLoading((prev) => (prev === loading ? prev : loading));
+      setFieldLoading((prev) => (prev === isLoading ? prev : isLoading));
+    };
+    const onErr = (ev: { sourceId?: string }) => {
+      if (ev.sourceId === 'weather-field-source' || ev.sourceId === 'weather-grid-source') {
+        setFieldLoading(false);
+      }
     };
     check();
     map.on('sourcedata', check);
     map.on('idle', check);
-    return () => { map.off('sourcedata', check); map.off('idle', check); };
+    map.on('error', onErr);
+    return () => {
+      map.off('sourcedata', check);
+      map.off('idle', check);
+      map.off('error', onErr);
+    };
   }, [mapReady, field, forecastHour, tileRaster, useShaderField]);
 
-  // DWD tiles / hybrid observed clouds / whole-world ECMWF image for the selected field.
+  // Safety timeout: never leave «جاري تحميل الطبقة…» stuck for more than 8 seconds on stalled requests.
+  useEffect(() => {
+    if (!fieldLoading && !shaderFieldLoading) return;
+    const timer = window.setTimeout(() => {
+      setFieldLoading(false);
+      setShaderFieldLoading(false);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [fieldLoading, shaderFieldLoading]);
+
+  // Non-shader field layers: DWD tiles / hybrid observed clouds / fallback static global images.
   const satWorldPicUrl = satWorldUrl(cloudManifest, 'picture');
   const satWorldCloudsUrl = satWorldUrl(cloudManifest, 'clouds');
   const observedCloudsTileUrl = tileRaster?.observedClouds && Object.keys(satTimes).length
-    ? satelliteTileUrl(satTimes, 'clouds')
+    ? satelliteTileUrl(satTimes, 'clouds', 'geocolour')
     : '';
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1355,27 +1768,19 @@ export default function WeatherMap({
       ? 'lightning-cape-shader'
       : firstBaseLabelLayer(map);
     const opacity = satelliteEnabled && field !== 'precipitation'
-      ? Math.min(raster.opacity, field === 'clouds' ? 0.5 : 0.74)
+      ? Math.min(raster.opacity, field === 'clouds' ? 0.52 : 0.74)
       : raster.opacity;
 
-    // Hybrid observed clouds at "Now": instant verified global 5-satellite WebP base for
-    // globe / world zoom (z < 3), seamlessly upgraded by live 10-min Web Worker tiles from z >= 3.
     if (raster.observedClouds) {
       const hasWorldBase = !!satWorldCloudsUrl && !!cloudManifest;
-      const shared = 1 - Math.sqrt(1 - opacity);
       if (hasWorldBase && cloudManifest) {
         const worldCoords = cloudImageCoordinates(cloudManifest);
         const existingWorld = map.getSource(worldSourceId) as unknown as {
           updateImage?: (opts: { url: string; coordinates: typeof worldCoords }) => void;
         } | undefined;
-        const worldOpacityExpr = (
-          observedCloudsTileUrl
-            ? ['step', ['zoom'], opacity, 3, shared]
-            : opacity
-        ) as unknown as number;
         if (existingWorld && map.getLayer(worldLayerId) && typeof existingWorld.updateImage === 'function') {
           existingWorld.updateImage({ url: satWorldCloudsUrl, coordinates: worldCoords });
-          map.setPaintProperty(worldLayerId, 'raster-opacity', worldOpacityExpr);
+          map.setPaintProperty(worldLayerId, 'raster-opacity', opacity);
         } else {
           clearWorldClouds();
           map.addSource(worldSourceId, { type: 'image', url: satWorldCloudsUrl, coordinates: worldCoords });
@@ -1383,7 +1788,7 @@ export default function WeatherMap({
             id: worldLayerId,
             type: 'raster',
             source: worldSourceId,
-            paint: { 'raster-opacity': worldOpacityExpr, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+            paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
           }, map.getLayer(layerId) ? layerId : beforeFieldLayer);
         }
       } else {
@@ -1393,11 +1798,10 @@ export default function WeatherMap({
       const existingTiles = (existing as unknown as { tiles?: unknown } | undefined)?.tiles;
       const firstTile = Array.isArray(existingTiles) && typeof existingTiles[0] === 'string' ? existingTiles[0] : '';
       const liveMinZoom = hasWorldBase ? 3 : 0;
-      const liveOpacity = hasWorldBase ? shared : opacity;
       if (observedCloudsTileUrl && existing && map.getLayer(layerId)
         && firstTile.startsWith('satmosaic://') && typeof existing.setTiles === 'function') {
         if (firstTile !== observedCloudsTileUrl) existing.setTiles([observedCloudsTileUrl]);
-        map.setPaintProperty(layerId, 'raster-opacity', liveOpacity);
+        map.setPaintProperty(layerId, 'raster-opacity', opacity);
         map.setLayerZoomRange(layerId, liveMinZoom, 24);
         if (map.getLayer(worldLayerId)) map.moveLayer(worldLayerId, layerId);
         return;
@@ -1418,7 +1822,7 @@ export default function WeatherMap({
         type: 'raster',
         source: sourceId,
         minzoom: liveMinZoom,
-        paint: { 'raster-opacity': liveOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+        paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
       }, beforeFieldLayer);
       if (map.getLayer(worldLayerId)) map.moveLayer(worldLayerId, layerId);
       return;
@@ -1462,17 +1866,11 @@ export default function WeatherMap({
       id: layerId,
       type: 'raster',
       source: sourceId,
-      paint: {
-        // Rain is transparent where it is dry, so it keeps full strength over the satellite;
-        // full-cover fields are thinned so the clouds below still show.
-        'raster-opacity': opacity,
-        'raster-fade-duration': 0,
-        'raster-resampling': 'linear'
-      }
+      paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, beforeFieldLayer);
   }, [cloudManifest, field, tileRaster, mapReady, observedCloudsTileUrl, satWorldCloudsUrl, satelliteEnabled, useShaderField]);
 
-  // Smooth GPU bicubic shader for global ECMWF weather fields (temp, rain, wind, humidity, forecast clouds).
+  // Smooth GPU bicubic shader for all global multi-model fields (ECMWF / Blend / GFS / ICON / GEFS).
   useEffect(() => {
     const shader = weatherFieldShaderRef.current;
     if (!mapReady || !shader) return;
@@ -1482,24 +1880,27 @@ export default function WeatherMap({
       setShaderFieldLoading(false);
       return;
     }
-    const opacity = satelliteEnabled && field !== 'precipitation'
-      ? Math.min(tileRaster.opacity, field === 'clouds' ? 0.5 : 0.74)
+    const opacity = satelliteEnabled && field !== 'precipitation' && field !== 'ptype'
+      ? Math.min(tileRaster.opacity, field === 'clouds' ? 0.5 : 0.72)
       : tileRaster.opacity;
     const imageKey = `${cloudManifest.run}:${globalGridFile}`;
     const cached = getCachedGlobalGridImage(cloudManifest, globalGridFile);
     let cancelled = false;
 
-    const prefetchNext = () => {
-      const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
-      if (shaderMainField === 'clouds' && nextHour === 0) return;
-      prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), shaderMainField);
+    const prefetchAhead = () => {
+      [1, 2].forEach((offset) => {
+        const nextIdx = (safeHourIndex + offset) % futureHours.length;
+        const nextHour = futureHours[nextIdx];
+        if (shaderMainField === 'clouds' && nextHour === 0) return;
+        prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), shaderMainField, effectiveGlobalModel);
+      });
     };
 
     if (cached) {
       shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
       prevShaderFieldRef.current = shaderMainField;
       setShaderFieldLoading(false);
-      prefetchNext();
+      prefetchAhead();
     } else {
       if (prevShaderFieldRef.current !== shaderMainField) {
         shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
@@ -1511,57 +1912,21 @@ export default function WeatherMap({
           shader.setState({ field: shaderMainField, image, imageKey, opacity });
           prevShaderFieldRef.current = shaderMainField;
           setShaderFieldLoading(false);
-          prefetchNext();
+          prefetchAhead();
         })
         .catch(() => {
           if (cancelled) return;
           shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
           setShaderFieldLoading(false);
-          setShaderFailed(true);
         });
     }
 
     return () => { cancelled = true; };
-  }, [cloudManifest, field, forecastHourIndex, globalGridFile, mapReady, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
+  }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalGridFile, mapReady, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
 
-  // Smooth GPU bicubic shader for global NOAA GEFS Total Aerosol Optical Depth ("Dust and aerosols").
+  // Global forecast manifest (loaded whenever any field, radar, satellite, or lightning is active).
   useEffect(() => {
-    const shader = aerosolShaderRef.current;
-    if (!mapReady || !shader) return;
-    if (!aerosolEnabled || !useGlobalAerosol || !cloudManifest || !globalFieldFrame?.gridC) {
-      shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
-      return;
-    }
-    const gridCFile = globalFieldFrame.gridC;
-    const opacity = fieldRaster ? 0.62 : 0.78;
-    const imageKey = `${cloudManifest.run}:${gridCFile}`;
-    const cached = getCachedGlobalGridImage(cloudManifest, gridCFile);
-    let cancelled = false;
-    const prefetchNextAerosol = () => {
-      const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
-      prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'aerosol');
-    };
-    if (cached) {
-      shader.setState({ field: 'aerosol', image: cached, imageKey, opacity });
-      prefetchNextAerosol();
-    } else {
-      loadGlobalGridImage(cloudManifest, gridCFile)
-        .then((image) => {
-          if (cancelled) return;
-          shader.setState({ field: 'aerosol', image, imageKey, opacity });
-          prefetchNextAerosol();
-        })
-        .catch(() => {
-          if (!cancelled) shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
-        });
-    }
-    return () => { cancelled = true; };
-  }, [aerosolEnabled, cloudManifest, fieldRaster, forecastHourIndex, globalFieldFrame, mapReady, useGlobalAerosol]);
-
-  // Whole-world ECMWF/GEFS/DWD/satellite manifest: loaded whenever any field, lightning, satellite, or aerosol is on,
-  // refreshed every 15 minutes (published via GitHub Actions).
-  useEffect(() => {
-    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !aerosolEnabled) return;
+    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !radarEnabled) return;
     let cancelled = false;
     const load = () => {
       if (document.visibilityState === 'hidden') return;
@@ -1578,49 +1943,114 @@ export default function WeatherMap({
     load();
     const timer = window.setInterval(load, 15 * 60 * 1000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [aerosolEnabled, field, lightningEnabled, satelliteEnabled]);
+  }, [field, lightningEnabled, radarEnabled, satelliteEnabled]);
 
-  // Fetch global ECMWF pressure frame + tracks (+ prefetch next steps for zero-blink stepping/animation).
+  // Fetch static global radar coverage polygons (0 RainViewer requests).
   useEffect(() => {
-    if (!useGlobalPressure || !cloudManifest || !globalFieldFrame?.msl) return;
+    if (!radarEnabled || !cloudManifest?.radarCoverage || radarCoverage) return;
     let cancelled = false;
-    const key = `${cloudManifest.run}:${globalFieldFrame.msl}`;
-    loadGlobalPressureFrame(cloudManifest, globalFieldFrame)
+    loadRadarCoverage(cloudManifest)
+      .then((geo) => { if (!cancelled && geo) setRadarCoverage(geo); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [cloudManifest, radarCoverage, radarEnabled]);
+
+  // Fetch global pressure / z500 contours + storm tracks for the selected global model.
+  useEffect(() => {
+    if ((!useGlobalPressure && !needsZ500Contours) || !cloudManifest || !globalFieldFrame || !resolvedPressureFile) return;
+    let cancelled = false;
+    const key = `${cloudManifest.run}:${resolvedPressureFile}`;
+    setPressureLoadFailedKey('');
+    loadGlobalPressureFrame(cloudManifest, globalFieldFrame, effectiveGlobalModel)
       .then((frame) => {
-        if (!cancelled && frame) setGlobalPressureData({ run: cloudManifest.run, key, frame });
+        if (cancelled) return;
+        if (frame) {
+          setGlobalPressureData({ run: cloudManifest.run, key, frame });
+        } else {
+          setPressureLoadFailedKey(key);
+        }
       })
-      .catch(() => undefined);
-    loadGlobalPressureTracks(cloudManifest)
-      .then((tracks) => {
-        if (!cancelled) setGlobalPressureTracks(tracks);
-      })
-      .catch(() => undefined);
-    // Warm the next 2 steps in the browser/memory cache so ▶ animation and step clicks feel instant.
-    const nextOffsets = playing ? [3, 6, 9] : [6, 12];
-    nextOffsets.forEach((delta) => {
-      const nextHour = (pressureHour + delta) > 72 ? 0 : (pressureHour + delta);
+      .catch(() => {
+        if (!cancelled) setPressureLoadFailedKey(key);
+      });
+
+    if (useGlobalPressure) {
+      loadGlobalPressureTracks(cloudManifest, effectiveGlobalModel)
+        .then((tracks) => {
+          if (!cancelled) setGlobalPressureTracks(tracks);
+        })
+        .catch(() => undefined);
+    }
+
+    // Prefetch next 2 forecast steps for instant playback.
+    [1, 2].forEach((offset) => {
+      const nextHour = futureHours[(safeHourIndex + offset) % futureHours.length];
       const nextFrame = cloudFrameFor(cloudManifest, nextHour);
-      if (nextFrame?.msl && nextFrame.msl !== globalFieldFrame.msl) {
-        loadGlobalPressureFrame(cloudManifest, nextFrame).catch(() => undefined);
+      const nextFile = resolvePressureFile(nextFrame, effectiveGlobalModel);
+      if (nextFrame && nextFile && nextFile !== resolvedPressureFile) {
+        loadGlobalPressureFrame(cloudManifest, nextFrame, effectiveGlobalModel).catch(() => undefined);
       }
     });
     return () => { cancelled = true; };
-  }, [cloudManifest, globalFieldFrame, playing, pressureHour, useGlobalPressure]);
+  }, [cloudManifest, effectiveGlobalModel, futureHours, globalFieldFrame, needsZ500Contours, resolvedPressureFile, safeHourIndex, useGlobalPressure]);
 
-  // Fetch global ECMWF wind arrow vectors when global wind is active.
+  // Fetch global wind UV texture (for animated streamline particles + zoom-adaptive arrows).
+  const activeWindUvFile = useGlobalWind && globalFieldFrame
+    ? (field === 'jet250' ? globalFieldFrame.jetUv : globalFieldFrame.windUv)
+    : undefined;
+
   useEffect(() => {
-    if (!useGlobalWind || !cloudManifest || !globalFieldFrame?.windVec) return;
+    if (!useGlobalWind || !cloudManifest || !globalFieldFrame) {
+      setDecodedWindGrid(null);
+      return;
+    }
     let cancelled = false;
-    const key = `${cloudManifest.run}:${globalFieldFrame.windVec}`;
-    loadGlobalWindVectors(cloudManifest, globalFieldFrame)
-      .then((vectors) => {
-        if (!cancelled) setGlobalWindVectors({ run: cloudManifest.run, key, vectors });
-      })
-      .catch(() => undefined);
+    const isJet = field === 'jet250';
+    if (activeWindUvFile) {
+      const key = `${cloudManifest.run}:${activeWindUvFile}`;
+      loadGlobalGridImage(cloudManifest, activeWindUvFile)
+        .then((img) => {
+          if (cancelled) return;
+          const decoded = decodeWindUvImage(img, isJet ? 120 : 60);
+          if (decoded) setDecodedWindGrid({ key, grid: decoded, isJet });
+        })
+        .catch(() => undefined);
+      // Prefetch next step wind UV.
+      const nextHour = futureHours[(safeHourIndex + 1) % futureHours.length];
+      const nextFrame = cloudFrameFor(cloudManifest, nextHour);
+      const nextUv = isJet ? nextFrame?.jetUv : nextFrame?.windUv;
+      if (nextUv) loadGlobalGridImage(cloudManifest, nextUv).catch(() => undefined);
+    } else if (!isJet && globalFieldFrame.windVec) {
+      // Fallback to legacy sparse vector JSON when pointing at old cloud-data.
+      const key = `${cloudManifest.run}:${globalFieldFrame.windVec}`;
+      loadGlobalWindVectors(cloudManifest, globalFieldFrame)
+        .then((vectors) => {
+          if (!cancelled) setGlobalWindVectors({ run: cloudManifest.run, key, vectors });
+        })
+        .catch(() => undefined);
+    }
     return () => { cancelled = true; };
-  }, [cloudManifest, globalFieldFrame, useGlobalWind]);
+  }, [activeWindUvFile, cloudManifest, field, futureHours, globalFieldFrame, safeHourIndex, useGlobalWind]);
 
-  // Rest of the world for a model-grid field (see outsideRaster).
+  // Drive animated WindParticlesOverlay (Flat + 3D Globe).
+  useEffect(() => {
+    const overlay = windParticlesRef.current;
+    if (!overlay || !mapReady) return;
+    const showParticles =
+      useGlobalWind
+      && windParticlesEnabled
+      && !reducedMotion
+      && !!decodedWindGrid
+      && (field === 'wind' || field === 'gusts' || field === 'jet250');
+    overlay.setState({
+      enabled: showParticles,
+      grid: showParticles ? decodedWindGrid.grid : null,
+      isJet: field === 'jet250',
+      compact: isCompactMapViewport()
+    });
+  }, [decodedWindGrid, field, mapReady, reducedMotion, useGlobalWind, windParticlesEnabled]);
+
+  // Rest of the world outside regional GEM/JMA grid box.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1652,13 +2082,12 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map));
-    // Satellite, polar orbiter and dust stay underneath the field.
-    ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'aerosol-layer'].forEach((id) => {
+    ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-layer'].forEach((id) => {
       if (map.getLayer(id)) map.moveLayer(id, layerId);
     });
   }, [gridField, mapReady, outsideRaster, satelliteEnabled]);
 
-  // Model grid for the selected field (model buttons): colour image + wind arrows.
+  // Regional GEM/JMA model grid + zoom-adaptive wind/jet arrows.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1666,21 +2095,39 @@ export default function WeatherMap({
     const layerId = 'weather-grid-layer';
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getSource(sourceId)) map.removeSource(sourceId);
+
     const windSource = map.getSource('grid-wind') as GeoJSONSource | undefined;
     const plan = fieldPlan;
-    const expectedWindKey = useGlobalWind && cloudManifest && globalFieldFrame?.windVec
+    const showAdaptiveGlobalWind = useGlobalWind && (field === 'wind' || field === 'jet250') && !!decodedWindGrid;
+    const expectedWindKey = useGlobalWind && field === 'wind' && !decodedWindGrid && cloudManifest && globalFieldFrame?.windVec
       ? `${cloudManifest.run}:${globalFieldFrame.windVec}`
       : '';
-    const activeGlobalWind = expectedWindKey && globalWindVectors && globalWindVectors.run === cloudManifest?.run
+    const activeLegacyWind = expectedWindKey && globalWindVectors && globalWindVectors.run === cloudManifest?.run
       ? globalWindVectors.vectors
       : null;
     const showGridWind = !useGlobalWind && plan?.type === 'grid' && gridField === 'wind';
-    const showWind = !!activeGlobalWind || showGridWind;
-    map.setLayoutProperty('grid-wind-arrows', 'visibility', showWind ? 'visible' : 'none');
-    if (activeGlobalWind) {
+    const showWind = showAdaptiveGlobalWind || !!activeLegacyWind || showGridWind;
+
+    if (map.getLayer('grid-wind-arrows')) {
+      map.setLayoutProperty('grid-wind-arrows', 'visibility', showWind ? 'visible' : 'none');
+      map.setPaintProperty(
+        'grid-wind-arrows',
+        'icon-color',
+        (field === 'jet250' ? jetArrowColourExpression : windColourExpression) as never
+      );
+    }
+
+    if (showAdaptiveGlobalWind && decodedWindGrid) {
+      const b = map.getBounds();
+      const z = map.getZoom();
+      const bounds = projection === 'globe' && z < 2.6
+        ? { west: -180, east: 180, south: -75, north: 75 }
+        : { west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() };
+      windSource?.setData(buildAdaptiveWindArrows(decodedWindGrid.grid, bounds, z));
+    } else if (activeLegacyWind) {
       windSource?.setData({
         type: 'FeatureCollection',
-        features: activeGlobalWind.map(([lon, lat, kn, to]) => ({
+        features: activeLegacyWind.map(([lon, lat, kn, to]) => ({
           type: 'Feature' as const,
           geometry: { type: 'Point' as const, coordinates: [lon, lat] },
           properties: { kn, to }
@@ -1694,24 +2141,24 @@ export default function WeatherMap({
         features: plan.grid.lats.flatMap((lat, i) => plan.grid.lons.map((lon, j) => ({
           type: 'Feature' as const,
           geometry: { type: 'Point' as const, coordinates: [lon, lat] },
-          // `to` = where the wind blows (direction is where it comes from).
           properties: { kn: Math.round(speed[i][j]), to: (direction[i][j] + 180) % 360 }
         }))).filter((feature) => Number.isFinite(feature.properties.kn) && Number.isFinite(feature.properties.to))
       });
     } else {
       windSource?.setData(emptyFeatureCollection);
     }
+
     if (useGlobalField || !plan || plan.type !== 'grid' || !gridField || gridField === 'pressure' || !gridLayer) return;
-    const { grid, t } = plan;
+    const { grid, t: gridT } = plan;
     const drawn = gridField === 'temperature'
-      ? { field: grid.values.temperature_2m[t], stops: temperatureStops, discrete: true }
+      ? { field: grid.values.temperature_2m[gridT], stops: temperatureStops, discrete: true }
       : gridField === 'precipitation'
         ? { field: rainWindow(grid, forecastHour)?.field, stops: precipitationStops, discrete: true }
         : gridField === 'humidity'
-          ? { field: grid.values.relative_humidity_2m[t], stops: humidityStops, discrete: true }
+          ? { field: grid.values.relative_humidity_2m[gridT], stops: humidityStops, discrete: true }
           : gridField === 'wind'
-            ? { field: grid.values.wind_speed_10m[t], stops: windStops, discrete: true }
-            : { field: grid.values.cloud_cover[t], stops: cloudStops, discrete: false };
+            ? { field: grid.values.wind_speed_10m[gridT], stops: windStops, discrete: true }
+            : { field: grid.values.cloud_cover[gridT], stops: cloudStops, discrete: false };
     if (!drawn.field) return;
     const image = renderFieldImage(grid, drawn.field, drawn.stops, drawn.discrete);
     if (!image) return;
@@ -1731,7 +2178,6 @@ export default function WeatherMap({
         }
       }, m.getLayer('lightning-cape-shader') ? 'lightning-cape-shader' : firstBaseLabelLayer(m));
     };
-    // Clouds from GFS/ICON/GEM/JMA: the model inside the Middle East, ECMWF for the rest of the world.
     if (gridField === 'clouds' && globalCloudBase && cloudManifest && plan.model !== 'ecmwf') {
       let cancelled = false;
       cloudsWithModelInset(cloudManifest, globalCloudBase, image, GRID_DOMAIN, EDGE_FADE)
@@ -1740,10 +2186,26 @@ export default function WeatherMap({
       return () => { cancelled = true; };
     }
     add(image);
-  }, [cloudManifest, fieldPlan, forecastHour, globalCloudBase, globalFieldFrame, globalWindVectors, gridField, gridLayer, mapReady, satelliteEnabled, useGlobalField, useGlobalWind]);
+  }, [
+    cloudManifest,
+    decodedWindGrid,
+    field,
+    fieldPlan,
+    forecastHour,
+    globalCloudBase,
+    globalFieldFrame,
+    globalWindVectors,
+    gridField,
+    gridLayer,
+    mapReady,
+    projection,
+    satelliteEnabled,
+    useGlobalField,
+    useGlobalWind,
+    viewportNonce
+  ]);
 
-  // Load the model grids the current plans need (lazy: only the selected model, plus
-  // ECMWF when it is the fallback).
+  // Lazy-load regional Open-Meteo model grids (for GEM / JMA).
   const neededModels = [fieldPlan, capePlan]
     .filter((plan): plan is Extract<FieldPlan, { type: 'loading' }> => plan?.type === 'loading')
     .map((plan) => plan.model);
@@ -1760,26 +2222,30 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [neededKey]);
 
-  // Newest Meteosat-12 frame: checked every 2 minutes while a satellite-based layer is on,
-  // so a new 10-minute image (5 minutes for lightning) replaces the old one by itself.
+  // Meteosat-12 live observation timestamps (GeoColour, Dust RGB, Fog RGB, Lightning).
   useEffect(() => {
-    if (!needsGeo && !needsDust && !needsLightning) return;
+    if (!needsGeo && !needsDustMtg && !needsFogMtg && !needsLightning) return;
     let cancelled = false;
     const check = () => {
       if (document.visibilityState === 'hidden') return;
       Promise.all([
         needsGeo ? latestMtgTime('mtg_fd:rgb_geocolour').catch(() => undefined) : Promise.resolve(undefined),
-        needsDust ? latestMtgTime('mtg_fd:rgb_dust').catch(() => undefined) : Promise.resolve(undefined),
+        needsDustMtg ? latestMtgTime('mtg_fd:rgb_dust').catch(() => undefined) : Promise.resolve(undefined),
+        needsFogMtg ? latestMtgTime('mtg_fd:rgb_fog').catch(() => undefined) : Promise.resolve(undefined),
         needsLightning ? latestMtgTime('mtg_fd:li_afa').catch(() => undefined) : Promise.resolve(undefined)
-      ]).then(([geo, dust, lightning]) => {
+      ]).then(([geo, dust, fog, lightning]) => {
         if (cancelled) return;
         setMtgTimes((previous) => {
           const next = {
             geo: geo ?? previous.geo,
             dust: dust ?? previous.dust,
+            fog: fog ?? previous.fog,
             lightning: lightning ?? previous.lightning
           };
-          return next.geo === previous.geo && next.dust === previous.dust && next.lightning === previous.lightning
+          return next.geo === previous.geo
+            && next.dust === previous.dust
+            && next.fog === previous.fog
+            && next.lightning === previous.lightning
             ? previous
             : next;
         });
@@ -1788,10 +2254,9 @@ export default function WeatherMap({
     check();
     const timer = window.setInterval(check, 120000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [needsDust, needsGeo, needsLightning]);
+  }, [needsDustMtg, needsFogMtg, needsGeo, needsLightning]);
 
-  // Model grids: refresh in the background when their 60-minute cache expires while the
-  // map is open (tab visible); a failed model is retried on the same 5-minute check.
+  // Background refresh for cached Open-Meteo regional grids.
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
@@ -1813,30 +2278,41 @@ export default function WeatherMap({
     return () => window.clearInterval(timer);
   }, []);
 
-  // The point reading uses the same model the map draws for this field.
+  // Point reading on map click (matches selected model, 10-day horizon, hourly UV, and exact AOD from grid!).
   const readingModel = useGlobalField
-    ? GRID_MODELS.ecmwf.api
+    ? actualGlobalModel
     : fieldPlan?.type === 'grid' || fieldPlan?.type === 'loading'
       ? GRID_MODELS[fieldPlan.model].api
       : field === 'clouds'
         ? GRID_MODELS[forecastSource in GRID_MODELS ? forecastSource as GridModelKey : 'ecmwf'].api
         : 'dwd';
+
   useEffect(() => {
     readingAbortRef.current?.abort();
     setSelectedFieldReading(null);
     if (!pendingLocation || field === 'none') return;
     const controller = new AbortController();
     readingAbortRef.current = controller;
+
+    // Sample exact pixel value from loaded shader grid if available (crucial for AOD dust/aerosol & categorical ptype).
+    let sampled: number | null = null;
+    if (cloudManifest && globalGridFile && shaderMainField) {
+      const cachedImg = getCachedGlobalGridImage(cloudManifest, globalGridFile);
+      if (cachedImg) {
+        sampled = sampleGridScalar(cachedImg, shaderMainField, pendingLocation.lon, pendingLocation.lat);
+      }
+    }
+
     const timer = window.setTimeout(() => {
       fetchWeatherMapReading(
         pendingLocation,
         field,
         language,
-        // Live Meteosat dust uses now; global GEFS dust follows the forecast step.
         field === 'dust' && !hasGlobalDust ? 0 : forecastHour,
         controller.signal,
-        fieldRaster?.timeKind === 'instant' ? fieldRaster.validTime : undefined,
-        readingModel
+        fieldRaster?.validTime,
+        readingModel,
+        sampled
       )
         .then((point) => {
           if (!controller.signal.aborted && point) {
@@ -1846,19 +2322,22 @@ export default function WeatherMap({
         .catch(() => {
           if (!controller.signal.aborted) setSelectedFieldReading(null);
         });
-    }, 280);
+    }, 240);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
   }, [
+    cloudManifest,
     field,
-    fieldRaster?.timeKind,
     fieldRaster?.validTime,
     forecastHour,
+    globalGridFile,
+    hasGlobalDust,
     language,
     pendingLocation,
-    readingModel
+    readingModel,
+    shaderMainField
   ]);
 
   useEffect(() => {
@@ -1870,16 +2349,9 @@ export default function WeatherMap({
       geometry: { type: 'Point', coordinates: [selectedCoordinates.lon, selectedCoordinates.lat] },
       properties: { reading: selectedFieldReading?.text ?? '' }
     });
-  }, [
-    mapReady,
-    selectedCoordinates.lat,
-    selectedCoordinates.lon,
-    selectedFieldReading?.text
-  ]);
+  }, [mapReady, selectedCoordinates.lat, selectedCoordinates.lon, selectedFieldReading?.text]);
 
-  // Base-map labels: one name in the page language (Arabic, else English, else the local name)
-  // instead of the style's «Russia / Россия» pairs, which doubled every label and got clipped
-  // at the globe's edge (preview QA 1 Dec 2026).
+  // Base-map labels in the selected language.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1892,8 +2364,7 @@ export default function WeatherMap({
     });
   }, [mapReady, language]);
 
-  // Desktop: the open layers panel covers ~350 px on its side (Iraq/the east at a Levant zoom).
-  // Pad the map on that side so the centre — Jordan — sits in the middle of the visible part.
+  // Desktop: pad map cleanly when layers drawer is open.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1919,14 +2390,10 @@ export default function WeatherMap({
     const map = mapRef.current;
     if (!map || !mapReady) return;
     map.setProjection({ type: projection === 'globe' ? 'globe' : 'mercator' });
-    // Flat map: the world can't shrink below the map width (no empty sides, no copies).
-    // Globe: free zoom-out so the whole ball fits.
     globeActive = projection === 'globe';
     if (projection === 'globe') {
       map.setMaxBounds(null);
       map.setMinZoom(0);
-      // Globe shown zoomed out (restored state, a layer toggle, any path — not just the button):
-      // never leave a small ball; grow it to the map box (PC review 1 Dec 2026).
       const fit = globeFitZoom(map);
       if (map.getZoom() < fit - 0.05) map.easeTo({ zoom: fit, duration: 400 });
     } else {
@@ -1935,17 +2402,14 @@ export default function WeatherMap({
     }
   }, [mapReady, projection]);
 
-  // Satellites inside the view, for the source card.
+  // Satellites inside the current viewport.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !needsSatTimes) return;
     const update = () => {
       const bounds = map.getBounds();
-      // Globe zoomed out: the visible half is about ±90° around the centre; zoomed in, the
-      // view bounds are exact.
       const globe = projection === 'globe' && map.getZoom() < 2.5;
       const centre = map.getCenter();
-      // On the globe the visible half is about ±90° around the centre.
       const west = globe ? centre.lng - 90 : Math.max(-180, bounds.getWest());
       const east = globe ? centre.lng + 90 : Math.min(180, bounds.getEast());
       const south = globe ? -80 : Math.max(-85, bounds.getSouth());
@@ -1959,7 +2423,7 @@ export default function WeatherMap({
     return () => { map.off('moveend', update); };
   }, [mapReady, needsSatTimes, projection]);
 
-  // Newest frame of every geostationary satellite, checked every 2 minutes while shown.
+  // Fetch latest 5-satellite times + 6-frame 2-hour animation history.
   useEffect(() => {
     if (!needsSatTimes) return;
     let cancelled = false;
@@ -1969,39 +2433,100 @@ export default function WeatherMap({
         if (cancelled) return;
         setSatTimes((previous) => (JSON.stringify(previous) === JSON.stringify(times) ? previous : times));
       }).catch(() => undefined);
+      if (satelliteEnabled) {
+        latestSatelliteHistory(mtgTimes.geo, 6, 20).then((frames) => {
+          if (cancelled || !frames.length) return;
+          setSatHistory((prev) => {
+            const changed = JSON.stringify(prev) !== JSON.stringify(frames);
+            if (changed) {
+              setSatFrameIndex((curr) => (prev.length === 0 || curr >= prev.length - 1 ? frames.length - 1 : Math.min(curr, frames.length - 1)));
+            }
+            return changed ? frames : prev;
+          });
+        }).catch(() => undefined);
+      }
     };
     check();
     const timer = window.setInterval(check, 120000);
-    // A GOES frame with a missing tile: switch the whole layer to a complete older frame now.
     const stopListening = onSatelliteFrameIncomplete(check);
     return () => { cancelled = true; window.clearInterval(timer); stopListening(); };
-  }, [mtgTimes.geo, needsSatTimes]);
+  }, [mtgTimes.geo, needsSatTimes, satelliteEnabled]);
 
+  // Fetch RainViewer past frames (last 8) + 6 client-side optical-flow advection nowcast frames (+10..+60 min).
   useEffect(() => {
     if (!mapReady || !radarEnabled || radarFrames.length) return;
     const controller = new AbortController();
     fetchRadarFrames(controller.signal)
       .then((frames) => {
         setRadarFrames(frames);
-        setRadarFrameIndex(Math.max(0, frames.length - 1));
+        // Start on the newest REAL observed past frame (right before the +10m nowcast frames).
+        const lastPastIdx = frames.reduce((acc, f, idx) => (f.kind === 'past' ? idx : acc), 0);
+        setRadarFrameIndex(lastPastIdx);
         setError('');
       })
       .catch(() => setError(language === 'ar' ? 'تعذر تحميل الرادار الآن' : 'Radar is unavailable'));
     return () => controller.abort();
   }, [language, mapReady, radarEnabled, radarFrames.length]);
 
+  // Render Radar echoes (`rvpast://` LRU-cached + `rvnowcast://` optical-flow) + Static Global Coverage Mask.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !mapReady || !radarFrames.length) return;
-    const frame = radarFrames[radarFrameIndex];
+    if (!map || !mapReady) return;
     const sourceId = 'radar-source';
     const layerId = 'radar-layer';
+    const maskSourceId = 'radar-coverage-mask-source';
+    const maskLayerId = 'radar-coverage-mask-layer';
+
+    if (!radarEnabled) {
+      if (map.getLayer(layerId)) map.removeLayer(layerId);
+      if (map.getSource(sourceId)) map.removeSource(sourceId);
+      if (map.getLayer(maskLayerId)) map.removeLayer(maskLayerId);
+      if (map.getSource(maskSourceId)) map.removeSource(maskSourceId);
+      if (map.getLayer('radar-coverage-outline')) map.setLayoutProperty('radar-coverage-outline', 'visibility', 'none');
+      return;
+    }
+
+    const labelAnchor = firstBaseLabelLayer(map);
+
+    // 1. Static coverage mask (darkens regions outside ground radar range; 0 RainViewer requests).
+    if (radarCoverage && cloudManifest) {
+      const maskUrl = buildRadarCoverageMaskDataUrl(radarCoverage, cloudManifest.maxLat || 85.05112878);
+      const coords = cloudImageCoordinates(cloudManifest);
+      if (maskUrl) {
+        if (!map.getSource(maskSourceId)) {
+          map.addSource(maskSourceId, { type: 'image', url: maskUrl, coordinates: coords });
+          map.addLayer({
+            id: maskLayerId,
+            type: 'raster',
+            source: maskSourceId,
+            paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+          }, map.getLayer('radar-coverage-outline') ? 'radar-coverage-outline' : labelAnchor);
+        }
+      }
+      (map.getSource('radar-coverage') as GeoJSONSource | undefined)?.setData(radarCoverage);
+      if (map.getLayer('radar-coverage-outline')) {
+        map.setLayoutProperty('radar-coverage-outline', 'visibility', 'visible');
+      }
+    }
+
+    // 2. Radar echo tiles (past via LRU-cached `rvpast://`, nowcast via optical-flow `rvnowcast://`).
+    if (!radarFrames.length) return;
+    const frame = radarFrames[Math.min(radarFrameIndex, radarFrames.length - 1)];
+    const tileUrl = frame.kind === 'nowcast'
+      ? radarNowcastTileUrl(frame.host, frame.path, frame.prevPath ?? frame.path, frame.step ?? 1)
+      : radarPastTileUrl(frame.host, frame.path);
+
+    const existing = map.getSource(sourceId) as RasterTileSource | undefined;
+    if (existing && map.getLayer(layerId) && typeof existing.setTiles === 'function') {
+      const current = (existing as unknown as { tiles?: string[] }).tiles?.[0];
+      if (current !== tileUrl) existing.setTiles([tileUrl]);
+      return;
+    }
     if (map.getLayer(layerId)) map.removeLayer(layerId);
     if (map.getSource(sourceId)) map.removeSource(sourceId);
-    if (!radarEnabled) return;
     map.addSource(sourceId, {
       type: 'raster',
-      tiles: [`${frame.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`],
+      tiles: [tileUrl],
       tileSize: 256,
       maxzoom: 7,
       bounds: webMercatorBounds,
@@ -2012,43 +2537,38 @@ export default function WeatherMap({
       type: 'raster',
       source: sourceId,
       paint: {
-        'raster-opacity': 0.72,
+        'raster-opacity': 0.78,
         'raster-fade-duration': 0,
         'raster-resampling': 'linear'
       }
-    }, firstBaseLabelLayer(map));
-  }, [mapReady, radarEnabled, radarFrameIndex, radarFrames]);
+    }, labelAnchor);
+  }, [cloudManifest, mapReady, radarCoverage, radarEnabled, radarFrameIndex, radarFrames]);
 
+  // Satellite (GeoColour / Enhanced IR / Water Vapor + 2h loop), Polar Satellite, Observed Dust RGB & Observed Fog RGB.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const beforeFieldAnchor = () => (
-      map.getLayer('aerosol-field-shader') ? 'aerosol-field-shader'
-      : map.getLayer('weather-clouds-world-layer') ? 'weather-clouds-world-layer'
+      map.getLayer('weather-clouds-world-layer') ? 'weather-clouds-world-layer'
       : map.getLayer('weather-field-layer') ? 'weather-field-layer'
       : map.getLayer('weather-outside-layer') ? 'weather-outside-layer'
       : map.getLayer('weather-grid-layer') ? 'weather-grid-layer'
       : map.getLayer('weather-field-shader') ? 'weather-field-shader'
       : firstBaseLabelLayer(map)
     );
-    const fullCover = !!fieldRaster && field !== 'precipitation' && field !== 'clouds';
+    const fullCover = !!fieldRaster && field !== 'precipitation' && field !== 'clouds' && field !== 'ptype' && field !== 'fog';
     const configureRaster = (
       enabled: boolean,
       sourceId: string,
       layerId: string,
-      raster: ReturnType<typeof satelliteRaster>,
+      raster: WeatherRasterLayer,
       belowField = false,
       minzoom = 0,
       opacityOverride?: number
     ) => {
-      // A full-cover field (temperature, wind, humidity, UV, pressure…) over a night satellite
-      // image turned muddy and unreadable (1 Dec 2026, satellite + temperature): the image
-      // under such a field steps back further.
-      const opacity = opacityOverride ?? (belowField && fieldRaster ? Math.min(raster.opacity, fullCover ? 0.42 : 0.6) : raster.opacity);
+      const opacity = opacityOverride ?? (belowField && fieldRaster ? Math.min(raster.opacity, fullCover ? 0.42 : 0.62) : raster.opacity);
       const existing = map.getSource(sourceId) as RasterTileSource | undefined;
       const beforeId = belowField ? beforeFieldAnchor() : firstBaseLabelLayer(map);
-      // Same layer, newer image (a satellite published a new frame): swap the tiles in place so
-      // the old picture stays on screen until the new tiles arrive, instead of blanking the map.
       if (enabled && raster.tileUrl && existing && map.getLayer(layerId) && typeof existing.setTiles === 'function') {
         const current = (existing as unknown as { tiles?: string[] }).tiles?.[0];
         if (current !== raster.tileUrl) existing.setTiles([raster.tileUrl]);
@@ -2074,7 +2594,6 @@ export default function WeatherMap({
         source: sourceId,
         minzoom,
         paint: {
-          // Under a weather field the satellite steps back so the field stays readable.
           'raster-opacity': opacity,
           'raster-fade-duration': 0,
           'raster-resampling': 'linear'
@@ -2082,8 +2601,7 @@ export default function WeatherMap({
       }, beforeId);
     };
 
-    // 1. Optional NASA VIIRS NOAA-20 daily polar satellite (sits beneath geostationary satellites
-    // so both poles > 74° appear seamlessly alongside the 5 geostationary satellites).
+    // 1. Optional NASA VIIRS NOAA-20 daily polar satellite.
     configureRaster(
       polarSatelliteEnabled,
       'polar-satellite-source',
@@ -2092,29 +2610,23 @@ export default function WeatherMap({
       true
     );
 
-    // 2. Hybrid 5-satellite geostationary picture:
-    //    - Instant pre-composited verified global mosaic (`satellite-world-layer`) at globe/world zoom (z < 3)
-    //    - Live 10-min Web Worker tiles (`satellite-layer`, minzoom 3) layered seamlessly at regional/local zoom
-    const sat = satelliteRaster(satTimes);
-    const satTargetOpacity = fieldRaster ? Math.min(sat.opacity, fullCover ? 0.42 : 0.6) : sat.opacity;
-    const satSharedOpacity = 1 - Math.sqrt(1 - satTargetOpacity);
-    const hasSatWorld = satelliteEnabled && !!satWorldPicUrl && !!cloudManifest;
+    // 2. Geostationary 5-satellite picture (GeoColour / Enhanced IR / Water Vapor + 2-hour animation loop).
+    // Only use pre-composited global mosaic underneath when showing latest GeoColour; keep full target
+    // opacity on the world mosaic so lagging WMS tiles NEVER create a visible rectangular cutoff!
+    const sat = satelliteRaster(activeLoopSatTimes, satChannel);
+    const satTargetOpacity = fieldRaster ? Math.min(sat.opacity, fullCover ? 0.42 : 0.62) : sat.opacity;
+    const useSatWorldBase = satelliteEnabled && satChannel === 'geocolour' && isLatestSatFrame && !!satWorldPicUrl && !!cloudManifest;
 
     const worldSourceId = 'satellite-world-source';
     const worldLayerId = 'satellite-world-layer';
-    if (hasSatWorld && cloudManifest) {
+    if (useSatWorldBase && cloudManifest) {
       const worldCoords = cloudImageCoordinates(cloudManifest);
-      const worldOpacityExpr = (
-        sat.tileUrl
-          ? ['step', ['zoom'], satTargetOpacity, 3, satSharedOpacity]
-          : satTargetOpacity
-      ) as unknown as number;
       const existingWorld = map.getSource(worldSourceId) as unknown as {
         updateImage?: (opts: { url: string; coordinates: typeof worldCoords }) => void;
       } | undefined;
       if (existingWorld && map.getLayer(worldLayerId) && typeof existingWorld.updateImage === 'function') {
         existingWorld.updateImage({ url: satWorldPicUrl, coordinates: worldCoords });
-        map.setPaintProperty(worldLayerId, 'raster-opacity', worldOpacityExpr);
+        map.setPaintProperty(worldLayerId, 'raster-opacity', satTargetOpacity);
       } else {
         if (map.getLayer(worldLayerId)) map.removeLayer(worldLayerId);
         if (map.getSource(worldSourceId)) map.removeSource(worldSourceId);
@@ -2123,7 +2635,7 @@ export default function WeatherMap({
           id: worldLayerId,
           type: 'raster',
           source: worldSourceId,
-          paint: { 'raster-opacity': worldOpacityExpr, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+          paint: { 'raster-opacity': satTargetOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
         }, beforeFieldAnchor());
       }
       const anchor = beforeFieldAnchor();
@@ -2139,67 +2651,59 @@ export default function WeatherMap({
       'satellite-layer',
       sat,
       true,
-      hasSatWorld ? 3 : 0,
-      hasSatWorld ? satSharedOpacity : satTargetOpacity
+      useSatWorldBase ? 3 : 0,
+      satTargetOpacity
     );
 
-    // 3. Fallback Meteosat-12 Dust RGB only when global GEFS total aerosol shader is unavailable.
+    // 3. Observed Meteosat-12 Dust RGB (can combine with radar — opacity steps back to 0.45 when radar is on!).
     configureRaster(
-      aerosolEnabled && !useGlobalAerosol,
-      'aerosol-source',
-      'aerosol-layer',
-      currentAerosolRaster,
-      true
+      observedDustEnabled,
+      'observed-dust-source',
+      'observed-dust-layer',
+      currentObservedDustRaster,
+      true,
+      0,
+      radarEnabled ? 0.45 : undefined
     );
 
-    // Clean up legacy zoom-2 live under-layer when pre-composited global mosaic is present.
-    const underSource = 'satellite-under-source';
-    const underLayer = 'satellite-under-layer';
-    const mainLayer = map.getLayer('satellite-layer');
-    if (satelliteEnabled && sat.tileUrl && mainLayer && !hasSatWorld) {
-      const opacityExpr = ['step', ['zoom'], satTargetOpacity, 3, satSharedOpacity] as unknown as number;
-      map.setPaintProperty('satellite-layer', 'raster-opacity', opacityExpr);
-      const under = map.getSource(underSource) as RasterTileSource | undefined;
-      if (under && map.getLayer(underLayer) && typeof under.setTiles === 'function') {
-        const current = (under as unknown as { tiles?: string[] }).tiles?.[0];
-        if (current !== sat.tileUrl) under.setTiles([sat.tileUrl]);
-        map.setPaintProperty(underLayer, 'raster-opacity', satSharedOpacity);
-      } else {
-        if (map.getLayer(underLayer)) map.removeLayer(underLayer);
-        if (map.getSource(underSource)) map.removeSource(underSource);
-        map.addSource(underSource, {
-          type: 'raster',
-          tiles: [sat.tileUrl],
-          tileSize: sat.tileSize,
-          maxzoom: 2,
-          bounds: webMercatorBounds
-        });
-        map.addLayer({
-          id: underLayer,
-          type: 'raster',
-          source: underSource,
-          minzoom: 3,
-          paint: { 'raster-opacity': satSharedOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-        }, 'satellite-layer');
-      }
-      if (map.getLayer(underLayer)) map.moveLayer(underLayer, 'satellite-layer');
-    } else {
-      if (map.getLayer(underLayer)) map.removeLayer(underLayer);
-      if (map.getSource(underSource)) map.removeSource(underSource);
-    }
+    // 4. Observed Meteosat-12 Fog / Low Cloud RGB.
+    configureRaster(
+      observedFogEnabled,
+      'observed-fog-source',
+      'observed-fog-layer',
+      currentObservedFogRaster,
+      true,
+      0,
+      radarEnabled ? 0.45 : undefined
+    );
 
-    // Keep deterministic Z-order beneath weather fields: polar -> satWorld -> satLive -> aerosol.
-    const orderedUnder = ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'aerosol-layer'];
+    const orderedUnder = ['polar-satellite-layer', 'satellite-world-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-layer'];
     const fieldTop = beforeFieldAnchor();
     orderedUnder.forEach((id) => {
       if (map.getLayer(id) && fieldTop && id !== fieldTop) {
         map.moveLayer(id, fieldTop);
       }
     });
-  }, [aerosolEnabled, cloudManifest, currentAerosolRaster, field, fieldRaster, fieldPlan, mapReady, mtgTimes.geo, polarDate, polarSatelliteEnabled, satTimes, satWorldPicUrl, satelliteEnabled, useGlobalAerosol, useShaderField]);
+  }, [
+    activeLoopSatTimes,
+    cloudManifest,
+    currentObservedDustRaster,
+    currentObservedFogRaster,
+    field,
+    fieldRaster,
+    isLatestSatFrame,
+    mapReady,
+    observedDustEnabled,
+    observedFogEnabled,
+    polarDate,
+    polarSatelliteEnabled,
+    radarEnabled,
+    satChannel,
+    satWorldPicUrl,
+    satelliteEnabled
+  ]);
 
-  // Lightning and thunderstorms: observed flashes (EUMETSAT MTG-LI) for "Now",
-  // thunderstorm potential (GPU smooth ECMWF MUCAPE shader, static fallback, or Open-Meteo CAPE grid) for forecast steps.
+  // Lightning (Now = live MTG-LI flashes; Forecast = multi-model CAPE shader).
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -2219,7 +2723,7 @@ export default function WeatherMap({
       clearCapeShader();
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
-      const raster = lightningRaster(mtgTimes.lightning);
+      const raster = lightningRaster(mtgTimes.lightning, 0);
       if (!raster.tileUrl) return;
       map.addSource(sourceId, {
         type: 'raster',
@@ -2235,7 +2739,6 @@ export default function WeatherMap({
         source: sourceId,
         paint: { 'raster-opacity': raster.opacity, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
       }, firstBaseLabelLayer(map));
-      // A new 5-minute flash frame arrives through mtgTimes.lightning (checked every 2 minutes).
       return;
     }
     const setImage = (url: string, coordinates: [[number, number], [number, number], [number, number], [number, number]]) => {
@@ -2256,17 +2759,17 @@ export default function WeatherMap({
         paint: { 'raster-opacity': 0.85, 'raster-fade-duration': 0 }
       }, firstBaseLabelLayer(map));
     };
-    if (useShaderCape && capeShader && cloudManifest && globalCapeFrame?.gridB) {
+    if (useShaderCape && capeShader && cloudManifest && resolvedCapeGrid) {
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
-      const gridBFile = globalCapeFrame.gridB;
+      const gridBFile = resolvedCapeGrid.file;
       const imageKey = `${cloudManifest.run}:${gridBFile}`;
       const cached = getCachedGlobalGridImage(cloudManifest, gridBFile);
       let cancelled = false;
       const prefetchNextCape = () => {
-        const nextHour = futureHours[(forecastHourIndex + 1) % futureHours.length];
+        const nextHour = futureHours[(safeHourIndex + 1) % futureHours.length];
         if (nextHour > 0) {
-          prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape');
+          prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape', effectiveGlobalModel);
         }
       };
       if (cached) {
@@ -2282,7 +2785,7 @@ export default function WeatherMap({
           .catch(() => {
             if (cancelled) return;
             clearCapeShader();
-            if (globalCapeFrame.cape) {
+            if (globalCapeFrame?.cape) {
               setImage(globalFileUrl(cloudManifest, globalCapeFrame.cape), cloudImageCoordinates(cloudManifest));
             }
           });
@@ -2302,9 +2805,26 @@ export default function WeatherMap({
     const image = renderFieldImage(capePlan.grid, capePlan.grid.values.cape[capePlan.t], capeStops);
     if (!image) return;
     setImage(image.url, image.coordinates);
-  }, [capePlan, cloudManifest, forecastHour, forecastHourIndex, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, useGlobalCape, useShaderCape]);
+  }, [capePlan, cloudManifest, effectiveGlobalModel, forecastHour, futureHours, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, resolvedCapeGrid, safeHourIndex, useGlobalCape, useShaderCape]);
 
-  // Pressure: global ECMWF precomputed isobars/centres/tracks, or regional Open-Meteo model grid.
+  // 500 hPa geopotential height contour lines (when field === 'z500').
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    // 500 hPa geopotential height contour lines (when field === 'z500').
+    const z500Data = needsZ500Contours && globalPressureData?.run === cloudManifest?.run
+      ? globalPressureData?.frame.z500
+      : undefined;
+    const showZ500 = needsZ500Contours && !!z500Data?.features?.length;
+    ['z500-contours-casing', 'z500-contours-line', 'z500-contours-label'].forEach((id) => {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', showZ500 ? 'visible' : 'none');
+    });
+    if (showZ500 && z500Data) {
+      (map.getSource('z500-contours') as GeoJSONSource | undefined)?.setData(z500Data as never);
+    }
+  }, [cloudManifest?.run, globalPressureData, mapReady, needsZ500Contours]);
+
+  // Pressure isobars, H/L centres & regional+global storm tracks.
   const pressureGrid = !useGlobalPressure && fieldPlan?.type === 'grid' && gridField === 'pressure' ? fieldPlan.grid : null;
   const pressureT = !useGlobalPressure && fieldPlan?.type === 'grid' && gridField === 'pressure' ? fieldPlan.t : -1;
   const pressureTracks = useMemo<PressureTrack[]>(() => {
@@ -2313,11 +2833,12 @@ export default function WeatherMap({
     const start = Math.max(0, now);
     return buildTracks(pressureGrid, start, start + 72);
   }, [pressureGrid]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    const expectedMslKey = useGlobalPressure && cloudManifest && globalFieldFrame?.msl
-      ? `${cloudManifest.run}:${globalFieldFrame.msl}`
+    const expectedMslKey = useGlobalPressure && cloudManifest && resolvedPressureFile
+      ? `${cloudManifest.run}:${resolvedPressureFile}`
       : '';
     const activeGlobalMsl = expectedMslKey && globalPressureData && globalPressureData.run === cloudManifest?.run
       ? globalPressureData.frame
@@ -2327,22 +2848,31 @@ export default function WeatherMap({
     const show = showGlobal || showGrid;
     ['isobars-casing', 'isobars-line', 'isobars-label', 'pressure-centres-label',
       'pressure-tracks-line', 'pressure-tracks-dots', 'pressure-tracks-labels', 'pressure-tracks-arrow']
-      .forEach((id) => map.setLayoutProperty(id, 'visibility', show ? 'visible' : 'none'));
+      .forEach((id) => {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', show ? 'visible' : 'none');
+      });
     if (!show) return;
     const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
-    const when = (iso: string) => new Intl.DateTimeFormat(locale, { weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+    const when = (iso: string) => new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 
     if (showGlobal && activeGlobalMsl && globalFieldFrame) {
       const currentStep = globalFieldFrame.step;
+      const visibleTracks = regionalPressureZoom
+        ? globalPressureTracks
+        : globalPressureTracks.filter((tr) => tr.tier !== 'regional');
+      const visibleCentres = regionalPressureZoom
+        ? activeGlobalMsl.centres
+        : activeGlobalMsl.centres.filter((c) => c.tier !== 'regional');
+
       (map.getSource('isobars') as GeoJSONSource | undefined)?.setData(activeGlobalMsl.isobars as never);
       (map.getSource('pressure-centres') as GeoJSONSource | undefined)?.setData({
         type: 'FeatureCollection',
-        features: activeGlobalMsl.centres.map((centre) => {
-          const track = globalPressureTracks.find((candidate) => {
+        features: visibleCentres.map((centre) => {
+          const track = visibleTracks.find((candidate) => {
             const point = candidate.points.find((pt) => pt.step === currentStep);
-            return candidate.kind === centre.kind && point && Math.hypot(point.lat - centre.lat, point.lon - centre.lon) < 2.5;
+            return candidate.kind === centre.kind && point && Math.hypot(point.lat - centre.lat, point.lon - centre.lon) < 2.8;
           });
-          const later = track?.points.find((pt) => pt.step >= currentStep + 6 && pt.step <= currentStep + 9);
+          const later = track?.points.find((pt) => pt.step >= currentStep + 6 && pt.step <= currentStep + 12);
           const change = later ? later.hPa - centre.hPa : 0;
           const trend = !later || Math.abs(change) < 1
             ? ''
@@ -2354,13 +2884,15 @@ export default function WeatherMap({
             geometry: { type: 'Point' as const, coordinates: [centre.lon, centre.lat] },
             properties: {
               kind: centre.kind,
+              tier: centre.tier ?? 'major',
               label: `${centre.kind === 'low' ? (language === 'ar' ? 'منخفض L' : 'L') : (language === 'ar' ? 'مرتفع H' : 'H')}\n${centre.hPa}${trend}`
             }
           };
         })
       });
+
       const features: Array<Record<string, unknown>> = [];
-      globalPressureTracks.forEach((track) => {
+      visibleTracks.forEach((track) => {
         const past = track.points.filter((point) => point.step <= currentStep);
         const future = track.points.filter((point) => point.step >= currentStep);
         if (past.length >= 2) features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: past.map((p) => [p.lon, p.lat]) }, properties: { kind: track.kind, past: true } });
@@ -2398,7 +2930,6 @@ export default function WeatherMap({
       type: 'FeatureCollection',
       features: isobarFeatures(pressureGrid, pressureT)
     });
-    // Centres now, with the trend over the next 6 hours from their track.
     const centres = findCentres(pressureGrid, pressureT);
     (map.getSource('pressure-centres') as GeoJSONSource | undefined)?.setData({
       type: 'FeatureCollection',
@@ -2419,13 +2950,12 @@ export default function WeatherMap({
           geometry: { type: 'Point' as const, coordinates: [centre.lon, centre.lat] },
           properties: {
             kind: centre.kind,
+            tier: 'major',
             label: `${centre.kind === 'low' ? (language === 'ar' ? 'منخفض L' : 'L') : (language === 'ar' ? 'مرتفع H' : 'H')}\n${centre.hPa}${trend}`
           }
         };
       })
     });
-    // Tracks: dashed line (faded behind the current hour), a dot every 6 h with a
-    // local-time label every 12 h, and an arrow at the end showing where it goes.
     const features: Array<Record<string, unknown>> = [];
     pressureTracks.forEach((track) => {
       const past = track.points.filter((point) => point.t <= pressureT);
@@ -2458,18 +2988,17 @@ export default function WeatherMap({
       }
     });
     (map.getSource('pressure-tracks') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features } as never);
-  }, [cloudManifest, globalFieldFrame, globalPressureData, globalPressureTracks, language, mapReady, pressureGrid, pressureT, pressureTracks, useGlobalPressure]);
+  }, [cloudManifest, globalFieldFrame, globalPressureData, globalPressureTracks, language, mapReady, pressureGrid, pressureT, pressureTracks, regionalPressureZoom, resolvedPressureFile, useGlobalPressure]);
 
-  // A new field, step or overlay starts clean; old tile errors must not linger.
-  useEffect(() => { setError(''); }, [field, forecastHour, satelliteEnabled, lightningEnabled]);
+  // Clear stale errors when switching field/step/overlay.
+  useEffect(() => { setError(''); }, [field, forecastHour, satelliteEnabled, satChannel, lightningEnabled, radarEnabled]);
 
-  // Surface tile failures instead of silently showing an empty/stale map.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const onError = (event: { sourceId?: string; error?: { name?: string; message?: string } }) => {
       const aborted = event.error?.name === 'AbortError' || /abort/i.test(event.error?.message ?? '');
-      if (!aborted && event.sourceId && /weather-field|weather-grid|satellite|aerosol|radar|lightning/.test(event.sourceId)
+      if (!aborted && event.sourceId && /weather-field|weather-grid|satellite|observed-dust|observed-fog|radar|lightning/.test(event.sourceId)
         && mapRef.current?.getSource(event.sourceId)) {
         setError(language === 'ar' ? 'تعذر تحميل جزء من طبقة الطقس لهذا الوقت' : 'Part of the weather layer failed for this time');
       }
@@ -2478,6 +3007,7 @@ export default function WeatherMap({
     return () => { map.off('error', onError); };
   }, [language, mapReady]);
 
+  // Active tropical cyclones.
   useEffect(() => {
     if (!mapReady || !cyclonesEnabled) return;
     const controller = new AbortController();
@@ -2501,95 +3031,152 @@ export default function WeatherMap({
     map.setLayoutProperty('cyclones-label', 'visibility', 'none');
   }, [cyclonesEnabled, mapReady]);
 
-  // Pressure plays smoothly (3-hourly on global ECMWF, 1-hourly on regional Open-Meteo grid).
-  const smoothPressure = field === 'pressure' && (useGlobalPressure || fieldPlan?.type === 'grid') && !radarEnabled;
-  useEffect(() => {
-    if (!playing || !smoothPressure) return;
-    const stepHours = useGlobalPressure ? 3 : 1;
-    const intervalMs = useGlobalPressure ? 650 : 320;
-    const timer = window.setInterval(() => {
-      setAnimHour((hour) => {
-        const next = (hour ?? futureHours[forecastHourIndex]) + stepHours;
-        return next > 72 ? 0 : next;
-      });
-    }, intervalMs);
-    return () => window.clearInterval(timer);
-  }, [forecastHourIndex, playing, smoothPressure, useGlobalPressure]);
+  // Unified, rock-solid playback engine:
+  //   - Radar mode: loops past + nowcast frames (never falls back to forecastHourIndex while loading!)
+  //   - Satellite loop mode: loops 6 frames over the past 2 hours
+  //   - Regional GEM/JMA pressure: 1-hourly animHour
+  //   - Forecast mode (all global fields incl. ECMWF/Blend/GFS/ICON pressure): advances cleanly through futureHours!
+  const regionalSmoothPressure = field === 'pressure' && !useGlobalPressure && fieldPlan?.type === 'grid' && !radarEnabled;
+  const playbackBusyRef = useRef(false);
+  playbackBusyRef.current = shaderFieldLoading;
 
-  // A new field drops the animation hour (the step buttons apply again).
-  useEffect(() => { setAnimHour(null); }, [field]);
+  useEffect(() => { setAnimHour(null); }, [field, forecastSource]);
 
   useEffect(() => {
-    if (!playing || smoothPressure) return;
-    if (radarEnabled && radarFrames.length >= 2) {
+    if (!playing) return;
+    let cancelled = false;
+
+    if (radarEnabled) {
+      if (radarFrames.length < 2) return;
+      const delay = Math.round(620 / playSpeed);
       playTimerRef.current = window.setInterval(() => {
         setRadarFrameIndex((index) => (index + 1) % radarFrames.length);
-      }, 650);
-    } else {
-      playTimerRef.current = window.setInterval(() => {
-        setForecastHourIndex((index) => (index + 1) % futureHours.length);
-      }, 2200);
+      }, delay);
+      return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
     }
-    return () => {
-      if (playTimerRef.current) window.clearInterval(playTimerRef.current);
-    };
-  }, [playing, radarEnabled, radarFrames.length, smoothPressure]);
 
-  // Latin digits, like the legend numbers and readings.
+    if (satLoopActive) {
+      const delay = Math.round(850 / playSpeed);
+      playTimerRef.current = window.setInterval(() => {
+        setSatFrameIndex((index) => (index + 1) % satHistory.length);
+      }, delay);
+      return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
+    }
+
+    if (regionalSmoothPressure) {
+      const delay = Math.round(320 / playSpeed);
+      playTimerRef.current = window.setInterval(() => {
+        setAnimHour((hour) => {
+          const next = (hour ?? forecastHour) + 1;
+          return next > 72 ? 0 : next;
+        });
+      }, delay);
+      return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
+    }
+
+    // Forecast timeline playback: wait briefly if frame is loading (max 2.2s), then advance cleanly.
+    const stepDelay = Math.round((field === 'pressure' ? 700 : 1050) / playSpeed);
+    let waited = 0;
+    const schedule = () => {
+      if (cancelled) return;
+      playTimerRef.current = window.setTimeout(() => {
+        if (cancelled) return;
+        if (playbackBusyRef.current && waited < 2200) {
+          waited += 220;
+          schedule();
+          return;
+        }
+        waited = 0;
+        setForecastHourIndex((index) => (index + 1) % Math.max(1, futureHours.length));
+        schedule();
+      }, waited > 0 ? 220 : stepDelay);
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
+    };
+  }, [field, forecastHour, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, regionalSmoothPressure, satHistory.length, satLoopActive]);
+
+  // Source, time & legend strings.
   const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
   const clock = (iso?: string) => iso
     ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
     : '';
-  const usingSatWorldBase = !satLiveDetailZoom && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
+  const dayClock = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+    : '';
+  const dayName = (iso?: string) => iso
+    ? new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(iso))
+    : '';
+
+  const usingSatWorldBase = !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
+    && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
   const activeSatTimes: SatTimes = usingSatWorldBase
-    ? (cloudManifest?.satWorld?.times ?? satTimes)
-    : (Object.keys(satTimes).length ? satTimes : (cloudManifest?.satWorld?.times ?? satTimes));
+    ? (cloudManifest?.satWorld?.times ?? activeLoopSatTimes)
+    : (Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : (cloudManifest?.satWorld?.times ?? satTimes));
   const shownSats = viewSats.filter((key) => activeSatTimes[key]);
   const oldestSat = oldestSatelliteTime(shownSats, activeSatTimes);
+
+  const satChannelShort = satChannel === 'ir'
+    ? (language === 'ar' ? 'أشعة تحت حمراء' : 'Enhanced IR')
+    : satChannel === 'wv'
+      ? (language === 'ar' ? 'بخار الماء' : 'Water vapor')
+      : (language === 'ar' ? 'ألوان طبيعية' : 'GeoColour');
+
+  const activeSatRaster = useMemo(
+    () => satelliteRaster(activeLoopSatTimes, satChannel),
+    [activeLoopSatTimes, satChannel]
+  );
+
   const baseSourceLabel = radarEnabled
-    ? (language === 'ar' ? 'رادار الأمطار · رين فيور' : 'Rain radar · RainViewer')
-    : aerosolEnabled
-      ? fieldSourceLabel(currentAerosolRaster, language)
-      : fieldRaster?.observedClouds && shownSats.length
-        ? `${language === 'ar' ? 'رصد حقيقي · غيوم من الأقمار الصناعية' : 'Observed · satellite clouds'}: ${satelliteListText(shownSats, activeSatTimes, language)}`
-      : fieldRaster
-        ? fieldSourceLabel(fieldRaster, language)
-        : fieldPlan?.type === 'unavailable'
-          ? (language === 'ar' ? fieldPlan.notice.ar : fieldPlan.notice.en)
-        : lightningEnabled
-          ? (forecastHour === 0
-            ? fieldSourceLabel(lightningRaster(), language)
-            : useGlobalCape
-              ? (language === 'ar' ? 'توقع احتمال العواصف الرعدية (CAPE) · ECMWF · يغطي العالم كله' : 'Thunderstorm potential (CAPE) · ECMWF · whole world')
-              : capePlan?.type === 'grid' || capePlan?.type === 'loading'
-                ? gridSourceLabel('cape', capePlan.model, language)
-                : (language === 'ar' ? 'احتمال العواصف الرعدية: تعذّر تحميل التوقع الآن' : 'Thunderstorm potential: forecast unavailable right now'))
-        : satelliteEnabled
-          ? (shownSats.length
-            ? `${language === 'ar' ? 'أقمار صناعية' : 'Satellites'}: ${satelliteListText(shownSats, activeSatTimes, language)}`
-            : fieldSourceLabel(satelliteRaster(), language))
-          : polarSatelliteEnabled
-            ? fieldSourceLabel(polarSatelliteRaster(polarDate), language)
-          : language === 'ar'
-            ? 'خريطة الأساس'
-            : 'Base map';
-  // A field drawn over the satellite picture: name the satellites underneath too.
-  const satUnderField = satelliteEnabled && (radarEnabled || aerosolEnabled || !!fieldRaster || lightningEnabled) && oldestSat;
+    ? (language === 'ar' ? 'رادار الأمطار · رين فيور (رصد + توقع قصير المدى)' : 'Rain radar · RainViewer (past + advection nowcast)')
+    : fieldRaster?.observedClouds && shownSats.length
+      ? `${language === 'ar' ? 'رصد حقيقي · غيوم من الأقمار الصناعية' : 'Observed · satellite clouds'}: ${satelliteListText(shownSats, activeSatTimes, language)}`
+    : fieldRaster
+      ? fieldSourceLabel(fieldRaster, language)
+      : fieldPlan?.type === 'unavailable'
+        ? (language === 'ar' ? fieldPlan.notice.ar : fieldPlan.notice.en)
+      : observedDustEnabled
+        ? fieldSourceLabel(currentObservedDustRaster, language)
+      : observedFogEnabled
+        ? fieldSourceLabel(currentObservedFogRaster, language)
+      : lightningEnabled
+        ? (forecastHour === 0
+          ? fieldSourceLabel(lightningRaster(mtgTimes.lightning, 0), language)
+          : useGlobalCape
+            ? (language === 'ar'
+              ? `توقع العواصف الرعدية (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'ar').short}`
+              : `Thunderstorm potential (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'en').short}`)
+            : capePlan?.type === 'grid' || capePlan?.type === 'loading'
+              ? gridSourceLabel('cape', capePlan.model, language)
+              : (language === 'ar' ? 'احتمال العواصف الرعدية: تعذّر تحميل التوقع الآن' : 'Thunderstorm potential: forecast unavailable'))
+      : satelliteEnabled
+        ? (shownSats.length
+          ? `${language === 'ar' ? `أقمار صناعية (${satChannelShort})` : `Satellites (${satChannelShort})`}: ${satelliteListText(shownSats, activeSatTimes, language)}`
+          : fieldSourceLabel(activeSatRaster, language))
+        : polarSatelliteEnabled
+          ? fieldSourceLabel(polarSatelliteRaster(polarDate), language)
+        : language === 'ar'
+          ? 'خريطة الأساس'
+          : 'Base map';
+
+  const satUnderField = satelliteEnabled && (radarEnabled || observedDustEnabled || observedFogEnabled || !!fieldRaster || lightningEnabled) && oldestSat;
   const mapSourceLabel = satUnderField
-    ? `${baseSourceLabel} · ${language === 'ar' ? `تحتها صور أقمار صناعية (أقدم صورة ${clock(oldestSat)})` : `over satellite images (oldest ${clock(oldestSat)})`}`
+    ? `${baseSourceLabel} · ${language === 'ar' ? `تحتها قمر صناعي (${satChannelShort} · ${clock(oldestSat)})` : `over satellite (${satChannelShort} · ${clock(oldestSat)})`}`
     : baseSourceLabel;
-  // Several layers at once (e.g. "everything on"): the source line names the main one, and this
-  // line names every other layer drawn with it, so no layer on the map goes unnamed (1 Dec 2026).
+
   const alsoDrawn: string[] = [];
-  const primary = radarEnabled ? 'radar' : aerosolEnabled ? 'dust' : fieldRaster || fieldPlan?.type === 'unavailable' ? 'field' : lightningEnabled ? 'lightning' : satelliteEnabled ? 'satellite' : polarSatelliteEnabled ? 'polar' : 'base';
+  const primary = radarEnabled ? 'radar' : fieldRaster || fieldPlan?.type === 'unavailable' ? 'field' : observedDustEnabled ? 'obsDust' : observedFogEnabled ? 'obsFog' : lightningEnabled ? 'lightning' : satelliteEnabled ? 'satellite' : polarSatelliteEnabled ? 'polar' : 'base';
   const capeAvailable = useGlobalCape || capePlan?.type === 'grid' || capePlan?.type === 'loading';
   if (polarSatelliteEnabled && primary !== 'polar') {
-    alsoDrawn.push(language === 'ar' ? `القمر القطبي للقطبين (${polarDate || 'يومي'})` : `polar satellite (${polarDate || 'daily'})`);
+    alsoDrawn.push(language === 'ar' ? `القمر القطبي (${polarDate || 'يومي'})` : `polar satellite (${polarDate || 'daily'})`);
   }
-  if (aerosolEnabled && primary !== 'dust') {
-    alsoDrawn.push(useGlobalAerosol
-      ? (language === 'ar' ? 'إجمالي الهباء الجوي العالمي (NOAA GEFS)' : 'global total aerosols (NOAA GEFS)')
-      : (language === 'ar' ? 'الغبار (Meteosat-12)' : 'dust (Meteosat-12)'));
+  if (observedDustEnabled && primary !== 'obsDust') {
+    alsoDrawn.push(language === 'ar' ? 'رصد الغبار بالقمر الصناعي (Meteosat-12)' : 'observed satellite dust (Meteosat-12)');
+  }
+  if (observedFogEnabled && primary !== 'obsFog') {
+    alsoDrawn.push(language === 'ar' ? 'رصد الضباب بالقمر الصناعي (Meteosat-12)' : 'observed satellite fog (Meteosat-12)');
   }
   if (fieldRaster && primary !== 'field') alsoDrawn.push(fieldSourceLabel(fieldRaster, language));
   if (lightningEnabled && primary !== 'lightning') {
@@ -2598,128 +3185,165 @@ export default function WeatherMap({
         ? `البروق المرصودة${mtgTimes.lightning ? ` (${clock(mtgTimes.lightning)})` : ''}`
         : `observed lightning${mtgTimes.lightning ? ` (${clock(mtgTimes.lightning)})` : ''}`)
       : capeAvailable
-        ? (language === 'ar' ? 'احتمال العواصف الرعدية' : 'thunderstorm potential')
-        : (language === 'ar' ? 'احتمال العواصف الرعدية (تعذّر التحميل)' : 'thunderstorm potential (unavailable)'));
+        ? (language === 'ar' ? 'احتمال العواصف الرعدية (CAPE)' : 'thunderstorm potential (CAPE)')
+        : (language === 'ar' ? 'احتمال العواصف (تعذّر التحميل)' : 'thunderstorm potential (unavailable)'));
   }
   const alsoDrawnText = alsoDrawn.length
     ? `${language === 'ar' ? 'ومعها: ' : 'Also shown: '}${alsoDrawn.join(language === 'ar' ? '، ' : ', ')}`
     : '';
-  /** One tidy line under the source: what follows the model buttons and what was used instead. */
+
   const globalFieldNotice = (): Notice | undefined => {
     if (!useGlobalField) return undefined;
     if (useGlobalFieldFallback && forecastSource in GRID_MODELS) {
       const m = forecastSource as GridModelKey;
       return {
-        ar: `تعذّر تحميل ${modelName(m, 'ar')} الآن، فعرضنا النموذج الأوروبي ECMWF (للعالم كله) بدلًا منه`,
-        en: `Couldn't load ${modelName(m, 'en')} right now — showing whole-world ECMWF instead`
+        ar: `تعذّر تحميل ${modelName(m, 'ar')} الآن، فعرضنا النموذج العالمي بدلًا منه`,
+        en: `Couldn't load ${modelName(m, 'en')} right now — showing global model instead`
       };
     }
-    if (forecastSource !== 'ecmwf' && !(forecastSource in GRID_MODELS)) {
-      const labelAr = fieldOptions.find((o) => o.key === field)?.ar ?? 'الحقل';
-      const labelEn = fieldOptions.find((o) => o.key === field)?.en.toLowerCase() ?? 'field';
+    if (requestedGlobalModel === 'icon' && actualGlobalModel !== 'icon') {
       return {
-        ar: `التجميع يخص توقع الموقع فقط؛ ${labelAr} على الخريطة من النموذج الأوروبي ECMWF (للعالم كله)`,
-        en: `The blend is for the location forecast; the map's ${labelEn} comes from European ECMWF (whole world)`
+        ar: 'نموذج ICON-EU يغطي الحقول السطحية حتى +120 ساعة؛ عُرض ECMWF الأوروبي لهذا الحقل/الوقت',
+        en: 'ICON-EU covers surface fields up to +120 h; showing ECMWF for this field/step'
+      };
+    }
+    if (requestedGlobalModel === 'blend' && actualGlobalModel === 'blend') {
+      return {
+        ar: 'تجميع فعلي متعدد النماذج على الخريطة (متوسط ECMWF + GFS + ICON)',
+        en: 'True multi-model map consensus (mean of ECMWF + GFS + ICON)'
+      };
+    }
+    if (requestedGlobalModel === 'blend' && actualGlobalModel !== 'blend') {
+      return {
+        ar: 'لهذا الحقل مصدر عالمي واحد (ECMWF / GFS)',
+        en: 'Single global model source for this field (ECMWF / GFS)'
       };
     }
     return undefined;
   };
+
   const sourceNotice: Notice | undefined = radarEnabled
     ? singleSourceNotice('radar', forecastSource)
-    : aerosolEnabled
-      ? singleSourceNotice(useGlobalAerosol ? 'aerosolGlobal' : 'dust', forecastSource)
-      : field !== 'none'
-        ? (field === 'dust' && hasGlobalDust
-          ? singleSourceNotice('dustGlobal', forecastSource)
-          : field === 'uv'
-            ? singleSourceNotice('uv', forecastSource)
-            : useGlobalField
-              ? globalFieldNotice()
-              : fieldPlan && fieldPlan.type !== 'unavailable'
-                ? fieldPlan.notice
-                : field === 'dust'
-                  ? singleSourceNotice('dust', forecastSource)
-                  : field === 'clouds' && forecastHour === 0
-                    ? singleSourceNotice('cloudsNow', forecastSource)
-                    : undefined)
-        : lightningEnabled
-          ? (forecastHour === 0
-            ? singleSourceNotice('lightningNow', forecastSource)
-            : useGlobalCape
-              ? (forecastSource !== 'ecmwf' && !(forecastSource in GRID_MODELS)
-                ? { ar: 'التجميع يخص توقع الموقع فقط؛ احتمال العواصف على الخريطة من ECMWF (للعالم كله)', en: 'The blend is for the location forecast; thunderstorm potential on the map comes from ECMWF (whole world)' }
-                : forecastSource in GRID_MODELS && forecastSource !== 'ecmwf'
-                  ? { ar: `تعذّر تحميل ${modelName(forecastSource as GridModelKey, 'ar')} الآن، فعرضنا ECMWF (للعالم كله) بدلًا منه`, en: `Couldn't load ${modelName(forecastSource as GridModelKey, 'en')} — showing whole-world ECMWF instead` }
-                  : undefined)
-              : capePlan?.notice)
-          : satelliteEnabled
-            ? singleSourceNotice('satellite', forecastSource)
-            : polarSatelliteEnabled
-              ? singleSourceNotice('polarSatellite', forecastSource)
-              : undefined;
+    : field !== 'none'
+      ? (field === 'dust' && hasGlobalDust
+        ? singleSourceNotice('dustGlobal', forecastSource)
+        : field === 'aerosol' && hasGlobalAerosol
+          ? singleSourceNotice('aerosolGlobal', forecastSource)
+          : field === 'fog'
+            ? singleSourceNotice('fogForecast', forecastSource)
+            : field === 'uv'
+              ? singleSourceNotice('uv', forecastSource)
+              : useGlobalField
+                ? globalFieldNotice()
+                : fieldPlan && fieldPlan.type !== 'unavailable'
+                  ? fieldPlan.notice
+                  : field === 'dust'
+                    ? singleSourceNotice('dust', forecastSource)
+                    : field === 'clouds' && forecastHour === 0
+                      ? singleSourceNotice('cloudsNow', forecastSource)
+                      : undefined)
+      : observedDustEnabled
+        ? singleSourceNotice('dust', forecastSource)
+        : observedFogEnabled
+          ? singleSourceNotice('fogObserved', forecastSource)
+          : lightningEnabled
+            ? (forecastHour === 0 ? singleSourceNotice('lightningNow', forecastSource) : capePlan?.notice)
+            : satelliteEnabled
+              ? singleSourceNotice('satellite', forecastSource)
+              : polarSatelliteEnabled
+                ? singleSourceNotice('polarSatellite', forecastSource)
+                : undefined;
   const sourceNoticeText = sourceNotice ? (language === 'ar' ? sourceNotice.ar : sourceNotice.en) : '';
+
   const activeFieldOption = fieldOptions.find((option) => option.key === field);
+  const activeLightningRaster = lightningRaster(mtgTimes.lightning, forecastHour);
+  const satHasLegend = satelliteEnabled && !!activeSatRaster.legend;
+
   const activeMapLegend = radarEnabled
     ? radarLegend
-    : aerosolEnabled
-      ? currentAerosolRaster.legend
-      : lightningEnabled
-        ? lightningRaster().legend
-        : fieldRaster?.legend;
-  // Several layers on: carry every secondary active layer's legend (bands, wind, or pressure)
-  // so no active layer on the map is ever left without its legend.
+    : fieldRaster?.legend
+      ? fieldRaster.legend
+      : observedDustEnabled
+        ? currentObservedDustRaster.legend
+        : observedFogEnabled
+          ? currentObservedFogRaster.legend
+          : lightningEnabled
+            ? activeLightningRaster.legend
+            : satHasLegend
+              ? activeSatRaster.legend
+              : undefined;
+
   const extraLegends: Array<{ title: string; legend: MapLegend }> = [];
-  if ((radarEnabled || aerosolEnabled) && lightningEnabled) {
-    const lLegend = lightningRaster().legend;
-    if (lLegend) extraLegends.push({ title: t.lightning, legend: lLegend });
+  if (radarEnabled && fieldRaster?.legend && activeFieldOption) {
+    extraLegends.push({ title: language === 'ar' ? activeFieldOption.ar : activeFieldOption.en, legend: fieldRaster.legend });
   }
-  if ((radarEnabled || aerosolEnabled || lightningEnabled) && fieldRaster?.legend && activeFieldOption
-    && !(aerosolEnabled && field === 'dust')) {
-    extraLegends.push({
-      title: language === 'ar' ? activeFieldOption.ar : activeFieldOption.en,
-      legend: fieldRaster.legend
-    });
+  if (observedDustEnabled && activeMapLegend !== currentObservedDustRaster.legend && currentObservedDustRaster.legend) {
+    extraLegends.push({ title: t.dustLayer, legend: currentObservedDustRaster.legend });
   }
+  if (observedFogEnabled && activeMapLegend !== currentObservedFogRaster.legend && currentObservedFogRaster.legend) {
+    extraLegends.push({ title: t.fogSatellite, legend: currentObservedFogRaster.legend });
+  }
+  if (lightningEnabled && activeMapLegend !== activeLightningRaster.legend && activeLightningRaster.legend) {
+    extraLegends.push({ title: t.lightning, legend: activeLightningRaster.legend });
+  }
+  if (satHasLegend && activeSatRaster.legend && activeMapLegend !== activeSatRaster.legend) {
+    extraLegends.push({ title: satChannelShort, legend: activeSatRaster.legend });
+  }
+
   const activeLegendTitle = radarEnabled
     ? (language === 'ar' ? 'رادار الأمطار' : 'Rain radar')
-    : aerosolEnabled
-      ? (language === 'ar' ? 'الغبار والهباء الجوي' : 'Dust and aerosol')
-      : lightningEnabled
-        ? t.lightning
-      : activeFieldOption
-        ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en)
-        : '';
+    : fieldRaster?.legend && activeFieldOption
+      ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en)
+      : observedDustEnabled
+        ? t.dustLayer
+        : observedFogEnabled
+          ? t.fogSatellite
+          : lightningEnabled
+            ? t.lightning
+            : satHasLegend
+              ? satChannelShort
+              : '';
+
   const activeLegendBaseNote = radarEnabled
     ? undefined
-    : aerosolEnabled
-      ? (language === 'ar' ? currentAerosolRaster.noteAr : currentAerosolRaster.noteEn)
-    : lightningEnabled
-      ? (language === 'ar' ? lightningRaster().noteAr : lightningRaster().noteEn)
-    : language === 'ar'
-      ? fieldRaster?.noteAr
-      : fieldRaster?.noteEn;
+    : fieldRaster?.legend
+      ? (language === 'ar' ? fieldRaster.noteAr : fieldRaster.noteEn)
+      : observedDustEnabled
+        ? (language === 'ar' ? currentObservedDustRaster.noteAr : currentObservedDustRaster.noteEn)
+        : observedFogEnabled
+          ? (language === 'ar' ? currentObservedFogRaster.noteAr : currentObservedFogRaster.noteEn)
+          : lightningEnabled
+            ? (language === 'ar' ? activeLightningRaster.noteAr : activeLightningRaster.noteEn)
+            : satHasLegend
+              ? (language === 'ar' ? activeSatRaster.noteAr : activeSatRaster.noteEn)
+              : undefined;
 
-  const dayClock = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+  const activeRadarFrame = radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))];
+  const radarTime = activeRadarFrame ? clock(new Date(activeRadarFrame.time * 1000).toISOString()) : '';
+  const radarFrameBadge = activeRadarFrame
+    ? (activeRadarFrame.kind === 'nowcast'
+      ? (language === 'ar' ? `توقع قصير المدى (+${(activeRadarFrame.step ?? 1) * 10} د)` : `Nowcast (+${(activeRadarFrame.step ?? 1) * 10}m)`)
+      : (language === 'ar' ? 'رصد رادار فعلي' : 'Observed radar'))
     : '';
-  const dayName = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(iso))
-    : '';
-  const radarTime = radarFrames[radarFrameIndex] ? clock(new Date(radarFrames[radarFrameIndex].time * 1000).toISOString()) : '';
-  // Grid layers (clouds +6…, CAPE, model fields) draw the nearest whole hour of now + step.
+
   const gridHourIso = new Date(mapStepTime(forecastHour)).toISOString();
   const satelliteImageText = (iso?: string) => iso
     ? (language === 'ar' ? `صورة القمر: ${clock(iso)}` : `Satellite image: ${clock(iso)}`)
     : (language === 'ar' ? 'جاري جلب آخر صورة…' : 'Loading the latest image…');
   const satelliteTimeText = oldestSat
     ? (shownSats.length > 1
-      ? (language === 'ar' ? `أقدم صورة ظاهرة: ${clock(oldestSat)}` : `Oldest image shown: ${clock(oldestSat)}`)
+      ? (language === 'ar' ? `القمر (${satChannelShort}): ${clock(oldestSat)}` : `Satellite (${satChannelShort}): ${clock(oldestSat)}`)
       : satelliteImageText(oldestSat))
     : satelliteImageText(undefined);
+
   const shownHour = field === 'pressure' ? pressureHour : forecastHour;
-  const forecastTimeLabel = shownHour === 0 ? (language === 'ar' ? 'الآن' : 'Now') : (language === 'ar' ? `+${shownHour} س` : `+${shownHour}h`);
-  // Exact rain window in local time, e.g. «من الخميس 04:00 إلى 10:00»; the end gets its own
-  // day name when the window crosses midnight («من الثلاثاء 09:00 م إلى الأربعاء 03:00 ص»).
+  const formatStepBadge = (h: number) => {
+    if (h === 0) return language === 'ar' ? 'الآن' : 'Now';
+    if (h >= 48 && h % 24 === 0) return language === 'ar' ? `+${h / 24} يوم` : `+${h / 24}d`;
+    return language === 'ar' ? `+${h} س` : `+${h}h`;
+  };
+  const forecastTimeLabel = formatStepBadge(shownHour);
+
   const rainWindowEnd = fieldRaster?.windowStart && fieldRaster.validTime
     && dayName(fieldRaster.windowStart) !== dayName(fieldRaster.validTime)
     ? dayClock(fieldRaster.validTime)
@@ -2729,19 +3353,13 @@ export default function WeatherMap({
       ? `مجموع المطر من ${dayClock(fieldRaster.windowStart)} إلى ${rainWindowEnd}`
       : `Rain total from ${dayClock(fieldRaster.windowStart)} to ${rainWindowEnd}`)
     : '';
-  // DWD's daily UV covers only today + 2 days: later steps show the last covered day.
-  const uvClamped = fieldRaster?.timeKind === 'daily' && !!fieldRaster.validTime
-    && fieldRaster.validTime.slice(0, 10) < new Date(Date.now() + forecastHour * 3600000).toISOString().slice(0, 10);
-  /** The time the map actually shows, in local time, worded for a normal reader. */
-  const aerosolOnlyTime = aerosolEnabled && (!fieldRaster || forecastHour === 0 || field === 'dust');
+
   const mapTimeText = radarEnabled
     ? (radarTime
-      ? (language === 'ar' ? `رصد الرادار: ${radarTime}` : `Radar scan: ${radarTime}`)
+      ? `${radarFrameBadge} · ${radarTime}`
       : (language === 'ar' ? 'جاري تحميل إطارات الرادار…' : 'Loading radar frames…'))
-    : aerosolOnlyTime
-      ? (useGlobalAerosol && globalFieldFrame
-        ? `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(globalFieldFrame.valid)}`
-        : satelliteImageText(mtgTimes.dust))
+    : satLoopActive
+      ? satelliteTimeText
       : fieldRaster
         ? fieldRaster.observedClouds
           ? `${language === 'ar' ? 'رصد حقيقي' : 'Observed'} · ${satelliteTimeText}`
@@ -2751,50 +3369,70 @@ export default function WeatherMap({
               ? `${forecastTimeLabel} · ${rainWindowText}`
               : fieldRaster.timeKind === 'daily'
                 ? (language === 'ar'
-                  ? `${forecastTimeLabel} · أعلى قيمة يوم ${dayName(fieldRaster.validTime)}${uvClamped ? ' (آخر يوم متوفر من المصدر)' : ''}`
-                  : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily maximum${uvClamped ? ' (last day the source covers)' : ''}`)
-                : `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(fieldRaster.validTime)}`
-        : lightningEnabled
-          ? (forecastHour === 0
-            ? (mtgTimes.lightning
-              ? (language === 'ar' ? `بروق مرصودة لغاية ${clock(mtgTimes.lightning)}` : `Lightning observed up to ${clock(mtgTimes.lightning)}`)
-              : satelliteImageText(undefined))
-            : `${forecastTimeLabel} · ${language === 'ar' ? 'توقع ليوم ' : 'forecast for '}${dayClock(useGlobalCape && globalCapeFrame ? globalCapeFrame.valid : gridHourIso)}`)
-          : satelliteEnabled
-            ? satelliteTimeText
-            : polarSatelliteEnabled
-              ? (polarDate
-                ? (language === 'ar' ? `صورة يومية للقطبين: ${polarDate}` : `Daily polar mosaic: ${polarDate}`)
-                : satelliteImageText(undefined))
-              : `${forecastTimeLabel} · ${dayClock(new Date().toISOString())}`;
-  // Model run behind the forecast that is drawn (shown under the legend).
-  const runIso = aerosolEnabled && useGlobalAerosol
-    ? cloudManifest?.gefsRun
-    : lightningEnabled && !fieldRaster
-      ? (forecastHour > 0 ? (useGlobalCape ? cloudManifest?.run : capePlan?.type === 'grid' ? capePlan.grid.runTime : undefined) : undefined)
-      : fieldRaster?.timeKind === 'instant' || fieldRaster?.timeKind === 'window6h'
-        ? fieldRaster.runTime
-        : undefined;
-  const runText = runIso && !radarEnabled && !(aerosolEnabled && !useGlobalAerosol)
+                  ? `${forecastTimeLabel} · ذروة يوم ${dayName(fieldRaster.validTime)}`
+                  : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily peak`)
+                : `${forecastTimeLabel} · ${dayClock(fieldRaster.validTime)}`
+        : observedDustEnabled
+          ? satelliteImageText(mtgTimes.dust)
+          : observedFogEnabled
+            ? satelliteImageText(mtgTimes.fog)
+            : lightningEnabled
+              ? (forecastHour === 0
+                ? (mtgTimes.lightning
+                  ? (language === 'ar' ? `بروق مرصودة حتى ${clock(mtgTimes.lightning)}` : `Lightning up to ${clock(mtgTimes.lightning)}`)
+                  : satelliteImageText(undefined))
+                : `${forecastTimeLabel} · ${dayClock(useGlobalCape && globalCapeFrame ? globalCapeFrame.valid : gridHourIso)}`)
+              : satelliteEnabled
+                ? satelliteTimeText
+                : polarSatelliteEnabled
+                  ? (polarDate
+                    ? (language === 'ar' ? `صورة يومية للقطبين: ${polarDate}` : `Daily polar mosaic: ${polarDate}`)
+                    : satelliteImageText(undefined))
+                  : `${forecastTimeLabel} · ${dayClock(new Date().toISOString())}`;
+
+  const runIso = lightningEnabled && !fieldRaster
+    ? (forecastHour > 0 ? (useGlobalCape ? cloudManifest?.run : capePlan?.type === 'grid' ? capePlan.grid.runTime : undefined) : undefined)
+    : fieldRaster?.timeKind === 'instant' || fieldRaster?.timeKind === 'window6h'
+      ? fieldRaster.runTime
+      : undefined;
+  const runText = runIso && !radarEnabled
     ? (language === 'ar' ? `تشغيل النموذج: ${dayClock(runIso)}` : `Model run: ${dayClock(runIso)}`)
     : '';
   const readingTimeText = fieldRaster?.timeKind === 'window6h'
     ? rainWindowText
     : fieldRaster?.observedClouds
-      ? (language === 'ar' ? 'توقع النموذج لهذه الساعة (الخريطة = رصد القمر الصناعي)' : 'Model value for this hour (map = satellite observation)')
-      : field === 'dust' && !hasGlobalDust
-        ? (language === 'ar' ? 'تقدير كمية الغبار من نموذج CAMS (الخريطة = رصد القمر)' : 'CAMS model dust estimate (map = satellite observation)')
-        : forecastTimeLabel;
+      ? (language === 'ar' ? 'قيمة النموذج لهذه الساعة (الخريطة = رصد القمر)' : 'Model value for this hour (map = satellite)')
+      : forecastTimeLabel;
   const activeLegendNote = [
     activeLegendBaseNote,
     !lightningEnabled && fieldRaster?.timeKind === 'window6h' ? rainWindowText : '',
     runText
   ].filter(Boolean).join(' · ') || undefined;
 
-  /** Step button to highlight: while the pressure plays, the last step already passed. */
   const activeStepIndex = field === 'pressure' && animHour !== null
     ? futureHours.reduce((best, hour, index) => (hour <= animHour ? index : best), 0)
-    : forecastHourIndex;
+    : safeHourIndex;
+
+  // Quick day-jump anchors shown on desktop beside the 10-day slider.
+  const quickJumpTargets = useMemo(() => {
+    const desired = [0, 24, 72, 120, 168, 240];
+    const items: Array<{ hour: number; index: number }> = [];
+    for (const target of desired) {
+      let bestIdx = -1;
+      let bestGap = Infinity;
+      futureHours.forEach((h, idx) => {
+        const g = Math.abs(h - target);
+        if (g < bestGap) {
+          bestGap = g;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx >= 0 && bestGap <= 6 && !items.some((it) => it.index === bestIdx)) {
+        items.push({ hour: futureHours[bestIdx], index: bestIdx });
+      }
+    }
+    return items;
+  }, [futureHours]);
 
   const changeProjection = (mode: ProjectionMode) => {
     setProjection(mode);
@@ -2802,31 +3440,11 @@ export default function WeatherMap({
     if (isCompactMapViewport()) setLayersOpen(false);
     mapRef.current?.flyTo({
       center: [location.lon, location.lat],
-      // Globe: size the ball to ~80 % of the map's short side (at 1920 the old fixed zoom
-      // 1.35 drew a 400-px ball in a 1250-px box — preview QA 1 Dec 2026).
       zoom: mode === 'globe' ? globeFitZoom(mapRef.current) : 5,
       pitch: 0,
       bearing: 0,
       duration: 900
     });
-  };
-
-  const toggleRadar = (enabled: boolean) => {
-    setError('');
-    setRadarEnabled(enabled);
-    if (enabled) {
-      setAerosolEnabled(false);
-      setPlaying(false);
-    }
-  };
-
-  const toggleAerosol = (enabled: boolean) => {
-    setError('');
-    setAerosolEnabled(enabled);
-    if (enabled) {
-      setRadarEnabled(false);
-      setPlaying(false);
-    }
   };
 
   const confirmPendingLocation = () => {
@@ -2835,52 +3453,78 @@ export default function WeatherMap({
     setPendingLocation(null);
   };
 
-  // Keep the zoom buttons visible: when the colour legend sits in the same bottom corner,
-  // lift the map controls above it (the legend height changes per field).
+  // Dynamic overlay stacking: eliminates ANY overlap between timeline, status bar, legend & zoom controls!
   useEffect(() => {
     const shell = shellRef.current;
     if (!shell || typeof ResizeObserver === 'undefined') return;
-    let observed: Element | null = null;
+    let observedLegend: Element | null = null;
     let observedStatus: Element | null = null;
+    let observedTimeline: Element | null = null;
     const resize = new ResizeObserver(() => update());
     const update = () => {
-      const legend = shell.querySelector('.map-color-legend');
-      if (legend !== observed) {
-        if (observed) resize.unobserve(observed);
-        if (legend) resize.observe(legend);
-        observed = legend;
-      }
-      // Phone: the source card and the legend share the same bottom corner — keep the legend above the card.
+      const shellBox = shell.getBoundingClientRect();
+      const isMobile = window.matchMedia('(max-width: 780px)').matches;
+      const timeline = shell.querySelector('.map-timeline') as HTMLElement | null;
       const status = shell.querySelector('.map-status') as HTMLElement | null;
-      const legendEl = legend as HTMLElement | null;
-      if (legendEl) {
-        legendEl.style.bottom = '';
-        if (status && window.matchMedia('(max-width: 780px)').matches) {
-          const s = status.getBoundingClientRect();
-          const l = legendEl.getBoundingClientRect();
-          const overlapX = l.left < s.right && l.right > s.left;
-          if (overlapX && l.bottom > s.top - 6) {
-            legendEl.style.bottom = `${Math.round(shell.getBoundingClientRect().bottom - s.top + 8)}px`;
-          }
-        }
+      const legendEl = shell.querySelector('.map-color-legend') as HTMLElement | null;
+
+      if (timeline !== observedTimeline) {
+        if (observedTimeline) resize.unobserve(observedTimeline);
+        if (timeline) resize.observe(timeline);
+        observedTimeline = timeline;
       }
       if (status !== observedStatus) {
         if (observedStatus) resize.unobserve(observedStatus);
         if (status) resize.observe(status);
         observedStatus = status;
       }
-      // The «tap any point» hint and the error line sat at a fixed 158/198 px and ran into the
-      // source card once it grew to 3–4 lines (preview QA 1 Dec 2026): stack them under the card.
-      const toolbar = shell.querySelector('.map-toolbar') as HTMLElement | null;
-      const anchor = status ?? toolbar;
-      if (anchor) {
-        const below = Math.round(anchor.getBoundingClientRect().bottom - shell.getBoundingClientRect().top + 8);
-        const hint = shell.querySelector('.map-instruction') as HTMLElement | null;
-        const errorLine = shell.querySelector('.map-error') as HTMLElement | null;
-        if (hint) hint.style.top = `${below}px`;
-        if (errorLine) errorLine.style.top = `${below + (hint && hint.offsetParent ? hint.offsetHeight + 6 : 0)}px`;
+      if (legendEl !== observedLegend) {
+        if (observedLegend) resize.unobserve(observedLegend);
+        if (legendEl) resize.observe(legendEl);
+        observedLegend = legendEl;
       }
-      const shellBox = shell.getBoundingClientRect();
+
+      // Mobile: compute .map-status bottom directly from .map-timeline top (+ 8px gap = ZERO overlap!).
+      if (status) {
+        if (isMobile) {
+          const baseBottom = timeline && timeline.offsetParent
+            ? Math.round(shellBox.bottom - timeline.getBoundingClientRect().top + 8)
+            : 14;
+          status.style.bottom = `${baseBottom}px`;
+        } else {
+          status.style.bottom = '';
+        }
+      }
+
+      // Legend sits above status on mobile, or above timeline on desktop.
+      if (legendEl) {
+        if (isMobile) {
+          const anchorEl = status && status.offsetParent ? status : timeline;
+          const baseBottom = anchorEl && anchorEl.offsetParent
+            ? Math.round(shellBox.bottom - anchorEl.getBoundingClientRect().top + 8)
+            : 14;
+          legendEl.style.bottom = `${baseBottom}px`;
+        } else {
+          const baseBottom = timeline && timeline.offsetParent
+            ? Math.round(shellBox.bottom - timeline.getBoundingClientRect().top + 10)
+            : 16;
+          legendEl.style.bottom = `${baseBottom}px`;
+        }
+      }
+
+      // Position hint and error pills cleanly under the top status/toolbar on desktop.
+      if (!isMobile) {
+        const toolbar = shell.querySelector('.map-toolbar') as HTMLElement | null;
+        const anchor = status ?? toolbar;
+        if (anchor) {
+          const below = Math.round(anchor.getBoundingClientRect().bottom - shellBox.top + 8);
+          const hint = shell.querySelector('.map-instruction') as HTMLElement | null;
+          const errorLine = shell.querySelector('.map-error') as HTMLElement | null;
+          if (hint) hint.style.top = `${below}px`;
+          if (errorLine) errorLine.style.top = `${below + (hint && hint.offsetParent ? hint.offsetHeight + 6 : 0)}px`;
+        }
+      }
+
       const liftControl = (ctrl: HTMLElement | null, blockers: Array<HTMLElement | null>) => {
         if (!ctrl) return;
         ctrl.style.bottom = '';
@@ -2890,19 +3534,16 @@ export default function WeatherMap({
           if (!blocker || !blocker.offsetParent) continue;
           const b = blocker.getBoundingClientRect();
           const overlapX = b.left < ctrlBox.right + 4 && b.right > ctrlBox.left - 4;
-          const overlapY = b.top < ctrlBox.bottom + 4 && b.bottom > ctrlBox.top - 4;
-          if (overlapX && (overlapY || b.top < ctrlBox.bottom)) {
-            if (b.bottom > shellBox.bottom - 320) {
-              topLimit = Math.min(topLimit, b.top);
-            }
+          if (overlapX && b.bottom > shellBox.bottom - 340) {
+            topLimit = Math.min(topLimit, b.top);
           }
         }
         if (Number.isFinite(topLimit)) {
           ctrl.style.bottom = `${Math.round(shellBox.bottom - topLimit + 8)}px`;
         }
       };
-      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-left') as HTMLElement | null, [legendEl, status]);
-      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-right') as HTMLElement | null, [legendEl, status]);
+      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-left') as HTMLElement | null, [timeline, legendEl, status]);
+      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-right') as HTMLElement | null, [timeline, legendEl, status]);
     };
     const mutation = new MutationObserver(() => update());
     mutation.observe(shell, { childList: true, subtree: true });
@@ -2915,11 +3556,7 @@ export default function WeatherMap({
     const shell = shellRef.current;
     if (!shell) return;
     if (document.fullscreenElement === shell) {
-      try {
-        await document.exitFullscreen();
-      } catch {
-        setIsFullscreen(false);
-      }
+      try { await document.exitFullscreen(); } catch { setIsFullscreen(false); }
       return;
     }
     if (cssFullscreen) {
@@ -2934,18 +3571,12 @@ export default function WeatherMap({
           new Promise<void>((resolve) => window.setTimeout(resolve, 180))
         ]);
         const rect = shell.getBoundingClientRect();
-        if (
-          document.fullscreenElement === shell
-          && rect.width >= window.innerWidth - 4
-          && rect.height >= window.innerHeight - 4
-        ) {
+        if (document.fullscreenElement === shell && rect.width >= window.innerWidth - 4 && rect.height >= window.innerHeight - 4) {
           return;
         }
-        if (document.fullscreenElement === shell) {
-          await document.exitFullscreen().catch(() => undefined);
-        }
+        if (document.fullscreenElement === shell) await document.exitFullscreen().catch(() => undefined);
       } catch {
-        // Fall back to viewport-fixed fullscreen if Fullscreen API is rejected or ignored.
+        // Fall back to viewport-fixed fullscreen.
       }
     }
     setCssFullscreen(true);
@@ -2974,9 +3605,9 @@ export default function WeatherMap({
     document.body.classList.add('map-css-fullscreen');
     const resizeNow = () => mapRef.current?.resize();
     requestAnimationFrame(resizeNow);
-    const t = window.setTimeout(resizeNow, 120);
+    const timer = window.setTimeout(resizeNow, 120);
     return () => {
-      window.clearTimeout(t);
+      window.clearTimeout(timer);
       document.body.style.overflow = previousOverflow;
       document.body.classList.remove('map-css-fullscreen');
       requestAnimationFrame(resizeNow);
@@ -2999,14 +3630,14 @@ export default function WeatherMap({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cssFullscreen, layersOpen, creditsOpen]);
 
-  const cancelPendingLocation = () => {
-    setPendingLocation(null);
-  };
-
-  const expectedMslKey = useGlobalPressure && cloudManifest && globalFieldFrame?.msl
-    ? `${cloudManifest.run}:${globalFieldFrame.msl}`
+  const expectedMslKey = useGlobalPressure && cloudManifest && resolvedPressureFile
+    ? `${cloudManifest.run}:${resolvedPressureFile}`
     : '';
-  const globalPressurePending = useGlobalPressure && (!globalPressureData || globalPressureData.key !== expectedMslKey);
+  const globalPressurePending = useGlobalPressure
+    && !!expectedMslKey
+    && pressureLoadFailedKey !== expectedMslKey
+    && (!globalPressureData || globalPressureData.key !== expectedMslKey);
+
   const layerLoadingActive = (
     fieldLoading
     || shaderFieldLoading
@@ -3014,6 +3645,7 @@ export default function WeatherMap({
     || globalPressurePending
     || (!!tileRaster?.observedClouds && !observedCloudsTileUrl && !satWorldCloudsUrl)
   ) && field !== 'none';
+
   const cleanToggleLabel = overlaysHidden
     ? (language === 'ar' ? 'إظهار البطاقات' : 'Show cards')
     : (language === 'ar' ? 'إخفاء البطاقات' : 'Hide cards');
@@ -3023,6 +3655,33 @@ export default function WeatherMap({
   const statusToggleLabel = statusCollapsed
     ? (language === 'ar' ? 'إظهار تفاصيل المصدر والزمن' : 'Expand source and time')
     : (language === 'ar' ? 'طي بطاقة المصدر والزمن' : 'Collapse source and time');
+
+  const showTimeline = field !== 'none' || radarEnabled || lightningEnabled || satLoopEligible;
+
+  const renderFieldGroup = (group: FieldGroup, headingAr: string, headingEn: string) => (
+    <div className="field-group">
+      <small className="field-group-label">{language === 'ar' ? headingAr : headingEn}</small>
+      <div className="field-options">
+        {fieldOptions.filter((o) => o.group === group).map((option) => (
+          <button
+            type="button"
+            key={option.key}
+            className={[
+              field === option.key ? 'active' : '',
+              option.key === 'none' ? 'field-none-option' : ''
+            ].filter(Boolean).join(' ')}
+            onClick={() => {
+              setField(option.key);
+              if (option.key !== 'none') setSatLoopMode(false);
+            }}
+          >
+            {option.icon}
+            {language === 'ar' ? option.ar : option.en}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -3150,8 +3809,8 @@ export default function WeatherMap({
           <strong>{t.mapCredits}</strong>
           <p>
             {language === 'ar'
-              ? 'خريطة الأساس: بيانات خرائط مفتوحة · حقول التوقع العالمية (الحرارة، الهطول، الغيوم، الرياح، الرطوبة، الضغط ومسارات المنخفضات، احتمال العواصف الرعدية): بيانات ECMWF المفتوحة (IFS 0.25° · CC-BY 4.0) · الغبار وإجمالي الهباء الجوي العالمي: NOAA GEFS-Aerosols (0.25°) · الأشعة فوق البنفسجية ونموذج ICON والبدائل: الأرصاد الألمانية (DWD) والنماذج الأخرى (GFS، GEM، JMA) عبر أوبن ميتيو · قراءات المواقع: أوبن ميتيو · الرادار: رين فيور · الأقمار الثابتة والغيوم المرصودة: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · القمر القطبي للقطبين: ناسا GIBS (VIIRS NOAA-20) · البروق الحية: © يومتسات 2026 (Meteosat-12) · الأعاصير: نظام الإنذار العالمي'
-              : 'Base map: open map data · Whole-world forecast layers (temperature, rain, clouds, wind, humidity, pressure & tracks, thunderstorm potential): ECMWF open data (IFS 0.25° · CC-BY 4.0) · Global dust & total aerosols: NOAA GEFS-Aerosols (0.25°) · UV, ICON and model fallbacks: DWD and other models (GFS, GEM, JMA) via Open-Meteo · Point readings: Open-Meteo · Radar: RainViewer · Geostationary satellites and observed clouds: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Polar satellite: NASA GIBS (VIIRS NOAA-20) · Live lightning: © EUMETSAT 2026 (Meteosat-12) · Cyclones: GDACS'}
+              ? 'خريطة الأساس: بيانات خرائط مفتوحة (OpenFreeMap) · حقول التوقع العالمية متعددة النماذج (حتى 10 أيام · طبقات السطح والجو العلوي 850/500/250 هكتوباسكال): ECMWF IFS (0.25° · CC-BY 4.0)، NOAA GFS (0.25°)، DWD ICON-EU (~7 كم فوق المتوسط وأوروبا)، وNOAA GEFS-Aerosols · الأشعة الساعية والضباب: NOAA GFS + DWD · النماذج الإضافية وقراءات النقاط: أوبن ميتيو · الرادار والتغطية: رين فيور (مع توقع قصير المدى بالتدفق البصري) · الأقمار الثابتة (ألوان طبيعية / أشعة تحت حمراء / بخار ماء)، الغبار والضباب والبروق الحية: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · القمر القطبي: ناسا GIBS (VIIRS) · الأعاصير: GDACS'
+              : 'Base map: OpenFreeMap · 10-day global multi-model fields (surface + 850/500/250 hPa upper air): ECMWF IFS (0.25° · CC-BY 4.0), NOAA GFS (0.25°), DWD ICON-EU (~7 km Levant/Europe), NOAA GEFS-Aerosols · Hourly UV & Fog: NOAA GFS + DWD · Additional models & point readings: Open-Meteo · Radar & coverage: RainViewer (+ client-side optical-flow advection nowcast) · Geostationary satellites (GeoColour / IR / Water Vapor), live Dust, Fog & Lightning: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Polar satellite: NASA GIBS (VIIRS) · Cyclones: GDACS'}
           </p>
         </div>
       )}
@@ -3195,40 +3854,69 @@ export default function WeatherMap({
                 className={forecastSource === 'custom' ? 'active' : ''}
                 onClick={() => onForecastSourceChange('custom')}
               >
-                <FiLayers /> {t.customBlend}
+                <FiLayers /> {t.customBlend} ({customBlendModels.length})
               </button>
             </div>
             <small className="map-layer-note">
               {language === 'ar'
-                ? 'الأزرار تغيّر توقع الموقع وحقول الخريطة: الحرارة، الهطول، توقع الغيوم، الرياح، الرطوبة، الضغط واحتمال العواصف. للأشعة والغبار والرادار والقمر الصناعي مصدر واحد لكلٍّ منها'
-                : 'The buttons change the location forecast and the map fields: temperature, precipitation, cloud forecast, wind, humidity, pressure and thunderstorm potential. UV, dust, radar and satellite have one source each'}
+                ? '«تجميع النماذج» يحسب متوسط ECMWF + GFS + ICON مباشرة على الخريطة، كما يدعم كل نموذج حقول السطح والجو العلوي حتى 10 أيام'
+                : 'Blend draws a true multi-model mean (ECMWF + GFS + ICON) directly on the map, with 10-day surface and upper-air fields'}
             </small>
           </div>
 
           <div className="map-layer-section">
             <strong>{language === 'ar' ? 'حقل الطقس' : 'Weather field'}</strong>
-            <div className="field-options">
-              {fieldOptions.map((option) => (
-                <button
-                  type="button"
-                  key={option.key}
-                  className={[
-                    field === option.key ? 'active' : '',
-                    option.key === 'none' ? 'field-none-option' : ''
-                  ].filter(Boolean).join(' ')}
-                  onClick={() => setField(option.key)}
-                >
-                  {option.icon}
-                  {language === 'ar' ? option.ar : option.en}
-                </button>
-              ))}
-            </div>
+            {renderFieldGroup('surface', 'طبقة السطح', 'Surface')}
+            {renderFieldGroup('hazards', 'الظواهر والغبار', 'Hazards & air')}
+            {renderFieldGroup('upper', 'طبقات الجو العليا', 'Upper air')}
           </div>
 
           <div className="map-layer-section">
             <strong>{language === 'ar' ? 'الرصد والأقمار الصناعية' : 'Observations and satellite'}</strong>
-            <label><input type="checkbox" checked={radarEnabled} onChange={(event) => toggleRadar(event.target.checked)} /> {t.radar}</label>
-            <label><input type="checkbox" checked={satelliteEnabled} onChange={(event) => setSatelliteEnabled(event.target.checked)} /> {t.satellite}</label>
+            <label>
+              <input
+                type="checkbox"
+                checked={radarEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setRadarEnabled(event.target.checked);
+                  if (event.target.checked) setPlaying(false);
+                }}
+              />
+              {t.radar}
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={satelliteEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setSatelliteEnabled(event.target.checked);
+                  if (!event.target.checked) setSatLoopMode(false);
+                }}
+              />
+              {t.satellite}
+            </label>
+            {satelliteEnabled && (
+              <div className="sat-channel-switch" role="group" aria-label={language === 'ar' ? 'قناة القمر الصناعي' : 'Satellite channel'}>
+                {(
+                  [
+                    { key: 'geocolour', ar: 'ألوان طبيعية', en: 'Natural' },
+                    { key: 'ir', ar: 'أشعة تحت حمراء', en: 'Infrared' },
+                    { key: 'wv', ar: 'بخار الماء', en: 'Water vapor' }
+                  ] as Array<{ key: SatChannel; ar: string; en: string }>
+                ).map((ch) => (
+                  <button
+                    key={ch.key}
+                    type="button"
+                    className={satChannel === ch.key ? 'active' : ''}
+                    onClick={() => setSatChannel(ch.key)}
+                  >
+                    {language === 'ar' ? ch.ar : ch.en}
+                  </button>
+                ))}
+              </div>
+            )}
             <label>
               <input
                 type="checkbox"
@@ -3240,7 +3928,28 @@ export default function WeatherMap({
               />
               {t.polarSatellite}
             </label>
-            <label><input type="checkbox" checked={aerosolEnabled} onChange={(event) => toggleAerosol(event.target.checked)} /> {t.dustLayer}</label>
+            <label>
+              <input
+                type="checkbox"
+                checked={observedDustEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setObservedDustEnabled(event.target.checked);
+                }}
+              />
+              {t.dustLayer}
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={observedFogEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setObservedFogEnabled(event.target.checked);
+                }}
+              />
+              {t.fogSatellite}
+            </label>
             <label>
               <input
                 type="checkbox"
@@ -3263,10 +3972,19 @@ export default function WeatherMap({
               />
               {t.lightning}
             </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={windParticlesEnabled && !reducedMotion}
+                disabled={reducedMotion}
+                onChange={(event) => setWindParticlesEnabled(event.target.checked)}
+              />
+              {language === 'ar' ? 'جسيمات حركة الرياح والتيار النفاث' : 'Animated wind & jet streamlines'}
+            </label>
             <small className="map-layer-note">
               {language === 'ar'
-                ? 'يمكن الجمع بين الأقمار الصناعية والأعاصير وأي حقل طقس. وللحفاظ على السلاسة والوضوح يعمل الرادار أو الهباء الجوي، واحدًا فقط في الوقت نفسه.'
-                : 'Satellite, cyclones and any weather field can be combined. For clarity and performance, radar and aerosol are mutually exclusive.'}
+                ? 'يمكن الجمع بحرّية بين الرادار ورصد الغبار والأقمار الصناعية والبروق وأي حقل طقس.'
+                : 'Radar, observed satellite dust/fog, lightning, satellite channels and weather fields can all be combined freely.'}
             </small>
           </div>
         </aside>
@@ -3281,6 +3999,10 @@ export default function WeatherMap({
           note={activeLegendNote}
           title={activeLegendTitle}
           extras={extraLegends}
+          showRadarCoverageKey={radarEnabled}
+          showParticlesToggle={useGlobalWind && !reducedMotion}
+          particlesActive={windParticlesEnabled && !reducedMotion}
+          onToggleParticles={() => setWindParticlesEnabled((v) => !v)}
         />
       )}
 
@@ -3288,8 +4010,18 @@ export default function WeatherMap({
         <div className="map-selection-card glass-card" role="status">
           <div className="map-selection-place">
             <strong>{language === 'ar' ? 'موقع محدد على الخريطة' : 'Selected map location'}</strong>
-            <span>
-              {pendingLocation.lat.toFixed(5)}، {pendingLocation.lon.toFixed(5)}
+            <span className="map-coords-readout">
+              {language === 'ar' ? (
+                <>
+                  <span>خط العرض <bdi dir="ltr">{Math.abs(pendingLocation.lat).toFixed(4)}°</bdi> {pendingLocation.lat >= 0 ? 'ش' : 'ج'}</span>
+                  {' · '}
+                  <span>خط الطول <bdi dir="ltr">{Math.abs(pendingLocation.lon).toFixed(4)}°</bdi> {pendingLocation.lon >= 0 ? 'ق' : 'غ'}</span>
+                </>
+              ) : (
+                <span dir="ltr">
+                  {Math.abs(pendingLocation.lat).toFixed(4)}° {pendingLocation.lat >= 0 ? 'N' : 'S'} · {Math.abs(pendingLocation.lon).toFixed(4)}° {pendingLocation.lon >= 0 ? 'E' : 'W'}
+                </span>
+              )}
             </span>
           </div>
           {selectedFieldReading && activeFieldOption && (
@@ -3307,7 +4039,7 @@ export default function WeatherMap({
             <button type="button" className="confirm" onClick={confirmPendingLocation}>
               <FiCheck /> {language === 'ar' ? 'عرض التوقعات' : 'View forecast'}
             </button>
-            <button type="button" onClick={cancelPendingLocation}>
+            <button type="button" onClick={() => setPendingLocation(null)}>
               <FiX /> {language === 'ar' ? 'إلغاء' : 'Cancel'}
             </button>
           </div>
@@ -3326,7 +4058,7 @@ export default function WeatherMap({
           {statusCollapsed ? (
             <div className="map-status-collapsed-summary">
               {layerLoadingActive && <span className="mini-loader" />}
-              <strong>{location.name}</strong>
+              <strong>{activeFieldOption && field !== 'none' ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en) : location.name}</strong>
               <span>·</span>
               <span>{mapTimeText}</span>
             </div>
@@ -3343,9 +4075,7 @@ export default function WeatherMap({
               </div>
               <div>
                 <span>{language === 'ar' ? 'الزمن' : 'Time'}</span>
-                <strong>
-                  {mapTimeText}
-                </strong>
+                <strong>{mapTimeText}</strong>
               </div>
               <div><span>{language === 'ar' ? 'الموقع المختار' : 'Selected location'}</span><strong>{location.name}</strong></div>
             </>
@@ -3363,52 +4093,132 @@ export default function WeatherMap({
         </div>
       )}
 
-      {(field !== 'none' || radarEnabled || aerosolEnabled || lightningEnabled) && (
-      <div className="map-timeline glass-card">
-        {radarEnabled && radarFrames.length > 0 ? (
-          <>
-            <button type="button" onClick={() => setPlaying((value) => !value)} aria-label={playing ? 'Pause' : 'Play'}>
-              {playing ? <FiPause /> : <FiPlay />}
-            </button>
-            <input
-              type="range"
-              min="0"
-              max={Math.max(0, radarFrames.length - 1)}
-              value={radarFrameIndex}
-              onChange={(event) => setRadarFrameIndex(Number(event.target.value))}
-            />
-            <strong>{radarTime}</strong>
-            <small>{language === 'ar' ? 'رصد سابق للرادار' : 'Observed radar history'}</small>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={() => setPlaying((value) => !value)}
-              aria-label={playing ? (language === 'ar' ? 'إيقاف الحركة' : 'Pause') : (language === 'ar' ? 'تشغيل الحركة' : 'Play')}
-            >
-              {playing ? <FiPause /> : <FiPlay />}
-            </button>
-            <div className="forecast-time-options">
-              {futureHours.map((hour, index) => (
-                <button
-                  type="button"
-                  key={hour}
-                  className={activeStepIndex === index ? 'active' : ''}
-                  onClick={() => { setAnimHour(null); setForecastHourIndex(index); }}
-                >
-                  {hour === 0 ? (language === 'ar' ? 'الآن' : 'Now') : `+${hour}`}
+      {showTimeline && (
+        <div className="map-timeline glass-card">
+          {radarEnabled && radarFrames.length > 0 ? (
+            <>
+              <button type="button" onClick={() => setPlaying((value) => !value)} aria-label={playing ? 'Pause' : 'Play'}>
+                {playing ? <FiPause /> : <FiPlay />}
+              </button>
+              <button
+                type="button"
+                className="timeline-speed-btn"
+                onClick={() => setPlaySpeed((s) => (s === 1 ? 2 : 1))}
+                aria-label={language === 'ar' ? 'سرعة الحركة' : 'Playback speed'}
+              >
+                {playSpeed}×
+              </button>
+              <input
+                type="range"
+                dir="ltr"
+                min="0"
+                max={Math.max(0, radarFrames.length - 1)}
+                value={Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))}
+                onChange={(event) => setRadarFrameIndex(Number(event.target.value))}
+                aria-label={language === 'ar' ? 'شريط وقت الرادار' : 'Radar timeline'}
+              />
+              <strong className={activeRadarFrame?.kind === 'nowcast' ? 'timeline-nowcast-pill' : 'timeline-step-pill'}>
+                {radarTime}
+              </strong>
+              <small>{radarFrameBadge}</small>
+            </>
+          ) : satLoopActive ? (
+            <>
+              <button type="button" onClick={() => setPlaying((value) => !value)} aria-label={playing ? 'Pause' : 'Play'}>
+                {playing ? <FiPause /> : <FiPlay />}
+              </button>
+              <input
+                type="range"
+                dir="ltr"
+                min="0"
+                max={Math.max(0, satHistory.length - 1)}
+                value={safeSatFrameIndex}
+                onChange={(event) => setSatFrameIndex(Number(event.target.value))}
+                aria-label={language === 'ar' ? 'حركة القمر الصناعي لآخر ساعتين' : '2-hour satellite loop'}
+              />
+              <strong className="timeline-step-pill">{clock(activeLoopSatTimes.mtg ?? oldestSat) || '—'}</strong>
+              <small>{language === 'ar' ? `حركة القمر (${satChannelShort} · آخر ساعتين)` : `Satellite loop (${satChannelShort} · 2h)`}</small>
+              {field !== 'none' && (
+                <button type="button" className="timeline-mode-btn" onClick={() => { setPlaying(false); setSatLoopMode(false); }}>
+                  {language === 'ar' ? 'شريط التوقع' : 'Forecast'}
                 </button>
-              ))}
-            </div>
-            <small>
-              {smoothPressure && animHour !== null
-                ? (language === 'ar' ? `حركة ساعة بساعة · +${animHour} س` : `Hour by hour · +${animHour}h`)
-                : (language === 'ar' ? 'توقع زمني من مصدر طبقة الخريطة' : 'Timeline from the map-layer source')}
-            </small>
-          </>
-        )}
-      </div>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setPlaying((value) => !value)}
+                aria-label={playing ? (language === 'ar' ? 'إيقاف الحركة' : 'Pause') : (language === 'ar' ? 'تشغيل الحركة' : 'Play')}
+              >
+                {playing ? <FiPause /> : <FiPlay />}
+              </button>
+              <button
+                type="button"
+                className="timeline-step-nav"
+                aria-label={language === 'ar' ? 'الخطوة السابقة' : 'Previous step'}
+                onClick={() => {
+                  setPlaying(false);
+                  setAnimHour(null);
+                  setForecastHourIndex((i) => Math.max(0, i - 1));
+                }}
+              >
+                {language === 'ar' ? <FiChevronRight /> : <FiChevronLeft />}
+              </button>
+              <input
+                type="range"
+                dir="ltr"
+                className="timeline-forecast-slider"
+                min="0"
+                max={Math.max(0, futureHours.length - 1)}
+                value={activeStepIndex}
+                onChange={(event) => {
+                  setAnimHour(null);
+                  setForecastHourIndex(Number(event.target.value));
+                }}
+                aria-label={language === 'ar' ? 'شريط زمن التوقع حتى 10 أيام' : '10-day forecast timeline'}
+              />
+              <button
+                type="button"
+                className="timeline-step-nav"
+                aria-label={language === 'ar' ? 'الخطوة التالية' : 'Next step'}
+                onClick={() => {
+                  setPlaying(false);
+                  setAnimHour(null);
+                  setForecastHourIndex((i) => Math.min(futureHours.length - 1, i + 1));
+                }}
+              >
+                {language === 'ar' ? <FiChevronLeft /> : <FiChevronRight />}
+              </button>
+              <strong className="timeline-step-pill">{forecastTimeLabel}</strong>
+              <button
+                type="button"
+                className="timeline-speed-btn"
+                onClick={() => setPlaySpeed((s) => (s === 1 ? 2 : 1))}
+                aria-label={language === 'ar' ? 'سرعة التشغيل' : 'Playback speed'}
+              >
+                {playSpeed}×
+              </button>
+              <div className="forecast-quick-jumps">
+                {quickJumpTargets.map((item) => (
+                  <button
+                    type="button"
+                    key={item.hour}
+                    className={activeStepIndex === item.index ? 'active' : ''}
+                    onClick={() => { setAnimHour(null); setForecastHourIndex(item.index); }}
+                  >
+                    {formatStepBadge(item.hour)}
+                  </button>
+                ))}
+              </div>
+              {satLoopEligible && (
+                <button type="button" className="timeline-mode-btn" onClick={() => { setPlaying(false); setSatLoopMode(true); }}>
+                  {language === 'ar' ? 'حركة القمر' : 'Sat loop'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {!overlaysHidden && !hintDismissed && !pendingLocation && (

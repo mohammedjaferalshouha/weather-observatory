@@ -3,14 +3,10 @@ import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap 
 /**
  * Smooth GPU bicubic weather-field layer for MapLibre GL 5 (flat Mercator + 3D Globe).
  *
- * Samples raw 0.25° ECMWF RGB numeric grids (grid_a_XXX.png / grid_b_XXX.png, 1440×721,
- * +90° to -90°, no alpha channel) with 16-tap Catmull-Rom bicubic interpolation and
- * periodic wrap across ±180°, then maps the smooth scalar through a 256×1 RGBA colour
- * ramp matching the site's official legends. Outputs premultiplied RGBA as required by
- * MapLibre's default gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA).
- *
- * Supports WebGL2 (#version 300 es) with automatic WebGL1 fallback, and notifies caller
- * via `onFailed` if GPU setup fails so the map seamlessly falls back to static PNGs.
+ * Samples raw global RGB numeric grids (grid_a..grid_e, blend/gfs/icon variants, +90° to -90°)
+ * with 16-tap Catmull-Rom bicubic interpolation (or crisp nearest sampling for categorical
+ * precipitation type `ptype`) and periodic wrap across ±180°, then maps the scalar through
+ * a 256×1 RGBA colour ramp matching the site's legends.
  */
 
 export type ShaderField =
@@ -18,17 +14,23 @@ export type ShaderField =
   | 'precipitation'
   | 'clouds'
   | 'wind'
+  | 'gusts'
   | 'humidity'
   | 'cape'
   | 'dust'
   | 'uv'
-  | 'aerosol';
+  | 'aerosol'
+  | 'temp850'
+  | 'z500'
+  | 'jet250'
+  | 'ptype'
+  | 'fog';
 
-export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC';
+export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC' | 'gridD' | 'gridE';
 
 export const SHADER_FIELD_SPEC: Record<
   ShaderField,
-  { slot: ShaderGridSlot; channel: [number, number, number] }
+  { slot: ShaderGridSlot; channel: [number, number, number]; categorical?: boolean }
 > = {
   temperature: { slot: 'gridA', channel: [1, 0, 0] },
   humidity: { slot: 'gridA', channel: [0, 1, 0] },
@@ -38,22 +40,18 @@ export const SHADER_FIELD_SPEC: Record<
   cape: { slot: 'gridB', channel: [0, 0, 1] },
   dust: { slot: 'gridC', channel: [1, 0, 0] },
   uv: { slot: 'gridC', channel: [0, 1, 0] },
-  aerosol: { slot: 'gridC', channel: [0, 0, 1] }
+  aerosol: { slot: 'gridC', channel: [0, 0, 1] },
+  temp850: { slot: 'gridD', channel: [1, 0, 0] },
+  z500: { slot: 'gridD', channel: [0, 1, 0] },
+  jet250: { slot: 'gridD', channel: [0, 0, 1] },
+  gusts: { slot: 'gridE', channel: [1, 0, 0] },
+  ptype: { slot: 'gridE', channel: [0, 1, 0], categorical: true },
+  fog: { slot: 'gridE', channel: [0, 0, 1] }
 };
 
-const ALL_SHADER_FIELDS: ShaderField[] = [
-  'temperature',
-  'precipitation',
-  'clouds',
-  'wind',
-  'humidity',
-  'cape',
-  'dust',
-  'uv',
-  'aerosol'
-];
+const ALL_SHADER_FIELDS = Object.keys(SHADER_FIELD_SPEC) as ShaderField[];
 
-// Encoding constants — must stay identical to scripts/ecmwf_clouds.py.
+// Encoding constants — MUST stay identical to scripts/ecmwf_clouds.py.
 const TEMP_MIN = -65.0;
 const TEMP_MAX = 55.0;
 const RAIN_SCALE = 0.25;
@@ -65,6 +63,15 @@ const DUST_SCALE = 0.15;
 const DUST_MAX = 4.0;
 const DUST_LOG_DENOM = Math.log1p(DUST_MAX / DUST_SCALE);
 const UV_MAX = 16.0;
+const T850_MIN = -50.0;
+const T850_MAX = 45.0;
+const GH500_MIN = 4700.0;
+const GH500_MAX = 6100.0;
+const JET_MAX_KN = 180.0;
+const GUST_MAX_KN = 100.0;
+const VIS_SCALE = 300.0;
+const VIS_MAX = 10000.0;
+const VIS_LOG_DENOM = Math.log1p(VIS_MAX / VIS_SCALE);
 
 type Rgba = [number, number, number, number];
 interface RampStop {
@@ -82,9 +89,8 @@ function hex(code: string, alpha = 255): Rgba {
   ];
 }
 
-// Smooth colour ramps aligned to the official site legends (weatherTileService.ts / mapModelPlan.ts).
-// Transparent low-threshold stops keep the RGB of the first visible colour so LINEAR LUT filtering
-// never introduces dark fringes along rain, cloud, humidity or CAPE edges.
+// Smooth colour ramps aligned to weatherTileService.ts / mapModelPlan.ts.
+// Precipitation avoids ocean-matching blues so rain over the Mediterranean never confuses with sea water.
 const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
   temperature: [
     { value: -62.5, rgba: hex('#FFF7F3') },
@@ -111,34 +117,28 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 45.0, rgba: hex('#4D0000') }
   ],
   precipitation: [
-    { value: 0.05, rgba: hex('#DCF7C3', 0) },
-    { value: 0.1, rgba: hex('#DCF7C3', 145) },
-    { value: 0.3, rgba: hex('#DCF7C3', 235) },
-    { value: 0.75, rgba: hex('#B9F77C', 255) },
-    { value: 1.5, rgba: hex('#00E601', 255) },
-    { value: 3.5, rgba: hex('#00BF01', 255) },
-    { value: 7.5, rgba: hex('#008017', 255) },
-    { value: 12.5, rgba: hex('#33B9FF', 255) },
-    { value: 17.5, rgba: hex('#007DFF', 255) },
-    { value: 22.5, rgba: hex('#FFC040', 255) },
-    { value: 27.5, rgba: hex('#E69900', 255) },
-    { value: 32.5, rgba: hex('#B37700', 255) },
-    { value: 37.5, rgba: hex('#FF0000', 255) },
-    { value: 45.0, rgba: hex('#CC0000', 255) },
-    { value: 55.0, rgba: hex('#A60000', 255) },
-    { value: 65.0, rgba: hex('#FE00FF', 255) },
-    { value: 75.0, rgba: hex('#D800D9', 255) },
-    { value: 85.0, rgba: hex('#BC00BF', 255) },
-    { value: 95.0, rgba: hex('#A500A6', 255) },
-    { value: 125.0, rgba: hex('#C7B3FF', 255) },
-    { value: 175.0, rgba: hex('#AA8CFF', 255) },
-    { value: 250.0, rgba: hex('#8E66FF', 255) },
-    { value: 330.0, rgba: hex('#FFFFFF', 255) }
+    { value: 0.05, rgba: hex('#D9F99D', 0) },
+    { value: 0.1, rgba: hex('#D9F99D', 155) },
+    { value: 0.3, rgba: hex('#BEF264', 235) },
+    { value: 0.75, rgba: hex('#84CC16', 255) },
+    { value: 1.5, rgba: hex('#22C55E', 255) },
+    { value: 3.5, rgba: hex('#15803D', 255) },
+    { value: 7.5, rgba: hex('#166534', 255) },
+    { value: 12.5, rgba: hex('#FACC15', 255) },
+    { value: 17.5, rgba: hex('#F59E0B', 255) },
+    { value: 25.0, rgba: hex('#EA580C', 255) },
+    { value: 35.0, rgba: hex('#DC2626', 255) },
+    { value: 50.0, rgba: hex('#991B1B', 255) },
+    { value: 70.0, rgba: hex('#E11D48', 255) },
+    { value: 90.0, rgba: hex('#C026D3', 255) },
+    { value: 125.0, rgba: hex('#9333EA', 255) },
+    { value: 200.0, rgba: hex('#E9D5FF', 255) },
+    { value: 300.0, rgba: hex('#FFFFFF', 255) }
   ],
   wind: [
-    { value: 0.0, rgba: hex('#B8E3FF', 60) },
-    { value: 4.0, rgba: hex('#B8E3FF', 110) },
-    { value: 7.5, rgba: hex('#7CC6F2', 220) },
+    { value: 0.0, rgba: hex('#B8E3FF', 55) },
+    { value: 4.0, rgba: hex('#B8E3FF', 105) },
+    { value: 7.5, rgba: hex('#7CC6F2', 215) },
     { value: 12.5, rgba: hex('#39A8D9', 255) },
     { value: 17.5, rgba: hex('#2BB673', 255) },
     { value: 22.5, rgba: hex('#F2D13A', 255) },
@@ -146,6 +146,16 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 35.0, rgba: hex('#E8552B', 255) },
     { value: 45.0, rgba: hex('#C7182F', 255) },
     { value: 60.0, rgba: hex('#8E1B6E', 255) }
+  ],
+  gusts: [
+    { value: 8.0, rgba: hex('#6EE7B7', 0) },
+    { value: 15.0, rgba: hex('#34D399', 155) },
+    { value: 22.0, rgba: hex('#FACC15', 225) },
+    { value: 30.0, rgba: hex('#FB923C', 245) },
+    { value: 40.0, rgba: hex('#EF4444', 255) },
+    { value: 52.0, rgba: hex('#BE123C', 255) },
+    { value: 65.0, rgba: hex('#9333EA', 255) },
+    { value: 85.0, rgba: hex('#F5D0FE', 255) }
   ],
   humidity: [
     { value: 10.0, rgba: hex('#FFFF4D', 0) },
@@ -188,8 +198,8 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
   ],
   uv: [
     { value: 0.0, rgba: hex('#4EB400', 0) },
-    { value: 0.15, rgba: hex('#4EB400', 95) },
-    { value: 1.0, rgba: hex('#4EB400', 230) },
+    { value: 0.15, rgba: hex('#4EB400', 105) },
+    { value: 1.0, rgba: hex('#4EB400', 225) },
     { value: 2.0, rgba: hex('#A0CE00', 245) },
     { value: 3.0, rgba: hex('#F7E400', 255) },
     { value: 4.0, rgba: hex('#F8B600', 255) },
@@ -213,16 +223,78 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 1.35, rgba: hex('#B8293D', 245) },
     { value: 2.20, rgba: hex('#6E146B', 252) },
     { value: 3.60, rgba: hex('#330742', 255) }
+  ],
+  temp850: [
+    { value: -36.0, rgba: hex('#4C1D95') },
+    { value: -24.0, rgba: hex('#7E22CE') },
+    { value: -16.0, rgba: hex('#2563EB') },
+    { value: -8.0, rgba: hex('#38BDF8') },
+    { value: -2.0, rgba: hex('#BAE6FD') },
+    { value: 0.0, rgba: hex('#FFFFFF') },
+    { value: 4.0, rgba: hex('#86EFAC') },
+    { value: 10.0, rgba: hex('#FDE047') },
+    { value: 16.0, rgba: hex('#FB923C') },
+    { value: 22.0, rgba: hex('#EF4444') },
+    { value: 28.0, rgba: hex('#991B1B') },
+    { value: 36.0, rgba: hex('#450A0A') }
+  ],
+  z500: [
+    { value: 4920.0, rgba: hex('#581C87') },
+    { value: 5100.0, rgba: hex('#3B82F6') },
+    { value: 5280.0, rgba: hex('#06B6D4') },
+    { value: 5460.0, rgba: hex('#22C55E') },
+    { value: 5580.0, rgba: hex('#A3E635') },
+    { value: 5680.0, rgba: hex('#FACC15') },
+    { value: 5760.0, rgba: hex('#FB923C') },
+    { value: 5840.0, rgba: hex('#EF4444') },
+    { value: 5940.0, rgba: hex('#991B1B') }
+  ],
+  jet250: [
+    { value: 35.0, rgba: hex('#38BDF8', 0) },
+    { value: 50.0, rgba: hex('#38BDF8', 155) },
+    { value: 70.0, rgba: hex('#22C55E', 220) },
+    { value: 90.0, rgba: hex('#FACC15', 240) },
+    { value: 115.0, rgba: hex('#F97316', 250) },
+    { value: 140.0, rgba: hex('#EF4444', 255) },
+    { value: 165.0, rgba: hex('#D946EF', 255) },
+    { value: 180.0, rgba: hex('#FFFFFF', 255) }
+  ],
+  ptype: [
+    { value: 0.0, rgba: [0, 0, 0, 0] },
+    { value: 1.0, rgba: hex('#22C55E', 235) },
+    { value: 2.0, rgba: hex('#E0F2FE', 245) },
+    { value: 3.0, rgba: hex('#F472B6', 245) },
+    { value: 4.0, rgba: hex('#EF4444', 250) },
+    { value: 5.0, rgba: hex('#A855F7', 250) }
+  ],
+  fog: [
+    // Value is decoded visibility in meters (lower = denser fog).
+    { value: 50.0, rgba: hex('#FEF08A', 245) },
+    { value: 250.0, rgba: hex('#FDE047', 235) },
+    { value: 600.0, rgba: hex('#FACC15', 215) },
+    { value: 1000.0, rgba: hex('#E2E8F0', 195) },
+    { value: 2500.0, rgba: hex('#CBD5E1', 140) },
+    { value: 5000.0, rgba: hex('#94A3B8', 70) },
+    { value: 7000.0, rgba: hex('#94A3B8', 0) }
   ]
 };
 
-function decodeEncodedValue(field: ShaderField, u: number): number {
+export function decodeEncodedValue(field: ShaderField, u: number): number {
   if (field === 'temperature') return TEMP_MIN + u * (TEMP_MAX - TEMP_MIN);
   if (field === 'humidity' || field === 'clouds') return u * 100.0;
   if (field === 'precipitation') return RAIN_SCALE * (Math.exp(u * RAIN_LOG_DENOM) - 1.0);
   if (field === 'wind') return WIND_MAX_KN * u * u;
   if (field === 'dust' || field === 'aerosol') return DUST_SCALE * (Math.exp(u * DUST_LOG_DENOM) - 1.0);
   if (field === 'uv') return UV_MAX * u;
+  if (field === 'temp850') return T850_MIN + u * (T850_MAX - T850_MIN);
+  if (field === 'z500') return GH500_MIN + u * (GH500_MAX - GH500_MIN);
+  if (field === 'jet250') return JET_MAX_KN * u * u;
+  if (field === 'gusts') return GUST_MAX_KN * u * u;
+  if (field === 'ptype') return Math.round((u * 255.0) / 40.0);
+  if (field === 'fog') {
+    const sev = Math.max(0.0, Math.min(1.0, u));
+    return VIS_SCALE * (Math.exp((1.0 - sev) * VIS_LOG_DENOM) - 1.0);
+  }
   return CAPE_MAX * u * u;
 }
 
@@ -249,17 +321,60 @@ function sampleRamp(stops: RampStop[], value: number): Rgba {
 function buildLutBytes(field: ShaderField): Uint8Array {
   const stops = FIELD_RAMPS[field];
   const bytes = new Uint8Array(256 * 4);
+  const categorical = !!SHADER_FIELD_SPEC[field].categorical;
   for (let i = 0; i < 256; i += 1) {
     const u = i / 255;
-    const value = decodeEncodedValue(field, u);
-    const [r, g, b, a] = sampleRamp(stops, value);
+    let rgba: Rgba;
+    if (categorical) {
+      const cat = Math.round(i / 40);
+      const match = stops.find((s) => s.value === cat);
+      rgba = match ? match.rgba : [0, 0, 0, 0];
+    } else {
+      const value = decodeEncodedValue(field, u);
+      rgba = sampleRamp(stops, value);
+    }
     const o = i * 4;
-    bytes[o] = r;
-    bytes[o + 1] = g;
-    bytes[o + 2] = b;
-    bytes[o + 3] = a;
+    bytes[o] = rgba[0];
+    bytes[o + 1] = rgba[1];
+    bytes[o + 2] = rgba[2];
+    bytes[o + 3] = rgba[3];
   }
   return bytes;
+}
+
+// Reusable tiny offscreen canvas for exact single-pixel scalar readout on map click.
+const pixelCache = new WeakMap<HTMLImageElement, { w: number; h: number; data: Uint8ClampedArray }>();
+
+/** Samples the decoded physical scalar directly from a loaded RGB grid image at (lon, lat). */
+export function sampleGridScalar(
+  image: HTMLImageElement | undefined,
+  field: ShaderField,
+  lon: number,
+  lat: number
+): number | null {
+  if (!image) return null;
+  let cached = pixelCache.get(image);
+  if (!cached) {
+    const w = image.naturalWidth || image.width;
+    const h = image.naturalHeight || image.height;
+    if (!w || !h) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0, w, h);
+    cached = { w, h, data: ctx.getImageData(0, 0, w, h).data };
+    pixelCache.set(image, cached);
+  }
+  const { w, h, data } = cached;
+  const wrappedLon = ((((lon + 180) % 360) + 360) % 360);
+  const col = Math.floor((wrappedLon / 360) * w) % w;
+  const row = Math.max(0, Math.min(h - 1, Math.round(((90 - lat) / 180) * (h - 1))));
+  const ch = SHADER_FIELD_SPEC[field].channel;
+  const chIdx = ch[0] ? 0 : ch[1] ? 1 : 2;
+  const byte = data[(row * w + col) * 4 + chIdx];
+  return decodeEncodedValue(field, byte / 255);
 }
 
 function latToMercatorY(latDeg: number): number {
@@ -274,10 +389,6 @@ interface MeshGeometry {
   totalIndexCount: number;
 }
 
-/**
- * Builds a subdivided 128×64 Mercator mesh [0..1]×[0..1], plus 4 north and 4 south polar rings
- * (up to ±89.98°) stitched onto y=0 and y=1 for seamless 3D globe polar coverage.
- */
 function buildMesh(): MeshGeometry {
   const nx = 128;
   const ny = 64;
@@ -297,20 +408,11 @@ function buildMesh(): MeshGeometry {
     }
   };
 
-  // Rows 0..ny: main Mercator [0..1]×[0..1]
-  for (let iy = 0; iy <= ny; iy += 1) {
-    pushRow(iy / ny);
-  }
-  // Rows mainRows .. mainRows+3: north polar rings (ascending from +85.05° to +89.98°)
+  for (let iy = 0; iy <= ny; iy += 1) pushRow(iy / ny);
   const northStartRow = mainRows;
-  for (const lat of northLats) {
-    pushRow(latToMercatorY(lat));
-  }
-  // Rows mainRows+4 .. mainRows+7: south polar rings (descending from -85.05° to -89.98°)
+  for (const lat of northLats) pushRow(latToMercatorY(lat));
   const southStartRow = mainRows + northLats.length;
-  for (const lat of southLats) {
-    pushRow(latToMercatorY(lat));
-  }
+  for (const lat of southLats) pushRow(latToMercatorY(lat));
 
   const mainIndexCount = nx * ny * 6;
   const polarIndexCount = nx * (northLats.length + southLats.length) * 6;
@@ -333,19 +435,13 @@ function buildMesh(): MeshGeometry {
     }
   };
 
-  for (let iy = 0; iy < ny; iy += 1) {
-    pushStrip(iy, iy + 1);
-  }
-
-  // North polar cap strips: connect row 0 → northStartRow → ... → northStartRow+3
+  for (let iy = 0; iy < ny; iy += 1) pushStrip(iy, iy + 1);
   let prev = 0;
   for (let k = 0; k < northLats.length; k += 1) {
     const next = northStartRow + k;
     pushStrip(next, prev);
     prev = next;
   }
-
-  // South polar cap strips: connect row ny → southStartRow → ... → southStartRow+3
   prev = ny;
   for (let k = 0; k < southLats.length; k += 1) {
     const next = southStartRow + k;
@@ -370,6 +466,7 @@ interface CompiledProgram {
   uChannelMask: WebGLUniformLocation | null;
   uOpacity: WebGLUniformLocation | null;
   uGlobeClip: WebGLUniformLocation | null;
+  uCategorical: WebGLUniformLocation | null;
 }
 
 function buildVertexSource(
@@ -425,6 +522,7 @@ uniform vec2 u_tex_size;
 uniform vec3 u_channel_mask;
 uniform float u_opacity;
 uniform float u_globe_clip;
+uniform float u_categorical;
 in vec2 v_merc;
 in float v_clip_dist;
 out vec4 fragColor;
@@ -438,6 +536,7 @@ uniform vec2 u_tex_size;
 uniform vec3 u_channel_mask;
 uniform float u_opacity;
 uniform float u_globe_clip;
+uniform float u_categorical;
 varying vec2 v_merc;
 varying float v_clip_dist;
 #define SAMPLE_TEX(tex, uv) texture2D(tex, uv)
@@ -475,43 +574,48 @@ void main() {
   float latRad = 2.0 * atan(exp(mercY)) - 0.5 * PI;
   float fy = clamp(0.5 - latRad / PI, 0.0, 1.0) * (u_tex_size.y - 1.0);
 
-  float j0 = floor(fx);
-  float i0 = floor(fy);
-  float dx = fx - j0;
-  float dy = fy - i0;
+  float u;
+  if (u_categorical > 0.5) {
+    u = sampleCh(floor(fx + 0.5), floor(fy + 0.5));
+  } else {
+    float j0 = floor(fx);
+    float i0 = floor(fy);
+    float dx = fx - j0;
+    float dy = fy - i0;
 
-  float r0 = catmullRom(
-    sampleCh(j0 - 1.0, i0 - 1.0),
-    sampleCh(j0,       i0 - 1.0),
-    sampleCh(j0 + 1.0, i0 - 1.0),
-    sampleCh(j0 + 2.0, i0 - 1.0),
-    dx
-  );
+    float r0 = catmullRom(
+      sampleCh(j0 - 1.0, i0 - 1.0),
+      sampleCh(j0,       i0 - 1.0),
+      sampleCh(j0 + 1.0, i0 - 1.0),
+      sampleCh(j0 + 2.0, i0 - 1.0),
+      dx
+    );
 
-  float s10 = sampleCh(j0 - 1.0, i0);
-  float s11 = sampleCh(j0,       i0);
-  float s12 = sampleCh(j0 + 1.0, i0);
-  float s13 = sampleCh(j0 + 2.0, i0);
-  float r1 = catmullRom(s10, s11, s12, s13, dx);
+    float s10 = sampleCh(j0 - 1.0, i0);
+    float s11 = sampleCh(j0,       i0);
+    float s12 = sampleCh(j0 + 1.0, i0);
+    float s13 = sampleCh(j0 + 2.0, i0);
+    float r1 = catmullRom(s10, s11, s12, s13, dx);
 
-  float s20 = sampleCh(j0 - 1.0, i0 + 1.0);
-  float s21 = sampleCh(j0,       i0 + 1.0);
-  float s22 = sampleCh(j0 + 1.0, i0 + 1.0);
-  float s23 = sampleCh(j0 + 2.0, i0 + 1.0);
-  float r2 = catmullRom(s20, s21, s22, s23, dx);
+    float s20 = sampleCh(j0 - 1.0, i0 + 1.0);
+    float s21 = sampleCh(j0,       i0 + 1.0);
+    float s22 = sampleCh(j0 + 1.0, i0 + 1.0);
+    float s23 = sampleCh(j0 + 2.0, i0 + 1.0);
+    float r2 = catmullRom(s20, s21, s22, s23, dx);
 
-  float r3 = catmullRom(
-    sampleCh(j0 - 1.0, i0 + 2.0),
-    sampleCh(j0,       i0 + 2.0),
-    sampleCh(j0 + 1.0, i0 + 2.0),
-    sampleCh(j0 + 2.0, i0 + 2.0),
-    dx
-  );
+    float r3 = catmullRom(
+      sampleCh(j0 - 1.0, i0 + 2.0),
+      sampleCh(j0,       i0 + 2.0),
+      sampleCh(j0 + 1.0, i0 + 2.0),
+      sampleCh(j0 + 2.0, i0 + 2.0),
+      dx
+    );
 
-  float val = catmullRom(r0, r1, r2, r3, dy);
-  float lo = min(min(s11, s12), min(s21, s22));
-  float hi = max(max(s11, s12), max(s21, s22));
-  float u = clamp(val, lo, hi);
+    float val = catmullRom(r0, r1, r2, r3, dy);
+    float lo = min(min(s11, s12), min(s21, s22));
+    float hi = max(max(s11, s12), max(s21, s22));
+    u = clamp(val, lo, hi);
+  }
 
   vec4 col = SAMPLE_TEX(u_lut, vec2((u * 255.0 + 0.5) / 256.0, 0.5));
   float alpha = col.a * u_opacity;
@@ -651,11 +755,12 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
           return;
         }
         const lutBytes = buildLutBytes(field);
+        const filter = SHADER_FIELD_SPEC[field].categorical ? gl.NEAREST : gl.LINEAR;
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutBytes);
         this.lutTextures.set(field, tex);
       }
@@ -724,7 +829,8 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       uTexSize: gl.getUniformLocation(program, 'u_tex_size'),
       uChannelMask: gl.getUniformLocation(program, 'u_channel_mask'),
       uOpacity: gl.getUniformLocation(program, 'u_opacity'),
-      uGlobeClip: gl.getUniformLocation(program, 'u_globe_clip')
+      uGlobeClip: gl.getUniformLocation(program, 'u_globe_clip'),
+      uCategorical: gl.getUniformLocation(program, 'u_categorical')
     };
     this.programs.set(key, compiled);
     return compiled;
@@ -750,7 +856,6 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     const prog = this.getProgram(gl, options.shaderData);
     if (!prog) return;
 
-    // Upload raw RGB grid texture lazily when the step/file changes.
     if (this.uploadedImageKey !== this.imageKey) {
       const w = this.image.naturalWidth || this.image.width;
       const h = this.image.naturalHeight || this.image.height;
@@ -774,35 +879,24 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
 
     const proj = options.defaultProjectionData;
     const isGlobe = options.shaderData.variantName === 'globe';
-    const channel = SHADER_FIELD_SPEC[this.field].channel;
+    const spec = SHADER_FIELD_SPEC[this.field];
 
     gl.useProgram(prog.program);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.disable(gl.CULL_FACE);
 
-    if (prog.uProjectionMatrix) {
-      gl.uniformMatrix4fv(prog.uProjectionMatrix, false, proj.mainMatrix);
-    }
-    if (prog.uTileMercatorCoords) {
-      gl.uniform4fv(prog.uTileMercatorCoords, proj.tileMercatorCoords);
-    }
-    if (prog.uClippingPlane) {
-      gl.uniform4fv(prog.uClippingPlane, proj.clippingPlane);
-    }
-    if (prog.uProjectionTransition) {
-      gl.uniform1f(prog.uProjectionTransition, proj.projectionTransition);
-    }
-    if (prog.uFallbackMatrix) {
-      gl.uniformMatrix4fv(prog.uFallbackMatrix, false, proj.fallbackMatrix);
-    }
+    if (prog.uProjectionMatrix) gl.uniformMatrix4fv(prog.uProjectionMatrix, false, proj.mainMatrix);
+    if (prog.uTileMercatorCoords) gl.uniform4fv(prog.uTileMercatorCoords, proj.tileMercatorCoords);
+    if (prog.uClippingPlane) gl.uniform4fv(prog.uClippingPlane, proj.clippingPlane);
+    if (prog.uProjectionTransition) gl.uniform1f(prog.uProjectionTransition, proj.projectionTransition);
+    if (prog.uFallbackMatrix) gl.uniformMatrix4fv(prog.uFallbackMatrix, false, proj.fallbackMatrix);
 
     if (prog.uTexSize) gl.uniform2f(prog.uTexSize, this.texWidth, this.texHeight);
-    if (prog.uChannelMask) gl.uniform3f(prog.uChannelMask, channel[0], channel[1], channel[2]);
+    if (prog.uChannelMask) gl.uniform3f(prog.uChannelMask, spec.channel[0], spec.channel[1], spec.channel[2]);
     if (prog.uOpacity) gl.uniform1f(prog.uOpacity, this.opacity);
-    if (prog.uGlobeClip) {
-      gl.uniform1f(prog.uGlobeClip, isGlobe && proj.projectionTransition > 0.25 ? 1.0 : 0.0);
-    }
+    if (prog.uGlobeClip) gl.uniform1f(prog.uGlobeClip, isGlobe ? 1.0 : 0.0);
+    if (prog.uCategorical) gl.uniform1f(prog.uCategorical, spec.categorical ? 1.0 : 0.0);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.gridTexture);
@@ -817,19 +911,20 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     gl.vertexAttribPointer(prog.aPos, 2, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer);
 
-    const drawCount =
-      isGlobe && proj.projectionTransition > 0.98 ? this.totalIndexCount : this.mainIndexCount;
-    gl.drawElements(gl.TRIANGLES, drawCount, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(
+      gl.TRIANGLES,
+      isGlobe ? this.totalIndexCount : this.mainIndexCount,
+      gl.UNSIGNED_SHORT,
+      0
+    );
 
-    gl.disableVertexAttribArray(prog.aPos);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  onRemove(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
-    map.off('webglcontextrestored', this.handleContextRestored);
+  onRemove(_map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
+    this.map?.off('webglcontextrestored', this.handleContextRestored);
     this.programs.forEach((p) => gl.deleteProgram(p.program));
     this.programs.clear();
     this.lutTextures.forEach((tex) => gl.deleteTexture(tex));

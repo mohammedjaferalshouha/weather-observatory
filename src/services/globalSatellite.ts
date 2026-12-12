@@ -16,6 +16,7 @@
  * as GeoColour at night (light clouds over a dark background).
  */
 export type SatKey = "goesWest" | "goesEast" | "mtg" | "iodc" | "himawari";
+export type SatChannel = "geocolour" | "ir" | "wv";
 
 export const SATELLITES: Record<
   SatKey,
@@ -72,17 +73,33 @@ const wrap = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
 // ---------- image times ----------
 const TIME_TTL = 2 * 60 * 1000;
 let timesCache: { at: number; times: SatTimes } | null = null;
+let historyCache: { at: number; frames: SatTimes[] } | null = null;
 
-async function eumetsatTime(workspace: string, layer: string) {
+async function eumetsatDimension(workspace: string, layer: string): Promise<{ latest: string; stepMin: number }> {
   const response = await fetch(
     `https://view.eumetsat.int/geoserver/${workspace}/${layer}/ows?service=WMS&version=1.3.0&request=GetCapabilities`,
   );
   if (!response.ok) throw new Error(`EUM_${response.status}`);
-  const match = (await response.text()).match(
-    /<Dimension[^>]*name="time"[^>]*default="([^"]+)"/,
-  );
-  if (!match) throw new Error("EUM_TIME");
-  return match[1];
+  const text = await response.text();
+  const defMatch = text.match(/<Dimension[^>]*name="time"[^>]*default="([^"]+)"/);
+  if (!defMatch) throw new Error("EUM_TIME");
+  const periodMatch = text.match(/<Dimension[^>]*name="time"[^>]*>[^<]*\/PT(\d+)M<\/Dimension>/);
+  const stepMin = periodMatch ? Math.max(5, Number(periodMatch[1])) : 10;
+  return { latest: defMatch[1], stepMin };
+}
+
+async function eumetsatTime(workspace: string, layer: string) {
+  return (await eumetsatDimension(workspace, layer)).latest;
+}
+
+/** Snap an ISO time backward by `deltaMin` aligned to `stepMin`. */
+function shiftIsoMinutes(iso: string, deltaMin: number, stepMin: number): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const shifted = ms - deltaMin * 60000;
+  const stepMs = stepMin * 60000;
+  const snapped = Math.floor(shifted / stepMs) * stepMs;
+  return `${new Date(snapped).toISOString().slice(0, 19)}Z`;
 }
 
 async function gibsTime(layer: string) {
@@ -286,13 +303,53 @@ export async function latestSatelliteTimes(
   return times;
 }
 
-/** Encodes the times into the tile URL so a new frame means new tiles (and cache keys). */
-export const satelliteTileUrl = (times: SatTimes, mode: "picture" | "clouds" = "picture") =>
-  `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}`;
+/**
+ * Returns `count` synchronized historical frames (oldest → newest, spaced by `stepMinutes`)
+ * across all 5 geostationary satellites for smooth 2-hour satellite loop animation.
+ */
+export async function latestSatelliteHistory(
+  mtgTime?: string,
+  count = 6,
+  stepMinutes = 20,
+): Promise<SatTimes[]> {
+  if (
+    historyCache &&
+    Date.now() - historyCache.at < TIME_TTL &&
+    (!mtgTime || historyCache.frames[historyCache.frames.length - 1]?.mtg === mtgTime)
+  ) {
+    return historyCache.frames;
+  }
+  const latest = await latestSatelliteTimes(mtgTime);
+  const frames: SatTimes[] = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const delta = i * stepMinutes;
+    frames.push({
+      mtg: latest.mtg ? shiftIsoMinutes(latest.mtg, delta, 10) : undefined,
+      iodc: latest.iodc ? shiftIsoMinutes(latest.iodc, delta, 15) : undefined,
+      goesEast: latest.goesEast ? shiftIsoMinutes(latest.goesEast, delta, 10) : undefined,
+      goesWest: latest.goesWest ? shiftIsoMinutes(latest.goesWest, delta, 10) : undefined,
+      himawari: latest.himawari ? shiftIsoMinutes(latest.himawari, delta, 10) : undefined,
+    });
+  }
+  historyCache = { at: Date.now(), frames };
+  return frames;
+}
+
+/** Encodes the times, mode and spectral channel into the tile URL (unique cache keys). */
+export const satelliteTileUrl = (
+  times: SatTimes,
+  mode: "picture" | "clouds" = "picture",
+  channel: SatChannel = "geocolour",
+) =>
+  `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}${channel !== "geocolour" ? `&ch=${channel}` : ""}`;
 
 /** Smooth disc-edge-faded EUMETSAT Meteosat-12 real-time Dust RGB tile URL. */
 export const mtgDustTileUrl = (time: string) =>
   `mtgdust://{z}/{x}/{y}?time=${encodeURIComponent(time)}`;
+
+/** Smooth disc-edge-faded EUMETSAT Meteosat-12 real-time Fog / Low Cloud RGB tile URL. */
+export const mtgFogTileUrl = (time: string) =>
+  `mtgfog://{z}/{x}/{y}?time=${encodeURIComponent(time)}`;
 
 // ---------- geometry ----------
 /** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
@@ -501,7 +558,7 @@ async function xyzCanvas(
 }
 
 const himawariCanvas = (
-  product: "REP/ETC" | "B13/TBB",
+  product: "REP/ETC" | "B13/TBB" | "B08/TBB",
   z: number,
   x: number,
   y: number,
@@ -533,9 +590,15 @@ const gibsCanvas = (
   time: string,
   signal: AbortSignal,
   onIncomplete?: (layer: string, frameTime: string) => void,
+  channel: SatChannel = "geocolour",
 ) => {
+  const prefix = key === "goesEast" ? "GOES-East_ABI_" : "GOES-West_ABI_";
   const layer =
-    key === "goesEast" ? "GOES-East_ABI_GeoColor" : "GOES-West_ABI_GeoColor";
+    channel === "ir"
+      ? `${prefix}Band13_Clean_Infrared`
+      : channel === "wv"
+        ? `${prefix}Air_Mass`
+        : `${prefix}GeoColor`;
   return xyzCanvas(
     (jz, jx, jy) => [
       gibsTileUrl(layer, time, jz, jx, jy),
@@ -554,6 +617,52 @@ const gibsCanvas = (
     signal,
   );
 };
+
+/** Enhanced colour-table for grayscale Thermal Infrared (bright = cold cloud tops). */
+function colorizeIrPixel(v: number): [number, number, number] {
+  const t = clamp01(v / 255);
+  if (t < 0.32) {
+    const f = t / 0.32;
+    return [12 + f * 30, 18 + f * 36, 30 + f * 48];
+  }
+  if (t < 0.54) {
+    const f = (t - 0.32) / 0.22;
+    return [42 + f * 128, 54 + f * 150, 78 + f * 145];
+  }
+  if (t < 0.70) {
+    const f = (t - 0.54) / 0.16;
+    return [24 + f * 12, 168 + f * 58, 224 + f * 26];
+  }
+  if (t < 0.82) {
+    const f = (t - 0.70) / 0.12;
+    return [245, 225 - f * 105, 50 - f * 35];
+  }
+  if (t < 0.92) {
+    const f = (t - 0.82) / 0.10;
+    return [235 - f * 45, 38 - f * 20, 42 + f * 155];
+  }
+  const f = (t - 0.92) / 0.08;
+  return [190 + f * 65, 35 + f * 220, 210 + f * 45];
+}
+
+/** Meteorological Water Vapor palette: dry upper troughs = amber/bronze, moist jet/clouds = teal/blue/white. */
+function colorizeWvPixel(v: number): [number, number, number] {
+  const t = clamp01(v / 255);
+  if (t < 0.30) {
+    const f = t / 0.30;
+    return [68 + f * 96, 36 + f * 58, 18 + f * 22];
+  }
+  if (t < 0.52) {
+    const f = (t - 0.30) / 0.22;
+    return [164 - f * 124, 94 + f * 34, 40 + f * 108];
+  }
+  if (t < 0.76) {
+    const f = (t - 0.52) / 0.24;
+    return [34 + f * 72, 128 + f * 82, 152 + f * 88];
+  }
+  const f = (t - 0.76) / 0.24;
+  return [106 + f * 149, 210 + f * 45, 240 + f * 15];
+}
 
 function pixels(source: ImageBitmap | OffscreenCanvas | null, size: number) {
   if (!source) return null;
@@ -618,6 +727,8 @@ export async function renderSatelliteTile(
   // mode=clouds: the same composite turned into the cloud veil of the clouds field
   // (whole-world observed clouds at "Now").
   const cloudsMode = query.get("mode") === "clouds";
+  const chParam = query.get("ch");
+  const channel: SatChannel = chParam === "ir" || chParam === "wv" ? chParam : "geocolour";
   const size = 512;
   const n = 2 ** z;
   const tileSpan = (2 * HALF) / n;
@@ -657,7 +768,39 @@ export async function renderSatelliteTile(
     wanted.map(async (key) => {
       const time = times[key] as string;
       try {
-        if (key === "mtg") {
+        if (channel === "ir") {
+          if (key === "mtg") {
+            const irImg = await loadImage(eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, time), signal);
+            sources.mtg = { day: pixels(irImg, size) };
+          } else if (key === "iodc") {
+            const irImg = await loadImage(eumetsatUrl("msg_iodc:ir108", bbox, size, time), signal);
+            sources.iodc = { day: pixels(irImg, size) };
+          } else if (key === "himawari") {
+            const irImg = await himawariCanvas("B13/TBB", z, x, y, size, time, signal);
+            sources.himawari = { day: pixels(irImg, size) };
+          } else {
+            sources[key] = {
+              day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir"), size),
+            };
+          }
+        } else if (channel === "wv") {
+          if (key === "mtg") {
+            // Verified live on EUMETView: msg_fes:wv062 serves 0° full disk 6.2 µm water vapor (15-min).
+            const wvTime = shiftIsoMinutes(time, 0, 15);
+            const wvImg = await loadImage(eumetsatUrl("msg_fes:wv062", bbox, size, wvTime), signal);
+            sources.mtg = { day: pixels(wvImg, size) };
+          } else if (key === "iodc") {
+            const wvImg = await loadImage(eumetsatUrl("msg_iodc:wv062", bbox, size, time), signal);
+            sources.iodc = { day: pixels(wvImg, size) };
+          } else if (key === "himawari") {
+            const wvImg = await himawariCanvas("B08/TBB", z, x, y, size, time, signal);
+            sources.himawari = { day: pixels(wvImg, size) };
+          } else {
+            sources[key] = {
+              day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"), size),
+            };
+          }
+        } else if (key === "mtg") {
           // Clouds mode also needs IR 10.5 µm: at night GeoColour misses thin/mid cloud.
           const [day, ir] = await Promise.all([
             loadImage(
@@ -696,7 +839,7 @@ export async function renderSatelliteTile(
         } else {
           sources[key] = {
             day: pixels(
-              await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete),
+              await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "geocolour"),
               size,
             ),
           };
@@ -812,7 +955,28 @@ export async function renderSatelliteTile(
         let pg: number;
         let pb: number;
         let pa: number;
-        if (key === "iodc" || key === "himawari") {
+        if (channel === "ir") {
+          const day = source.day;
+          pa = day[o + 3];
+          if (pa === 0) continue;
+          const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
+          if (key === "himawari" && lum <= 3) continue;
+          [pr, pg, pb] = colorizeIrPixel(lum);
+        } else if (channel === "wv") {
+          const day = source.day;
+          pa = day[o + 3];
+          if (pa === 0) continue;
+          if (key === "goesEast" || key === "goesWest") {
+            // GOES Air Mass RGB is already colour-coded.
+            pr = day[o];
+            pg = day[o + 1];
+            pb = day[o + 2];
+          } else {
+            const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
+            if (key === "himawari" && lum <= 3) continue;
+            [pr, pg, pb] = colorizeWvPixel(lum);
+          }
+        } else if (key === "iodc" || key === "himawari") {
           const sinElevation =
             sinLat * Math.sin(declination[key]) +
             cosLat * Math.cos(declination[key]) * colCosHour[key][col];
@@ -934,12 +1098,13 @@ async function emptyTileBuffer(): Promise<ArrayBuffer> {
  * fade (68°→76° great-circle angle), eliminating the hard vertical disc cutoff and skipping
  * network requests completely for tiles outside the 78° disc.
  */
-export async function renderMtgDustTile(
+export async function renderMtgProductTile(
   url: string,
   signal: AbortSignal,
+  layer: "mtg_fd:rgb_dust" | "mtg_fd:rgb_fog",
 ): Promise<ArrayBuffer> {
-  const match = url.match(/^mtgdust:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
-  if (!match) throw new Error("MTG_DUST_URL");
+  const match = url.match(/^(?:mtgdust|mtgfog):\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
+  if (!match) throw new Error("MTG_PRODUCT_URL");
   const z = Number(match[1]);
   const x = Number(match[2]);
   const y = Number(match[3]);
@@ -977,10 +1142,7 @@ export async function renderMtgDustTile(
 
   let bitmap: ImageBitmap | null = null;
   try {
-    bitmap = await loadImage(
-      eumetsatUrl("mtg_fd:rgb_dust", bbox, size, time),
-      signal,
-    );
+    bitmap = await loadImage(eumetsatUrl(layer, bbox, size, time), signal);
   } catch (error) {
     if ((error as Error)?.name === "AbortError") throw error;
     return emptyTileBuffer();
@@ -1036,6 +1198,12 @@ export async function renderMtgDustTile(
   }
   return await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
 }
+
+export const renderMtgDustTile = (url: string, signal: AbortSignal) =>
+  renderMtgProductTile(url, signal, "mtg_fd:rgb_dust");
+
+export const renderMtgFogTile = (url: string, signal: AbortSignal) =>
+  renderMtgProductTile(url, signal, "mtg_fd:rgb_fog");
 
 // ---------- off-main-thread worker pool ----------
 interface WorkerResponse {
@@ -1119,7 +1287,7 @@ function getWorkerPool(): Worker[] | null {
 }
 
 function dispatchWorkerTile(
-  kind: "satmosaic" | "mtgdust",
+  kind: "satmosaic" | "mtgdust" | "mtgfog",
   url: string,
   signal: AbortSignal,
 ): Promise<ArrayBuffer> {
@@ -1127,7 +1295,9 @@ function dispatchWorkerTile(
   if (!pool) {
     return kind === "mtgdust"
       ? renderMtgDustTile(url, signal)
-      : renderSatelliteTile(url, signal);
+      : kind === "mtgfog"
+        ? renderMtgFogTile(url, signal)
+        : renderSatelliteTile(url, signal);
   }
   if (signal.aborted) {
     return Promise.reject(new DOMException("Aborted", "AbortError"));
@@ -1173,6 +1343,9 @@ export function registerSatelliteProtocol(maplibre: {
   }));
   maplibre.addProtocol("mtgdust", async (params, abort) => ({
     data: await dispatchWorkerTile("mtgdust", params.url, abort.signal),
+  }));
+  maplibre.addProtocol("mtgfog", async (params, abort) => ({
+    data: await dispatchWorkerTile("mtgfog", params.url, abort.signal),
   }));
 }
 
