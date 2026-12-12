@@ -1155,11 +1155,19 @@ export default function WeatherMap({
     [forecastHour, gridField, gridLayer, mtgTimes.dust]
   );
 
-  // Live satellite observation overlays (clearly separated from numerical GEFS dust/aerosol fields!).
+  // Live multi-satellite observation overlays (4-sat Dust RGB, 2-sat Fog RGB).
   const effectiveDustTime = mtgTimes.dust ?? mtgTimes.geo;
   const effectiveFogTime = mtgTimes.fog ?? mtgTimes.geo;
-  const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(effectiveDustTime), [effectiveDustTime]);
-  const currentObservedFogRaster = useMemo(() => observedFogRaster(effectiveFogTime), [effectiveFogTime]);
+  const dustSatTimes = useMemo<SatTimes>(
+    () => ({ ...satTimes, ...(effectiveDustTime ? { mtg: effectiveDustTime } : {}) }),
+    [effectiveDustTime, satTimes]
+  );
+  const fogSatTimes = useMemo<SatTimes>(
+    () => ({ ...satTimes, ...(effectiveFogTime ? { mtg: effectiveFogTime } : {}) }),
+    [effectiveFogTime, satTimes]
+  );
+  const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(dustSatTimes), [dustSatTimes]);
+  const currentObservedFogRaster = useMemo(() => observedFogRaster(fogSatTimes), [fogSatTimes]);
 
   // Active satellite frame (supports 2-hour 6-frame animation loop across GeoColour / IR / Water Vapor!).
   const safeSatFrameIndex = satHistory.length
@@ -1175,7 +1183,7 @@ export default function WeatherMap({
 
   const needsGeo = satelliteEnabled || (field === 'clouds' && forecastHour === 0) || layersOpen;
   const satCloudsNow = field === 'clouds' && forecastHour === 0;
-  const needsSatTimes = satelliteEnabled || satCloudsNow;
+  const needsSatTimes = satelliteEnabled || satCloudsNow || observedDustEnabled || observedFogEnabled;
   const needsDustMtg = observedDustEnabled || (field === 'dust' && !hasGlobalDust) || layersOpen;
   const needsFogMtg = observedFogEnabled || layersOpen;
   const needsLightning = (lightningEnabled && forecastHour === 0) || layersOpen;
@@ -1290,41 +1298,35 @@ export default function WeatherMap({
           // Animated streamline particles overlay synchronized to Flat & 3D Globe.
           windParticlesRef.current = new WindParticlesOverlay(map, isCompactMapViewport());
 
-          // Crisp coastline overlay above weather fields (below country borders & city labels).
-          if (map.getSource('openmaptiles')) {
-            const coastFilter = [
-              'all',
-              ['!=', ['get', 'brunnel'], 'tunnel'],
-              ['!=', ['get', 'class'], 'river'],
-              ['!=', ['get', 'class'], 'pond']
-            ];
-            map.addLayer({
-              id: 'weather-coastline-halo',
-              type: 'line',
-              source: 'openmaptiles',
-              'source-layer': 'water',
-              filter: coastFilter as never,
-              layout: { visibility: 'visible', 'line-join': 'round' },
-              paint: {
-                'line-color': '#ffffff',
-                'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.22, 5, 0.36, 9, 0.42],
-                'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.35, 5, 2.1, 9, 2.6]
-              }
-            }, labelBefore);
-            map.addLayer({
-              id: 'weather-coastline-outline',
-              type: 'line',
-              source: 'openmaptiles',
-              'source-layer': 'water',
-              filter: coastFilter as never,
-              layout: { visibility: 'visible', 'line-join': 'round' },
-              paint: {
-                'line-color': '#13283c',
-                'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.58, 5, 0.78, 9, 0.88],
-                'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.68, 5, 1.05, 9, 1.4]
-              }
-            }, labelBefore);
-          }
+          // Clean Natural Earth 50m coastline overlay (pure land coastlines — ZERO 85.05°N North Pole
+          // circle and ZERO ±180° tile seam lines that appeared when stroking OpenMapTiles `water`!).
+          const coastlinesUrl = `${import.meta.env.BASE_URL}coastlines.json`;
+          map.addSource('weather-coastlines', {
+            type: 'geojson',
+            data: coastlinesUrl
+          });
+          map.addLayer({
+            id: 'weather-coastline-halo',
+            type: 'line',
+            source: 'weather-coastlines',
+            layout: { visibility: 'visible', 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#ffffff',
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.22, 5, 0.34, 9, 0.38],
+              'line-width': ['interpolate', ['linear'], ['zoom'], 1, 1.3, 5, 2.0, 9, 2.4]
+            }
+          }, labelBefore);
+          map.addLayer({
+            id: 'weather-coastline-outline',
+            type: 'line',
+            source: 'weather-coastlines',
+            layout: { visibility: 'visible', 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#13283c',
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 1, 0.56, 5, 0.76, 9, 0.85],
+              'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.65, 5, 1.0, 9, 1.3]
+            }
+          }, labelBefore);
 
           // Static global radar coverage perimeter (0 RainViewer API calls).
           map.addSource('radar-coverage', { type: 'geojson', data: emptyFeatureCollection });
@@ -1664,12 +1666,12 @@ export default function WeatherMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Tint base-map water dark muted navy during precipitation so sea never clashes with rain!
+  // Tint base-map water calm muted slate during precipitation so sea never clashes with rain or looks muddy!
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !map.getLayer('water')) return;
     if (field === 'precipitation') {
-      map.setPaintProperty('water', 'fill-color', '#1a2f44');
+      map.setPaintProperty('water', 'fill-color', '#b7c8da');
     } else if (origWaterColorRef.current !== undefined) {
       map.setPaintProperty('water', 'fill-color', origWaterColorRef.current as never);
     }
@@ -2396,8 +2398,8 @@ export default function WeatherMap({
     globeActive = projection === 'globe';
     if (projection === 'globe') {
       map.setMaxBounds(null);
-      map.setMinZoom(0);
       const fit = globeFitZoom(map);
+      map.setMinZoom(Math.max(0.55, fit * 0.74));
       if (map.getZoom() < fit - 0.05) map.easeTo({ zoom: fit, duration: 400 });
     } else {
       map.setMaxBounds(WORLD_BOUNDS);

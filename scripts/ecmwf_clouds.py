@@ -2436,12 +2436,11 @@ def main() -> int:
                 )
                 frame["blendD"] = bd_name
             if blend_gust is not None:
-                z_h = np.zeros((361, 720), dtype=np.uint8)
                 be_name = f"blend_e_{step:03d}.png"
                 save_rgb_png(
-                    encode_u8(np.sqrt(np.clip(np.nan_to_num(downsample_half(blend_gust), nan=0.0), 0.0, GUST_MAX_KN) / GUST_MAX_KN)),
-                    downsample_half(ptype_src) if ptype_src is not None else z_h,
-                    encode_fog_vis(downsample_half(gfs_vis)) if gfs_vis is not None else z_h,
+                    encode_u8(np.sqrt(np.clip(np.nan_to_num(blend_gust, nan=0.0), 0.0, GUST_MAX_KN) / GUST_MAX_KN)),
+                    ptype_src if ptype_src is not None else zeros_full,
+                    encode_fog_vis(gfs_vis) if gfs_vis is not None else zeros_full,
                     os.path.join(out, be_name),
                 )
                 frame["blendE"] = be_name

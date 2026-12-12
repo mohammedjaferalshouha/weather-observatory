@@ -120,15 +120,15 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 0.05, rgba: hex('#D9F99D', 0) },
     { value: 0.1, rgba: hex('#D9F99D', 155) },
     { value: 0.3, rgba: hex('#BEF264', 235) },
-    { value: 0.75, rgba: hex('#84CC16', 255) },
+    { value: 0.75, rgba: hex('#86EFAC', 255) },
     { value: 1.5, rgba: hex('#22C55E', 255) },
-    { value: 3.5, rgba: hex('#15803D', 255) },
-    { value: 7.5, rgba: hex('#166534', 255) },
+    { value: 3.5, rgba: hex('#16A34A', 255) },
+    { value: 7.5, rgba: hex('#84CC16', 255) },
     { value: 12.5, rgba: hex('#FACC15', 255) },
     { value: 17.5, rgba: hex('#F59E0B', 255) },
     { value: 25.0, rgba: hex('#EA580C', 255) },
-    { value: 35.0, rgba: hex('#DC2626', 255) },
-    { value: 50.0, rgba: hex('#991B1B', 255) },
+    { value: 35.0, rgba: hex('#EF4444', 255) },
+    { value: 50.0, rgba: hex('#DC2626', 255) },
     { value: 70.0, rgba: hex('#E11D48', 255) },
     { value: 90.0, rgba: hex('#C026D3', 255) },
     { value: 125.0, rgba: hex('#9333EA', 255) },
@@ -576,7 +576,60 @@ void main() {
 
   float u;
   if (u_categorical > 0.5) {
-    u = sampleCh(floor(fx + 0.5), floor(fy + 0.5));
+    // Smooth 4-corner per-category Hermite weight blending: eliminates blocky nearest-neighbor
+    // squares and polar starburst while preventing false intermediate categories at edges.
+    float j0 = floor(fx);
+    float i0 = floor(fy);
+    float dx = fx - j0;
+    float dy = fy - i0;
+    float sx = dx * dx * (3.0 - 2.0 * dx);
+    float sy = dy * dy * (3.0 - 2.0 * dy);
+    float w00 = (1.0 - sx) * (1.0 - sy);
+    float w10 = sx * (1.0 - sy);
+    float w01 = (1.0 - sx) * sy;
+    float w11 = sx * sy;
+
+    vec3 rgbSum = vec3(0.0);
+    float alphaSum = 0.0;
+    float wPrecip = 0.0;
+
+    float c00 = floor(sampleCh(j0, i0) * 255.0 / 40.0 + 0.5);
+    if (c00 >= 0.5) {
+      vec4 col00 = SAMPLE_TEX(u_lut, vec2((c00 * 40.0 + 0.5) / 256.0, 0.5));
+      rgbSum += col00.rgb * w00;
+      alphaSum += col00.a * w00;
+      wPrecip += w00;
+    }
+    float c10 = floor(sampleCh(j0 + 1.0, i0) * 255.0 / 40.0 + 0.5);
+    if (c10 >= 0.5) {
+      vec4 col10 = SAMPLE_TEX(u_lut, vec2((c10 * 40.0 + 0.5) / 256.0, 0.5));
+      rgbSum += col10.rgb * w10;
+      alphaSum += col10.a * w10;
+      wPrecip += w10;
+    }
+    float c01 = floor(sampleCh(j0, i0 + 1.0) * 255.0 / 40.0 + 0.5);
+    if (c01 >= 0.5) {
+      vec4 col01 = SAMPLE_TEX(u_lut, vec2((c01 * 40.0 + 0.5) / 256.0, 0.5));
+      rgbSum += col01.rgb * w01;
+      alphaSum += col01.a * w01;
+      wPrecip += w01;
+    }
+    float c11 = floor(sampleCh(j0 + 1.0, i0 + 1.0) * 255.0 / 40.0 + 0.5);
+    if (c11 >= 0.5) {
+      vec4 col11 = SAMPLE_TEX(u_lut, vec2((c11 * 40.0 + 0.5) / 256.0, 0.5));
+      rgbSum += col11.rgb * w11;
+      alphaSum += col11.a * w11;
+      wPrecip += w11;
+    }
+
+    float edge = smoothstep(0.24, 0.56, wPrecip);
+    if (wPrecip <= 0.001 || edge <= 0.002) {
+      discard;
+    }
+    vec3 rgb = rgbSum / wPrecip;
+    float alpha = (alphaSum / wPrecip) * edge * u_opacity;
+    OUT_COLOR = vec4(rgb * alpha, alpha);
+    return;
   } else {
     float j0 = floor(fx);
     float i0 = floor(fy);

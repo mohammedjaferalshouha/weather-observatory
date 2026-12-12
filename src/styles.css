@@ -4700,8 +4700,25 @@ body.map-css-fullscreen main {
 
 .map-color-legend.is-collapsed {
   width: auto;
-  max-width: min(320px, calc(100% - 32px));
-  padding: 7px 11px;
+  max-width: min(290px, calc(100% - 32px));
+  padding: 6px 10px;
+}
+
+.map-color-legend.is-collapsed .map-color-legend-heading {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 8px;
+}
+
+.map-color-legend.is-collapsed .map-color-legend-heading strong {
+  white-space: nowrap;
+}
+
+.map-color-legend.is-collapsed .map-color-legend-heading span {
+  max-width: 115px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .map-color-legend-heading {
@@ -6237,8 +6254,12 @@ footer > p {
 
   .map-color-legend.is-collapsed {
     width: auto;
-    max-width: calc(100% - 24px);
-    padding: 6px 10px;
+    max-width: min(260px, calc(100% - 20px));
+    padding: 5px 9px;
+  }
+
+  .map-color-legend.is-collapsed .map-color-legend-heading span {
+    display: none;
   }
 
   .map-legend-band-list {

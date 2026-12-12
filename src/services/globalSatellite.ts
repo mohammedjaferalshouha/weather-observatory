@@ -239,6 +239,11 @@ function markIncomplete(layer: string, time: string) {
   if (incompleteTimer) clearTimeout(incompleteTimer);
   incompleteTimer = setTimeout(() => incompleteListeners.forEach((listener) => listener()), 800);
 }
+const gibsTileMatrixSet = (layer: string) =>
+  /Band13_Clean_Infrared|Air_Mass/.test(layer)
+    ? "GoogleMapsCompatible_Level6"
+    : "GoogleMapsCompatible_Level7";
+
 const gibsTileUrl = (
   layer: string,
   time: string,
@@ -246,7 +251,17 @@ const gibsTileUrl = (
   x: number,
   y: number,
 ) =>
-  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${time.slice(0, 19)}Z/GoogleMapsCompatible_Level7/${z}/${y}/${x}.png`;
+  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${time.slice(0, 19)}Z/${gibsTileMatrixSet(layer)}/${z}/${y}/${x}.png`;
+
+/** Builds descending candidate timestamps (step back `stepMin`) so half-published latest scans never 404. */
+function recentFallbackTimes(time: string, stepMin: number, count = 4): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const t = shiftIsoMinutes(time, i * stepMin, stepMin);
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
+}
 
 async function himawariTime() {
   const response = await fetch(
@@ -291,13 +306,14 @@ export async function latestSatelliteTimes(
     settle(gibsTime("GOES-West_ABI_GeoColor")),
     settle(himawariTime()),
   ]);
+  const fallbackTenMin = shiftIsoMinutes(new Date().toISOString(), 20, 10);
   const times: SatTimes = {
     mtg,
     // Day and night parts of Meteosat-9 must be the same scan.
     iodc: iodc && iodcIr ? (iodc < iodcIr ? iodc : iodcIr) : undefined,
-    goesEast,
-    goesWest,
-    himawari: himawari ? jmaToIso(himawari) : undefined,
+    goesEast: goesEast ?? fallbackTenMin,
+    goesWest: goesWest ?? fallbackTenMin,
+    himawari: himawari ? jmaToIso(himawari) : fallbackTenMin,
   };
   timesCache = { at: Date.now(), times };
   return times;
@@ -343,13 +359,23 @@ export const satelliteTileUrl = (
 ) =>
   `satmosaic://{z}/{x}/{y}?${ORDER.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}${mode === "clouds" ? "&mode=clouds" : ""}${channel !== "geocolour" ? `&ch=${channel}` : ""}`;
 
-/** Smooth disc-edge-faded EUMETSAT Meteosat-12 real-time Dust RGB tile URL. */
-export const mtgDustTileUrl = (time: string) =>
-  `mtgdust://{z}/{x}/{y}?time=${encodeURIComponent(time)}`;
+/** Multi-satellite real-time Dust RGB tile URL (Meteosat-12 + Meteosat-9 + GOES-East + GOES-West). */
+export const mtgDustTileUrl = (times: string | SatTimes) => {
+  if (typeof times === "string") {
+    return `mtgdust://{z}/{x}/{y}?mtg=${encodeURIComponent(times)}`;
+  }
+  const dustKeys: SatKey[] = ["goesWest", "goesEast", "mtg", "iodc"];
+  return `mtgdust://{z}/{x}/{y}?${dustKeys.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
+};
 
-/** Smooth disc-edge-faded EUMETSAT Meteosat-12 real-time Fog / Low Cloud RGB tile URL. */
-export const mtgFogTileUrl = (time: string) =>
-  `mtgfog://{z}/{x}/{y}?time=${encodeURIComponent(time)}`;
+/** Multi-satellite real-time Fog / Low Cloud RGB tile URL (Meteosat-12 + Meteosat-9 IODC). */
+export const mtgFogTileUrl = (times: string | SatTimes) => {
+  if (typeof times === "string") {
+    return `mtgfog://{z}/{x}/{y}?mtg=${encodeURIComponent(times)}`;
+  }
+  const fogKeys: SatKey[] = ["mtg", "iodc"];
+  return `mtgfog://{z}/{x}/{y}?${fogKeys.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
+};
 
 // ---------- geometry ----------
 /** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
@@ -468,6 +494,8 @@ const loadImage = async (
       const response = await fetch(url, { signal });
       if (response.status === 404) return null;
       if (!response.ok) continue;
+      const ct = response.headers.get("content-type") ?? "";
+      if (ct && !ct.startsWith("image/")) return null;
       return await createImageBitmap(await response.blob());
     } catch (error) {
       if ((error as Error)?.name === "AbortError") throw error;
@@ -582,7 +610,7 @@ const himawariCanvas = (
 };
 
 const gibsCanvas = (
-  key: "goesEast" | "goesWest",
+  key: "goesEast" | "goesWest" | "himawari",
   z: number,
   x: number,
   y: number,
@@ -590,25 +618,34 @@ const gibsCanvas = (
   time: string,
   signal: AbortSignal,
   onIncomplete?: (layer: string, frameTime: string) => void,
-  channel: SatChannel = "geocolour",
+  channel: SatChannel | "dust" = "geocolour",
 ) => {
-  const prefix = key === "goesEast" ? "GOES-East_ABI_" : "GOES-West_ABI_";
+  const prefix =
+    key === "goesEast"
+      ? "GOES-East_ABI_"
+      : key === "goesWest"
+        ? "GOES-West_ABI_"
+        : "Himawari_AHI_";
   const layer =
     channel === "ir"
       ? `${prefix}Band13_Clean_Infrared`
       : channel === "wv"
         ? `${prefix}Air_Mass`
-        : `${prefix}GeoColor`;
+        : channel === "dust"
+          ? `${prefix}Dust`
+          : `${prefix}GeoColor`;
+  const maxZ = gibsTileMatrixSet(layer) === "GoogleMapsCompatible_Level6" ? 6 : 7;
+  const knownFallbacks = (gibsFallbacks[layer] ?? []).filter((t) => t < time);
+  const candidateTimes = [...new Set([
+    ...recentFallbackTimes(time, 10, 4),
+    ...knownFallbacks.slice(0, 2),
+  ])];
   return xyzCanvas(
-    (jz, jx, jy) => [
-      gibsTileUrl(layer, time, jz, jx, jy),
-      ...(gibsFallbacks[layer] ?? [])
-        .filter((t) => t < time)
-        .slice(0, 2)
-        .map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
-    ],
-    () => (onIncomplete ? onIncomplete(layer, time) : markIncomplete(layer, time)),
-    [0, 7],
+    (jz, jx, jy) => candidateTimes.map((t) => gibsTileUrl(layer, t, jz, jx, jy)),
+    channel === "geocolour"
+      ? () => (onIncomplete ? onIncomplete(layer, time) : markIncomplete(layer, time))
+      : undefined,
+    [0, maxZ],
     { lon: SATELLITES[key].lon, halfWidth: LIMB_ZERO + 2 },
     z,
     x,
@@ -643,25 +680,6 @@ function colorizeIrPixel(v: number): [number, number, number] {
   }
   const f = (t - 0.92) / 0.08;
   return [190 + f * 65, 35 + f * 220, 210 + f * 45];
-}
-
-/** Meteorological Water Vapor palette: dry upper troughs = amber/bronze, moist jet/clouds = teal/cyan/white. */
-function colorizeWvPixel(v: number): [number, number, number] {
-  const t = clamp01(v / 255);
-  if (t < 0.24) {
-    const f = t / 0.24;
-    return [78 + f * 96, 38 + f * 58, 16 + f * 18];
-  }
-  if (t < 0.42) {
-    const f = (t - 0.24) / 0.18;
-    return [174 - f * 136, 96 + f * 32, 34 + f * 114];
-  }
-  if (t < 0.68) {
-    const f = (t - 0.42) / 0.26;
-    return [38 + f * 64, 128 + f * 82, 148 + f * 92];
-  }
-  const f = (t - 0.68) / 0.32;
-  return [102 + f * 153, 210 + f * 45, 240 + f * 15];
 }
 
 function pixels(source: ImageBitmap | OffscreenCanvas | null, size: number) {
@@ -770,31 +788,36 @@ export async function renderSatelliteTile(
       try {
         if (channel === "ir") {
           if (key === "mtg") {
-            const irImg = await loadImage(eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, time), signal);
-            sources.mtg = { day: pixels(irImg, size) };
+            const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t));
+            sources.mtg = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "iodc") {
-            const irImg = await loadImage(eumetsatUrl("msg_iodc:ir108", bbox, size, time), signal);
-            sources.iodc = { day: pixels(irImg, size) };
+            const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:ir108", bbox, size, t));
+            sources.iodc = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "himawari") {
-            const irImg = await himawariCanvas("B13/TBB", z, x, y, size, time, signal);
-            sources.himawari = { day: pixels(irImg, size) };
+            // NASA GIBS Himawari Band13 Clean IR matches GOES calibration seamlessly; fall back to JMA if needed.
+            let irPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "ir"), size);
+            if (!irPx) {
+              irPx = pixels(await himawariCanvas("B13/TBB", z, x, y, size, time, signal), size);
+            }
+            sources.himawari = { day: irPx };
           } else {
             sources[key] = {
               day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir"), size),
             };
           }
         } else if (channel === "wv") {
+          // WMO Standard Air Mass Water-Vapor RGB across ALL 5 geostationary satellites worldwide!
+          // Identical physical recipe (WV6.2 - WV7.3 / IR9.7 - IR10.8 / WV6.2) -> zero seam jumps & 100% global coverage.
           if (key === "mtg") {
-            // Verified live on EUMETView: msg_fes:wv062 serves 0° full disk 6.2 µm water vapor (15-min).
-            const wvTime = shiftIsoMinutes(time, 0, 15);
-            const wvImg = await loadImage(eumetsatUrl("msg_fes:wv062", bbox, size, wvTime), signal);
-            sources.mtg = { day: pixels(wvImg, size) };
+            const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_fes:rgb_airmass", bbox, size, t));
+            sources.mtg = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "iodc") {
-            const wvImg = await loadImage(eumetsatUrl("msg_iodc:wv062", bbox, size, time), signal);
-            sources.iodc = { day: pixels(wvImg, size) };
+            const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t));
+            sources.iodc = { day: pixels(await loadFirst(urls, signal), size) };
           } else if (key === "himawari") {
-            const wvImg = await himawariCanvas("B08/TBB", z, x, y, size, time, signal);
-            sources.himawari = { day: pixels(wvImg, size) };
+            sources.himawari = {
+              day: pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size),
+            };
           } else {
             sources[key] = {
               day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"), size),
@@ -966,16 +989,10 @@ export async function renderSatelliteTile(
           const day = source.day;
           pa = day[o + 3];
           if (pa === 0) continue;
-          if (key === "goesEast" || key === "goesWest") {
-            // GOES Air Mass RGB is already colour-coded.
-            pr = day[o];
-            pg = day[o + 1];
-            pb = day[o + 2];
-          } else {
-            const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
-            if (key === "himawari" && lum <= 3) continue;
-            [pr, pg, pb] = colorizeWvPixel(lum);
-          }
+          // Unified WMO Air Mass Water-Vapor RGB across all 5 geostationary satellites.
+          pr = day[o];
+          pg = day[o + 1];
+          pb = day[o + 2];
         } else if (key === "iodc" || key === "himawari") {
           const sinElevation =
             sinLat * Math.sin(declination[key]) +
@@ -1094,22 +1111,29 @@ async function emptyTileBuffer(): Promise<ArrayBuffer> {
 }
 
 /**
- * Renders one EUMETSAT Meteosat-12 (0°) real-time Dust RGB tile with a smooth radial limb
- * fade (68°→76° great-circle angle), eliminating the hard vertical disc cutoff and skipping
- * network requests completely for tiles outside the 78° disc.
+ * Multi-satellite real-time Observed Dust RGB (Meteosat-12 + Meteosat-9 + GOES-East + GOES-West)
+ * and Observed Fog / Low Cloud RGB (Meteosat-12 + Meteosat-9 IODC), composited with smooth 4°
+ * seam blending and radial limb fade (68°→76°), covering Americas/Atlantic/Europe/Africa/MENA/Asia.
  */
-export async function renderMtgProductTile(
+export async function renderMultiSatProductTile(
   url: string,
   signal: AbortSignal,
-  layer: "mtg_fd:rgb_dust" | "mtg_fd:rgb_fog",
+  product: "dust" | "fog",
 ): Promise<ArrayBuffer> {
   const match = url.match(/^(?:mtgdust|mtgfog):\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
-  if (!match) throw new Error("MTG_PRODUCT_URL");
+  if (!match) throw new Error("SAT_PRODUCT_URL");
   const z = Number(match[1]);
   const x = Number(match[2]);
   const y = Number(match[3]);
-  const time = new URLSearchParams(match[4]).get("time") ?? "";
-  if (!time) return emptyTileBuffer();
+  const query = new URLSearchParams(match[4]);
+  const legacyTime = query.get("time") ?? "";
+  const allowedKeys: SatKey[] =
+    product === "dust" ? ["goesWest", "goesEast", "mtg", "iodc"] : ["mtg", "iodc"];
+  const times: SatTimes = {};
+  allowedKeys.forEach((key) => {
+    const val = query.get(key) || (key === "mtg" ? legacyTime : "");
+    if (val) times[key] = val;
+  });
 
   const size = 512;
   const n = 2 ** z;
@@ -1127,83 +1151,128 @@ export async function renderMtgProductTile(
   const latN = latOf(0);
   const latS = latOf(size);
 
-  const minLonDist =
-    lonW <= 0 && lonE >= 0 ? 0 : Math.min(Math.abs(lonW), Math.abs(lonE));
-  const minLatDist =
-    latS <= 0 && latN >= 0 ? 0 : Math.min(Math.abs(latS), Math.abs(latN));
-  const minAngle =
-    Math.acos(
-      Math.max(
-        -1,
-        Math.min(1, Math.cos(minLatDist * DEG) * Math.cos(minLonDist * DEG)),
-      ),
-    ) / DEG;
-  if (minAngle >= 78) return emptyTileBuffer();
+  // Only fetch satellites whose disc actually intersects this tile.
+  const wanted = allowedKeys.filter((key) => {
+    if (!times[key]) return false;
+    const satLon = SATELLITES[key].lon;
+    const tileCenterLon = (lonW + lonE) / 2;
+    const halfSpan = (lonE - lonW) / 2;
+    const lonDist = Math.max(0, Math.abs(wrap(tileCenterLon - satLon)) - halfSpan);
+    const latDist = latS <= 0 && latN >= 0 ? 0 : Math.min(Math.abs(latS), Math.abs(latN));
+    const minAng = Math.acos(Math.max(-1, Math.min(1, Math.cos(latDist * DEG) * Math.cos(lonDist * DEG)))) / DEG;
+    return minAng < 78;
+  });
+  if (!wanted.length) return emptyTileBuffer();
 
-  let bitmap: ImageBitmap | null = null;
-  try {
-    bitmap = await loadImage(eumetsatUrl(layer, bbox, size, time), signal);
-  } catch (error) {
-    if ((error as Error)?.name === "AbortError") throw error;
-    return emptyTileBuffer();
-  }
-  if (!bitmap) return emptyTileBuffer();
-
-  const canvas = new OffscreenCanvas(size, size);
-  const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) {
-    bitmap.close();
-    return emptyTileBuffer();
-  }
-  ctx.drawImage(bitmap, 0, 0, size, size);
-  bitmap.close();
-
-  const maxLonDist = Math.max(Math.abs(lonW), Math.abs(lonE));
-  const maxLatDist = Math.max(Math.abs(latS), Math.abs(latN));
-  const maxAngle =
-    Math.acos(
-      Math.max(
-        -1,
-        Math.min(1, Math.cos(maxLatDist * DEG) * Math.cos(maxLonDist * DEG)),
-      ),
-    ) / DEG;
-
-  if (maxAngle > 68) {
-    const img = ctx.getImageData(0, 0, size, size);
-    const px = img.data;
-    const colCos = new Float32Array(size);
-    for (let col = 0; col < size; col += 1) {
-      const lon = wrap(lonW + ((lonE - lonW) * (col + 0.5)) / size);
-      colCos[col] = Math.cos(lon * DEG);
-    }
-    const DUST_FULL = 68;
-    const DUST_ZERO = 76;
-    for (let row = 0; row < size; row += 1) {
-      const cosLat = Math.cos(latOf(row + 0.5) * DEG);
-      for (let col = 0; col < size; col += 1) {
-        const o = (row * size + col) * 4;
-        if (px[o + 3] === 0) continue;
-        const c = cosLat * colCos[col];
-        const ang = Math.acos(c > 1 ? 1 : c < -1 ? -1 : c) / DEG;
-        if (ang <= DUST_FULL) continue;
-        if (ang >= DUST_ZERO) {
-          px[o + 3] = 0;
-        } else {
-          const fade = (DUST_ZERO - ang) / (DUST_ZERO - DUST_FULL);
-          px[o + 3] = Math.round(px[o + 3] * fade * fade);
+  const sources: Partial<Record<SatKey, Uint8ClampedArray | null>> = {};
+  await Promise.all(
+    wanted.map(async (key) => {
+      const time = times[key] as string;
+      try {
+        if (key === "mtg") {
+          const ly = product === "dust" ? "mtg_fd:rgb_dust" : "mtg_fd:rgb_fog";
+          const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
+          sources.mtg = pixels(await loadFirst(urls, signal), size);
+        } else if (key === "iodc") {
+          const ly = product === "dust" ? "msg_iodc:rgb_dust" : "msg_iodc:rgb_fog";
+          const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
+          sources.iodc = pixels(await loadFirst(urls, signal), size);
+        } else if (product === "dust" && (key === "goesEast" || key === "goesWest")) {
+          sources[key] = pixels(await gibsCanvas(key, z, x, y, size, time, signal, undefined, "dust"), size);
         }
+      } catch (error) {
+        if ((error as Error)?.name === "AbortError") throw error;
       }
+    }),
+  );
+
+  const loaded = wanted.filter((k) => !!sources[k]);
+  if (!loaded.length) return emptyTileBuffer();
+
+  const out = new OffscreenCanvas(size, size);
+  const outCtx = out.getContext("2d");
+  if (!outCtx) return emptyTileBuffer();
+  const img = outCtx.createImageData(size, size);
+  const data = img.data;
+
+  const colCos = new Float32Array(size * loaded.length);
+  const colSeam = new Float32Array(size * loaded.length);
+  const seamTmp = new Float32Array(ORDER.length);
+  const orderIdx = Object.fromEntries(ORDER.map((k, i) => [k, i])) as Record<SatKey, number>;
+
+  for (let col = 0; col < size; col += 1) {
+    const lon = wrap(lonW + ((lonE - lonW) * (col + 0.5)) / size);
+    seamWeights(lon, seamTmp);
+    for (let i = 0; i < loaded.length; i += 1) {
+      const k = loaded[i];
+      colCos[col * loaded.length + i] = Math.cos((lon - SATELLITES[k].lon) * DEG);
+      colSeam[col * loaded.length + i] = seamTmp[orderIdx[k]];
     }
-    ctx.putImageData(img, 0, 0);
   }
-  return await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer();
+
+  const DISC_FULL = 69;
+  const DISC_ZERO = 76;
+  const discFade = (ang: number) => {
+    if (ang <= DISC_FULL) return 1;
+    if (ang >= DISC_ZERO) return 0;
+    const f = (DISC_ZERO - ang) / (DISC_ZERO - DISC_FULL);
+    return f * f;
+  };
+
+  const weights = new Float32Array(loaded.length);
+  const angles = new Float32Array(loaded.length);
+
+  for (let row = 0; row < size; row += 1) {
+    const cosLat = Math.cos(latOf(row + 0.5) * DEG);
+    for (let col = 0; col < size; col += 1) {
+      let best = -1;
+      let total = 0;
+      for (let i = 0; i < loaded.length; i += 1) {
+        const c = cosLat * colCos[col * loaded.length + i];
+        const ang = Math.acos(c > 1 ? 1 : c < -1 ? -1 : c) / DEG;
+        angles[i] = ang;
+        if (ang < DISC_ZERO && (best < 0 || ang < angles[best])) best = i;
+        const w = colSeam[col * loaded.length + i] * discFade(ang);
+        weights[i] = w;
+        total += w;
+      }
+      if (best >= 0 && total < 0.999) {
+        weights[best] += (1 - total) * discFade(angles[best]);
+      }
+
+      const o = (row * size + col) * 4;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let aSum = 0;
+      for (let i = 0; i < loaded.length; i += 1) {
+        const w = weights[i];
+        if (w <= 0.001) continue;
+        const src = sources[loaded[i]] as Uint8ClampedArray;
+        const pa = src[o + 3];
+        if (pa === 0) continue;
+        const pw = w * (pa / 255);
+        r += src[o] * pw;
+        g += src[o + 1] * pw;
+        b += src[o + 2] * pw;
+        aSum += pw;
+      }
+      if (aSum <= 0.002) continue;
+      data[o] = r / aSum;
+      data[o + 1] = g / aSum;
+      data[o + 2] = b / aSum;
+      data[o + 3] = Math.min(1, aSum) * 255;
+    }
+  }
+  outCtx.putImageData(img, 0, 0);
+  return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
 }
 
 export const renderMtgDustTile = (url: string, signal: AbortSignal) =>
-  renderMtgProductTile(url, signal, "mtg_fd:rgb_dust");
+  renderMultiSatProductTile(url, signal, "dust");
 
 export const renderMtgFogTile = (url: string, signal: AbortSignal) =>
-  renderMtgProductTile(url, signal, "mtg_fd:rgb_fog");
+  renderMultiSatProductTile(url, signal, "fog");
 
 // ---------- off-main-thread worker pool ----------
 interface WorkerResponse {

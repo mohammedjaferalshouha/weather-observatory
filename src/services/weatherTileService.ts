@@ -92,8 +92,8 @@ export const precipitationLegend: MapLegend = {
   unitEn: 'Rain total, mm (6 hours)',
   bands: makeBands(
     [
-      'rgba(0, 0, 0, 0.078431375)', '#D9F99D', '#BEF264', '#84CC16', '#22C55E', '#15803D',
-      '#166534', '#FACC15', '#F59E0B', '#EA580C', '#DC2626', '#991B1B',
+      'rgba(0, 0, 0, 0.078431375)', '#D9F99D', '#BEF264', '#86EFAC', '#22C55E', '#16A34A',
+      '#84CC16', '#FACC15', '#F59E0B', '#EA580C', '#EF4444', '#DC2626',
       '#E11D48', '#C026D3', '#9333EA', '#E9D5FF', '#FFFFFF'
     ],
     [
@@ -232,13 +232,13 @@ export const satIrLegend: MapLegend = {
 
 export const satWvLegend: MapLegend = {
   kind: 'bands',
-  unitAr: 'بخار الماء في الطبقات المتوسطة والعليا (6.2 ميكرومتر)',
-  unitEn: 'Mid/upper tropospheric water vapor (6.2 µm)',
-  noteAr: 'البني والبرونزي = هواء جاف/أخاديد جافة، الأزرق والأبيض = تيارات رطبة وسحب عليا',
-  noteEn: 'Bronze/brown = dry air/subsidence; teal/blue/white = moist jets & high clouds',
+  unitAr: 'بخار الماء والكتل الهوائية (الأقمار الثابتة العالمية)',
+  unitEn: 'Water vapor & Air Mass RGB (5 global satellites)',
+  noteAr: 'الأحمر/البرتقالي = هواء جاف علوي وأخاديد نفاثة، الأخضر = كتل مدارية رطبة، الأزرق = كتل قطبية باردة، الأبيض = سحب عليا سميكة',
+  noteEn: 'Red/orange = dry upper jet troughs; olive-green = warm moist air; blue = cold polar air; white = thick high clouds',
   bands: makeBands(
-    ['#542B16', '#A45E28', '#24849C', '#6AD2F0', '#FFFFFF'],
-    ['جاف جدًا', 'جاف', 'متوسط', 'رطب', 'رطوبة عالية']
+    ['#B83227', '#4D7A3B', '#2C56A8', '#F8FAFC'],
+    ['هواء جاف علوي / Dry jet', 'كتلة مدارية / Warm moist', 'كتلة قطبية / Cold polar', 'سحب عليا / High cloud']
   )
 };
 
@@ -620,39 +620,43 @@ const dustLegend: MapLegend = {
   bands: makeBands(['#F25CD3', '#7A1426'], ['غبار مرصود / Observed dust', 'غيوم عالية سميكة / Thick high cloud'])
 };
 
-export function eumetsatDustRaster(imageTime?: string): WeatherRasterLayer {
+export function eumetsatDustRaster(times?: string | SatTimes): WeatherRasterLayer {
+  const ready = typeof times === 'string' ? !!times : !!times && Object.values(times).some(Boolean);
+  const validTime = typeof times === 'string' ? times : (times?.mtg ?? times?.iodc ?? times?.goesEast);
   return {
     legend: dustLegend,
-    attribution: '© EUMETSAT 2026 · Meteosat-12 (MTG) Dust RGB',
-    labelAr: 'رصد الغبار بالقمر الصناعي · Meteosat-12 · كل 10 دقائق',
-    labelEn: 'Observed dust (satellite) · Meteosat-12 · every 10 min',
+    attribution: '© EUMETSAT 2026 (Meteosat-12/9) · NOAA/NASA GIBS (GOES-East/West) Dust RGB',
+    labelAr: 'رصد الغبار بالقمر الصناعي · Meteosat-12/9 وGOES',
+    labelEn: 'Observed dust (satellite) · Meteosat-12/9 & GOES',
     maxZoom: 8,
-    noteAr: 'رصد حقيقي مباشر (يختلف عن طبقة توقع الغبار الرقمي): الوردي/الأرجواني القوي = غبار فعلي، الأحمر الغامق = غيوم عالية',
-    noteEn: 'Live satellite observation (distinct from numerical dust forecast): strong pink/magenta = dust, dark red = thick high cloud',
+    noteAr: 'رصد حيّ للغبار عبر 4 أقمار (الشرق الأوسط وأفريقيا وأوروبا وآسيا والأمريكتين): الوردي/الأرجواني = غبار، الأحمر الداكن = سحب عالية. للتغطية العالمية الكاملة مع القطبين اختر «توقع الغبار الصحراوي»',
+    noteEn: 'Live 4-satellite Dust RGB (MENA, Africa, Europe, Asia & Americas): pink/magenta = dust, dark red = high cloud. Use "Dust forecast" for full global & polar coverage',
     opacity: 0.72,
     supportsForecast: false,
     tileSize: 512,
-    tileUrl: imageTime ? mtgDustTileUrl(imageTime) : '',
+    tileUrl: ready ? mtgDustTileUrl(times as string | SatTimes) : '',
     timeKind: 'observation',
-    validTime: imageTime
+    validTime
   };
 }
 
-export function observedFogRaster(imageTime?: string): WeatherRasterLayer {
+export function observedFogRaster(times?: string | SatTimes): WeatherRasterLayer {
+  const ready = typeof times === 'string' ? !!times : !!(times?.mtg || times?.iodc);
+  const validTime = typeof times === 'string' ? times : (times?.mtg ?? times?.iodc);
   return {
     legend: observedFogLegend,
-    attribution: '© EUMETSAT 2026 · Meteosat-12 (MTG) Fog / Low Cloud RGB',
-    labelAr: 'رصد الضباب والسحب المنخفضة بالقمر الصناعي · Meteosat-12',
-    labelEn: 'Observed fog & low clouds (satellite) · Meteosat-12',
+    attribution: '© EUMETSAT 2026 · Meteosat-12 & Meteosat-9 Fog / Low Cloud RGB',
+    labelAr: 'رصد الضباب والسحب المنخفضة · Meteosat-12 وMeteosat-9',
+    labelEn: 'Observed fog & low clouds · Meteosat-12 & Meteosat-9',
     maxZoom: 8,
-    noteAr: 'رصد حقيقي للضباب والسحب المنخفضة كل 10 دقائق فوق الشرق الأوسط وأوروبا وأفريقيا',
-    noteEn: 'Live fog and low stratus satellite observation every 10 min over MENA, Europe & Africa',
+    noteAr: 'رصد حيّ للضباب والسحب المنخفضة فوق الشرق الأوسط وأفريقيا وأوروبا وغرب وآسيا الوسطى والهند. للتغطية العالمية الكاملة اختر «الضباب والرؤية»',
+    noteEn: 'Live fog & low stratus RGB over MENA, Africa, Europe, Central & South Asia. Use "Fog & visibility" for full global coverage',
     opacity: 0.72,
     supportsForecast: false,
     tileSize: 512,
-    tileUrl: imageTime ? mtgFogTileUrl(imageTime) : '',
+    tileUrl: ready ? mtgFogTileUrl(times as string | SatTimes) : '',
     timeKind: 'observation',
-    validTime: imageTime
+    validTime
   };
 }
 
@@ -722,13 +726,13 @@ export function satelliteRaster(times?: SatTimes, channel: SatChannel = 'geocolo
   }
   if (channel === 'wv') {
     return {
-      attribution: '© EUMETSAT 2026 (Meteosat WV 6.2 µm) · JMA Himawari-9 B08 · NOAA GOES Air Mass',
-      labelAr: 'أقمار صناعية · قناة بخار الماء (التيارات الرطبة والأخاديد)',
-      labelEn: 'Geostationary satellites · Water Vapor channel (6.2 µm)',
+      attribution: '© EUMETSAT 2026 (Meteosat-12/9 Air Mass) · JMA/NASA (Himawari-9) · NOAA/NASA (GOES-East/West)',
+      labelAr: 'أقمار صناعية · قناة بخار الماء والكتل الهوائية (عالمي)',
+      labelEn: 'Geostationary satellites · Global Water Vapor / Air Mass RGB',
       legend: satWvLegend,
-      maxZoom: 7,
-      noteAr: 'تكشف تيارات الرطوبة العلوية والأخاديد الجافة ومسار المنخفضات الجوية (حركة آخر ساعتين)',
-      noteEn: 'Reveals upper moisture plumes, dry troughs and storm dynamics (2-hour animation loop)',
+      maxZoom: 6,
+      noteAr: 'تغطية عالمية عبر الأقمار الخمسة بتدرّج موحّد يكشف الأخاديد الجافة والتيارات النفاثة والكتل القطبية والمدارية (حركة آخر ساعتين)',
+      noteEn: 'Unified 5-satellite global Air Mass Water-Vapor RGB showing dry jet troughs, polar/tropical air masses and high clouds (2-hour loop)',
       opacity: 0.84,
       supportsForecast: false,
       tileSize: 512,

@@ -316,6 +316,10 @@ export function gridFileForField(
     return frame.gridD ? { file: frame.gridD, actualModel: 'ecmwf' } : undefined;
   }
   if (slot === 'gridE') {
+    // Prefer full 0.25° (1440×721) gridE for ptype & fog (exact same source data at 4× higher pixel density).
+    if ((field === 'ptype' || field === 'fog') && model === 'blend' && frame.gridE) {
+      return { file: frame.gridE, actualModel: 'blend' };
+    }
     if (model === 'blend' && frame.blendE) return { file: frame.blendE, actualModel: 'blend' };
     if (model === 'gfs' && frame.gfsE) return { file: frame.gfsE, actualModel: 'gfs' };
     return frame.gridE ? { file: frame.gridE, actualModel: 'ecmwf' } : undefined;
