@@ -337,9 +337,21 @@ const MapLegendCard = ({
   const secondaryLabel = language === 'ar' ? legend.secondaryLabelAr : legend.secondaryLabelEn;
   const unit = language === 'ar' ? legend.unitAr : legend.unitEn;
   const legendNote = language === 'ar' ? legend.noteAr : legend.noteEn;
-  // On mobile phones, start collapsed so >80% of the live map stays unobscured.
+  // On mobile phones, start collapsed so >80% of the live map stays unobscured, and sync cleanly on viewport resize.
   const [compact, setCompact] = useState(() => isCompactMapViewport());
   const [collapsed, setCollapsed] = useState(() => isCompactMapViewport());
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)');
+    const syncViewport = () => {
+      const mobile = mq.matches;
+      setCompact(mobile);
+      setCollapsed(mobile);
+    };
+    mq.addEventListener('change', syncViewport);
+    return () => mq.removeEventListener('change', syncViewport);
+  }, []);
 
   useEffect(() => {
     if (forceCollapseTick && forceCollapseTick > 0) {
@@ -763,6 +775,14 @@ export default function WeatherMap({
   const [layersOpen, setLayersOpen] = useState(false);
   const [statusCollapsed, setStatusCollapsed] = useState(() => isCompactMapViewport());
   const [legendCollapseTick, setLegendCollapseTick] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 780px), (hover: none) and (pointer: coarse)');
+    const syncViewport = () => setStatusCollapsed(mq.matches);
+    mq.addEventListener('change', syncViewport);
+    return () => mq.removeEventListener('change', syncViewport);
+  }, []);
   const [overlaysHidden, setOverlaysHidden] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
