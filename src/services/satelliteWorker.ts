@@ -5,6 +5,7 @@
 import {
   renderMtgDustTile,
   renderMtgFogTile,
+  renderPolarMosaicTile,
   renderSatelliteTile,
   setGibsFallbacks,
 } from "./globalSatellite";
@@ -12,7 +13,7 @@ import {
 type WorkerRequest =
   | { type: "fallbacks"; fallbacks: Record<string, string[]> }
   | { type: "abort"; id: number }
-  | { type: "tile"; id: number; kind: "satmosaic" | "mtgdust" | "mtgfog"; url: string };
+  | { type: "tile"; id: number; kind: "satmosaic" | "mtgdust" | "mtgfog" | "polarmosaic"; url: string };
 
 interface WorkerGlobalLike {
   onmessage: ((event: MessageEvent<WorkerRequest>) => void) | null;
@@ -70,9 +71,11 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           ? await renderMtgDustTile(msg.url, ctrl.signal)
           : msg.kind === "mtgfog"
             ? await renderMtgFogTile(msg.url, ctrl.signal)
-            : await renderSatelliteTile(msg.url, ctrl.signal, (layer, time) => {
-                workerScope.postMessage({ type: "incomplete", layer, time });
-              });
+            : msg.kind === "polarmosaic"
+              ? await renderPolarMosaicTile(msg.url, ctrl.signal)
+              : await renderSatelliteTile(msg.url, ctrl.signal, (layer, time) => {
+                  workerScope.postMessage({ type: "incomplete", layer, time });
+                });
       if (ctrl.signal.aborted) return;
       if (data.byteLength > 120) putCached(cacheKey, data);
       workerScope.postMessage({ type: "result", id: msg.id, data }, [data]);

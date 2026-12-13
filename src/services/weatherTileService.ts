@@ -4,6 +4,7 @@ import { mtgTileUrl } from './mtgImagery';
 import {
   mtgDustTileUrl,
   mtgFogTileUrl,
+  polarTileUrl,
   satelliteTileUrl,
   type SatChannel,
   type SatTimes
@@ -144,7 +145,7 @@ export const ptypeLegend: MapLegend = {
   unitAr: 'نوع الهطول السطحي',
   unitEn: 'Precipitation type',
   bands: makeBands(
-    ['#22C55E', '#E0F2FE', '#F472B6', '#EF4444', '#A855F7'],
+    ['#22C55E', '#0EA5E9', '#F472B6', '#EF4444', '#A855F7'],
     ['مطر / Rain', 'ثلج / Snow', 'مطر وثلج / Mix', 'مطر متجمد / Freezing', 'برد وجليد / Ice']
   )
 };
@@ -244,11 +245,13 @@ export const satWvLegend: MapLegend = {
 
 export const observedFogLegend: MapLegend = {
   kind: 'bands',
-  unitAr: 'رصد الضباب والسحب المنخفضة بالقمر الصناعي',
-  unitEn: 'Observed fog & low cloud RGB (Meteosat-12/9)',
+  unitAr: 'رصد الضباب والسحب المنخفضة (عالمي)',
+  unitEn: 'Observed fog & global low visibility',
+  noteAr: 'فوق الشرق الأوسط وأفريقيا وأوروبا وغرب/جنوب آسيا من Meteosat-12/9، وباقي العالم من تحليل الضباب العالمي NOAA GFS',
+  noteEn: 'Meteosat-12/9 Fog RGB over MENA, Africa, Europe & W/S Asia, paired with global NOAA GFS fog & visibility outside the disc',
   bands: makeBands(
-    ['#4ECDC4', '#F7D060', '#C0392B'],
-    ['ضباب وسحب منخفضة / Fog', 'سحب متوسطة / Mid cloud', 'سحب عالية / High cloud']
+    ['#4ECDC4', '#FEF08A', '#F7D060', '#C0392B'],
+    ['ضباب القمر / Sat fog', 'ضباب عالمي (GFS) / Global fog', 'سحب متوسطة / Mid cloud', 'سحب عالية / High cloud']
   )
 };
 
@@ -568,9 +571,11 @@ export const uvLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'مؤشر الأشعة فوق البنفسجية (ساعي)',
   unitEn: 'Hourly UV index',
+  noteAr: 'الأزرق الداكن يُظهر نصف الكرة الليلي (مؤشر الأشعة = 0)',
+  noteEn: 'Dark navy indicates the nighttime hemisphere (UV index = 0)',
   bands: makeBands(
-    ['#2E7D14', '#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
-    ['< 1', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
+    ['#0B1528', '#2E7D14', '#4EB400', '#A0CE00', '#F7E400', '#F8B600', '#F88700', '#F85900', '#E82C0E', '#D8001D', '#FF0099', '#B54CFF', '#998CFF', '#D58CBC', '#EAA8D3', '#F4C8E5'],
+    ['ليل (0) / Night (0)', '< 1', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '> 13']
   )
 };
 
@@ -578,9 +583,11 @@ export const globalDustLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'توقع الغبار الصحراوي (AOD 550 نانومتر)',
   unitEn: 'Mineral dust forecast (AOD 550 nm)',
+  noteAr: 'الأزرق الباهت الخفيف يعني هواءً صافيًا خاليًا من الغبار الصحراوي (AOD < 0.05)',
+  noteEn: 'Pale blue tint indicates clean dust-free air (AOD < 0.05)',
   bands: makeBands(
-    ['#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
-    ['0.1', '0.2', '0.35', '0.6', '1.0', '1.8', '3.0+']
+    ['#CDE4F5', '#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
+    ['هواء صافٍ / Clean air', '0.1', '0.2', '0.35', '0.6', '1.0', '1.8', '3.0+']
   )
 };
 
@@ -645,12 +652,12 @@ export function observedFogRaster(times?: string | SatTimes): WeatherRasterLayer
   const validTime = typeof times === 'string' ? times : (times?.mtg ?? times?.iodc);
   return {
     legend: observedFogLegend,
-    attribution: '© EUMETSAT 2026 · Meteosat-12 & Meteosat-9 Fog / Low Cloud RGB',
-    labelAr: 'رصد الضباب والسحب المنخفضة · Meteosat-12 وMeteosat-9',
-    labelEn: 'Observed fog & low clouds · Meteosat-12 & Meteosat-9',
+    attribution: '© EUMETSAT 2026 (Meteosat-12/9 Fog RGB) · NOAA GFS Global Visibility',
+    labelAr: 'رصد الضباب والسحب المنخفضة · Meteosat-12/9 + تغطية عالمية',
+    labelEn: 'Observed fog & low clouds · Meteosat-12/9 + global coverage',
     maxZoom: 8,
-    noteAr: 'رصد حيّ للضباب والسحب المنخفضة فوق الشرق الأوسط وأفريقيا وأوروبا وغربي ووسط وجنوب آسيا. للتغطية العالمية الكاملة اختر «الضباب والرؤية»',
-    noteEn: 'Live fog & low stratus RGB over MENA, Africa, Europe, Western, Central & South Asia. Use "Fog & visibility" for full global coverage',
+    noteAr: 'رصد حيّ للضباب والسحب المنخفضة عبر Meteosat-12/9 فوق الشرق الأوسط وأفريقيا وأوروبا وغرب/جنوب آسيا، وتكملة عالمية لتحليل الضباب (NOAA GFS) فوق شرق آسيا وأستراليا والمحيط الهادئ والأمريكتين',
+    noteEn: 'Live Meteosat-12/9 Fog RGB over MENA, Africa, Europe & W/S Asia, seamlessly extended with global NOAA GFS fog/visibility across East Asia, Australia, Pacific & Americas',
     opacity: 0.72,
     supportsForecast: false,
     tileSize: 512,
@@ -688,18 +695,16 @@ export async function latestPolarDate(): Promise<string> {
 
 export function polarSatelliteRaster(dateStr?: string): WeatherRasterLayer {
   return {
-    attribution: 'NASA GIBS · VIIRS NOAA-20 Corrected Reflectance (daily)',
-    labelAr: 'ناسا · القمر القطبي VIIRS NOAA-20 (يغطي القطبين · يومي)',
-    labelEn: 'NASA · VIIRS NOAA-20 polar satellite (covers poles · daily)',
+    attribution: 'NASA GIBS · VIIRS NOAA-20/21 TrueColor + Band I5 Night Thermal IR',
+    labelAr: 'ناسا · الأقمار القطبية المدمجة VIIRS NOAA-20 وNOAA-21 + أشعة تحت حمراء لليل القطبي',
+    labelEn: 'NASA · Multi-satellite VIIRS NOAA-20/21 + Polar Night Thermal IR',
     maxZoom: 8,
-    noteAr: 'صور مرئية يومية من القمر القطبي لتغطية القطبين الشمالي والجنوبي (خارج مدى الأقمار الثابتة)',
-    noteEn: 'Daily visible imagery from polar-orbiting NOAA-20 covering the Arctic and Antarctic poles',
-    opacity: 0.85,
+    noteAr: 'دمج يومي بلا فجوات بين قمري NOAA-20 وNOAA-21 (مرئي بالنهار + أشعة تحت حمراء حرارية تغطي الليل القطبي بالكامل)',
+    noteEn: 'Gap-free daily mosaic combining NOAA-20 & NOAA-21 visible orbits with 375 m thermal IR for full Polar Night coverage',
+    opacity: 0.88,
     supportsForecast: false,
     tileSize: 256,
-    tileUrl: dateStr
-      ? `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${dateStr}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`
-      : '',
+    tileUrl: dateStr ? polarTileUrl(dateStr) : '',
     timeKind: 'daily',
     validTime: dateStr ? `${dateStr}T12:00:00Z` : undefined
   };

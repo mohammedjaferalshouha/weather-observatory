@@ -478,14 +478,20 @@ const MapLegendCard = ({
 
 // Just inside ±180°: MapLibre 5 throws on setMaxBounds with exactly ±180.
 const WORLD_BOUNDS: [[number, number], [number, number]] = [[-179.99, -84.9], [179.99, 84.9]];
+const MAX_MERCATOR_LAT = 85.051129;
+const DEG_TO_RAD = Math.PI / 180;
 let globeActive = false;
 /**
  * Exact closed-form perspective inverse for MapLibre GL 5 Globe projection:
- * returns the zoom level whose projected 3D sphere diameter equals `diameterFraction * min(w, h)`.
+ * returns the zoom level at `latDeg` whose projected 3D sphere diameter equals
+ * `diameterFraction * min(w, h)`. Including `cos(lat)` matches MapLibre GL 5's
+ * pan handler (`Δz = log2(cos(newLat)/cos(oldLat))`) identically so panning toward
+ * either pole keeps sphere size constant with ZERO unintended auto-zoom.
  */
 function globeZoomForDiameter(
-  map: { getContainer: () => HTMLElement } | null | undefined,
-  diameterFraction: number
+  map: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null | undefined,
+  diameterFraction: number,
+  latDeg = 0
 ): number {
   const box = map?.getContainer();
   const w = box?.clientWidth || 800;
@@ -494,26 +500,40 @@ function globeZoomForDiameter(
   const cam = 1.5 * h;
   const u = (0.5 * diameterFraction * side) / cam;
   const e = cam * u * (u + Math.sqrt(1 + u * u));
-  // Reference latitude 23° (cos ≈ 0.92) keeps globe ~74–86% of viewport across all latitudes.
-  const z = Math.log2((2 * Math.PI * e * 0.92) / 512);
-  return Number(Math.min(3, Math.max(0.55, z)).toFixed(3));
+  const clampedLat = Math.min(MAX_MERCATOR_LAT, Math.abs(latDeg));
+  const cosLat = Math.cos(clampedLat * DEG_TO_RAD);
+  const z = Math.log2((2 * Math.PI * e * cosLat) / 512);
+  return Number(Math.min(3, Math.max(-3.5, z)).toFixed(3));
 }
-function globeFitZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
-  return globeZoomForDiameter(map, 0.84);
+function globeFitZoom(
+  map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null,
+  latDeg?: number
+) {
+  return globeZoomForDiameter(map, 0.84, latDeg ?? map?.getCenter?.().lat ?? 23);
 }
-function globeMinZoom(map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null) {
-  return globeZoomForDiameter(map, 0.76);
+function globeMinZoom(
+  map?: { getContainer: () => HTMLElement; getCenter?: () => { lat: number } } | null,
+  latDeg = 0
+) {
+  return globeZoomForDiameter(map, 0.76, latDeg);
 }
 function applyGlobeZoomConstraint(map: MapLibreMap) {
-  const minZ = globeMinZoom(map);
-  map.setMinZoom(minZ);
-  // Workaround for MapLibre GL 5 InterpolatedTransform bug where setMinZoom is not forwarded to
-  // VerticalPerspectiveTransform.defaultConstrain: enforce exact minZ via public setTransformConstrain.
-  map.setTransformConstrain((lngLat, zoom) => ({
-    center: lngLat,
-    zoom: Math.max(minZ, Math.min(map.getMaxZoom(), zoom))
-  }));
-  return minZ;
+  const eqMinZ = globeMinZoom(map, 0);
+  // Enforce the exact latitude-compensated visual diameter (`eqMinZ + log2(cos(lat))`)
+  // first, then lower internal minZoom so polar panning to ±85° and zoom-out ('−') never lock.
+  map.setTransformConstrain((lngLat, zoom) => {
+    const clampedLat = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lngLat.lat));
+    const latMinZ = eqMinZ + Math.log2(Math.cos(clampedLat * DEG_TO_RAD));
+    const safeCenter = clampedLat === lngLat.lat
+      ? lngLat
+      : new (lngLat.constructor as new (lng: number, lat: number) => typeof lngLat)(lngLat.lng, clampedLat);
+    return {
+      center: safeCenter,
+      zoom: Math.max(latMinZ, Math.min(map.getMaxZoom(), zoom))
+    };
+  });
+  map.setMinZoom(-2);
+  return globeMinZoom(map, map.getCenter().lat);
 }
 function fitWorldZoom(map: { getContainer: () => HTMLElement; setMinZoom: (zoom: number) => unknown }) {
   if (globeActive) return;
@@ -642,6 +662,7 @@ export default function WeatherMap({
   const shellRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const weatherFieldShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
+  const observedFogShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
@@ -1315,6 +1336,9 @@ export default function WeatherMap({
           }
 
           const labelBefore = firstBaseLabelLayer(map);
+          const observedFogShader = new GlobalFieldShaderLayer({
+            id: 'observed-fog-global-shader'
+          });
           const fieldShader = new GlobalFieldShaderLayer({
             id: 'weather-field-shader',
             onFailed: () => setShaderFailed(true)
@@ -1323,8 +1347,10 @@ export default function WeatherMap({
             id: 'lightning-cape-shader',
             onFailed: () => setShaderFailed(true)
           });
+          observedFogShaderRef.current = observedFogShader;
           weatherFieldShaderRef.current = fieldShader;
           lightningCapeShaderRef.current = capeShader;
+          map.addLayer(observedFogShader, labelBefore);
           map.addLayer(fieldShader, labelBefore);
           map.addLayer(capeShader, labelBefore);
 
@@ -1691,6 +1717,7 @@ export default function WeatherMap({
       resizeObserver?.disconnect();
       windParticlesRef.current?.destroy();
       windParticlesRef.current = null;
+      observedFogShaderRef.current = null;
       weatherFieldShaderRef.current = null;
       lightningCapeShaderRef.current = null;
       map?.remove();
@@ -1962,9 +1989,42 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalGridFile, mapReady, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
 
-  // Global forecast manifest (loaded whenever any field, radar, satellite, or lightning is active).
+  // Global NOAA GFS Fog/Visibility underlay whenever Observed Fog is enabled so East Asia,
+  // Australia, Pacific, Americas & poles seamlessly show global fog outside Meteosat-12/9's disc.
   useEffect(() => {
-    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !radarEnabled) return;
+    const fogShader = observedFogShaderRef.current;
+    if (!mapReady || !fogShader) return;
+    if (!observedFogEnabled || shaderFailed || !cloudManifest) {
+      fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+      return;
+    }
+    const nowFrame = cloudFrameFor(cloudManifest, 0);
+    const fogGrid = gridFileForField(nowFrame, 'fog', 'ecmwf');
+    if (!fogGrid?.file) {
+      fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+      return;
+    }
+    const imageKey = `${cloudManifest.run}:${fogGrid.file}`;
+    const opacity = radarEnabled ? 0.45 : 0.78;
+    const cached = getCachedGlobalGridImage(cloudManifest, fogGrid.file);
+    let cancelled = false;
+    if (cached) {
+      fogShader.setState({ field: 'fog', image: cached, imageKey, opacity });
+    } else {
+      loadGlobalGridImage(cloudManifest, fogGrid.file)
+        .then((image) => {
+          if (!cancelled) fogShader.setState({ field: 'fog', image, imageKey, opacity });
+        })
+        .catch(() => {
+          if (!cancelled) fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+        });
+    }
+    return () => { cancelled = true; };
+  }, [cloudManifest, mapReady, observedFogEnabled, radarEnabled, shaderFailed]);
+
+  // Global forecast manifest (loaded whenever any field, radar, satellite, observed fog, or lightning is active).
+  useEffect(() => {
+    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !radarEnabled && !observedFogEnabled) return;
     let cancelled = false;
     const load = () => {
       if (document.visibilityState === 'hidden') return;
@@ -1981,7 +2041,7 @@ export default function WeatherMap({
     load();
     const timer = window.setInterval(load, 15 * 60 * 1000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [field, lightningEnabled, radarEnabled, satelliteEnabled]);
+  }, [field, lightningEnabled, observedFogEnabled, radarEnabled, satelliteEnabled]);
 
   // Fetch static global radar coverage polygons (0 RainViewer requests).
   useEffect(() => {
@@ -2120,7 +2180,7 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map));
-    ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-layer'].forEach((id) => {
+    ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'].forEach((id) => {
       if (map.getLayer(id)) map.moveLayer(id, layerId);
     });
   }, [gridField, mapReady, outsideRaster, satelliteEnabled]);
@@ -2159,9 +2219,11 @@ export default function WeatherMap({
       const b = map.getBounds();
       const z = map.getZoom();
       const bounds = projection === 'globe' && z < 2.6
-        ? { west: -180, east: 180, south: -75, north: 75 }
+        ? { west: -180, east: 180, south: -83, north: 83 }
         : { west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() };
-      windSource?.setData(buildAdaptiveWindArrows(decodedWindGrid.grid, bounds, z));
+      windSource?.setData(
+        buildAdaptiveWindArrows(decodedWindGrid.grid, bounds, z, field === 'jet250' ? 35 : 0)
+      );
     } else if (activeLegacyWind) {
       windSource?.setData({
         type: 'FeatureCollection',
@@ -2435,7 +2497,8 @@ export default function WeatherMap({
     globeActive = projection === 'globe';
     if (projection === 'globe') {
       map.setMaxBounds(null);
-      const fit = globeFitZoom(map);
+      const targetLat = shouldFly ? location.lat : map.getCenter().lat;
+      const fit = globeFitZoom(map, targetLat);
       applyGlobeZoomConstraint(map);
       if (shouldFly) {
         map.flyTo({
@@ -2746,7 +2809,7 @@ export default function WeatherMap({
       radarEnabled ? 0.45 : undefined
     );
 
-    const orderedUnder = ['polar-satellite-layer', 'satellite-world-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-layer'];
+    const orderedUnder = ['polar-satellite-layer', 'satellite-world-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'];
     const fieldTop = beforeFieldAnchor();
     orderedUnder.forEach((id) => {
       if (map.getLayer(id) && fieldTop && id !== fieldTop) {

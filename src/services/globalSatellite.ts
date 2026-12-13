@@ -377,6 +377,10 @@ export const mtgFogTileUrl = (times: string | SatTimes) => {
   return `mtgfog://{z}/{x}/{y}?${fogKeys.map((key) => `${key}=${encodeURIComponent(times[key] ?? "")}`).join("&")}`;
 };
 
+/** Multi-satellite Polar Mosaic tile URL (VIIRS NOAA-20 + NOAA-21 + Polar Night Thermal IR). */
+export const polarTileUrl = (dateStr: string) =>
+  `polarmosaic://{z}/{x}/{y}?date=${encodeURIComponent(dateStr)}`;
+
 // ---------- geometry ----------
 /** Great-circle angle (°) between a point and the sub-satellite point (on the equator). */
 const viewAngle = (cosLat: number, lon: number, satLon: number) =>
@@ -1391,6 +1395,210 @@ export const renderMtgDustTile = (url: string, signal: AbortSignal) =>
 export const renderMtgFogTile = (url: string, signal: AbortSignal) =>
   renderMultiSatProductTile(url, signal, "fog");
 
+const polarGibsUrl = (
+  layer: string,
+  dateStr: string,
+  z: number,
+  x: number,
+  y: number,
+  ext: "jpg" | "png",
+) =>
+  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${dateStr}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.${ext}`;
+
+function shiftDateDays(dateStr: string, deltaDays: number): string {
+  const ms = Date.parse(`${dateStr}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return dateStr;
+  return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+}
+
+/** True when a JPEG TrueColor polar pixel is missing orbital swath / Polar Night black (not dark blue ocean). */
+const isPolarVoidPixel = (r: number, g: number, b: number) =>
+  r <= 14 && g <= 14 && b <= 14 && b - r <= 8;
+
+/**
+ * Multi-satellite gap-free Polar Orbiting mosaic (`polarmosaic://`):
+ *   1. VIIRS NOAA-20 TrueColor (`date`)
+ *   2. VIIRS NOAA-21 TrueColor (`date`) — fills NOAA-20 missing orbital swath gaps
+ *   3. VIIRS NOAA-20 TrueColor (`date - 1d`) — fills uncompleted same-day descending swaths
+ *   4. VIIRS NOAA-20 / NOAA-21 Brightness Temp BandI5 Night (375 m thermal IR) — fills
+ *      100% of the winter Polar Night hemisphere in crisp GeoColour-night silver-white clouds
+ *      over deep dark-navy night Earth!
+ */
+export async function renderPolarMosaicTile(
+  url: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> {
+  const match = url.match(/^polarmosaic:\/\/(\d+)\/(\d+)\/(\d+)\?(.*)$/);
+  if (!match) throw new Error("POLAR_URL");
+  const z = Number(match[1]);
+  const x = Number(match[2]);
+  const y = Number(match[3]);
+  const dateStr = new URLSearchParams(match[4]).get("date") ?? "";
+  if (!dateStr) return emptyTileBuffer();
+
+  const size = 256;
+  const prevDate = shiftDateDays(dateStr, -1);
+
+  const loadPx = async (
+    layer: string,
+    d: string,
+    ext: "jpg" | "png",
+  ): Promise<Uint8ClampedArray | null> => {
+    try {
+      const img = await loadImage(polarGibsUrl(layer, d, z, x, y, ext), signal);
+      return pixels(img, size);
+    } catch (error) {
+      if ((error as Error)?.name === "AbortError") throw error;
+      return null;
+    }
+  };
+
+  let base = await loadPx("VIIRS_NOAA20_CorrectedReflectance_TrueColor", dateStr, "jpg");
+  if (!base) {
+    base = await loadPx("VIIRS_NOAA21_CorrectedReflectance_TrueColor", dateStr, "jpg");
+  }
+  if (!base) {
+    base = await loadPx("VIIRS_NOAA20_CorrectedReflectance_TrueColor", prevDate, "jpg");
+  }
+
+  const totalPx = size * size;
+  const out = new OffscreenCanvas(size, size);
+  const outCtx = out.getContext("2d");
+  if (!outCtx) return emptyTileBuffer();
+  const imgData = outCtx.createImageData(size, size);
+  const dst = imgData.data;
+
+  // Mask of pixels that still need replacement (1 = void/black, 0 = filled with valid imagery).
+  const voidMask = new Uint8Array(totalPx);
+  let voidCount = 0;
+
+  if (base) {
+    for (let i = 0; i < totalPx; i += 1) {
+      const o = i * 4;
+      const r = base[o];
+      const g = base[o + 1];
+      const b = base[o + 2];
+      if (base[o + 3] < 200 || isPolarVoidPixel(r, g, b)) {
+        voidMask[i] = 1;
+        voidCount += 1;
+      } else {
+        dst[o] = r;
+        dst[o + 1] = g;
+        dst[o + 2] = b;
+        dst[o + 3] = 255;
+      }
+    }
+  } else {
+    voidMask.fill(1);
+    voidCount = totalPx;
+  }
+
+  // Dilate void mask by 1 pixel into dark JPEG edge ringing adjacent to pure-black voids
+  // so swath edges and the Arctic polar night terminator never show a 1-px black outline.
+  const dilateVoidEdges = (src: Uint8ClampedArray | null) => {
+    if (!src || voidCount === 0 || voidCount === totalPx) return;
+    const expand: number[] = [];
+    for (let row = 0; row < size; row += 1) {
+      for (let col = 0; col < size; col += 1) {
+        const i = row * size + col;
+        if (voidMask[i]) continue;
+        const o = i * 4;
+        if (src[o] > 42 || src[o + 1] > 42 || src[o + 2] > 50) continue;
+        const hasVoidNeighbor =
+          (col > 0 && voidMask[i - 1]) ||
+          (col + 1 < size && voidMask[i + 1]) ||
+          (row > 0 && voidMask[i - size]) ||
+          (row + 1 < size && voidMask[i + size]);
+        if (hasVoidNeighbor) expand.push(i);
+      }
+    }
+    for (let k = 0; k < expand.length; k += 1) {
+      voidMask[expand[k]] = 1;
+      voidCount += 1;
+    }
+  };
+  dilateVoidEdges(base);
+
+  const fillFromTrueColor = (src: Uint8ClampedArray | null) => {
+    if (!src || voidCount === 0) return;
+    for (let i = 0; i < totalPx; i += 1) {
+      if (!voidMask[i]) continue;
+      const o = i * 4;
+      const r = src[o];
+      const g = src[o + 1];
+      const b = src[o + 2];
+      if (src[o + 3] < 200 || isPolarVoidPixel(r, g, b)) continue;
+      dst[o] = r;
+      dst[o + 1] = g;
+      dst[o + 2] = b;
+      dst[o + 3] = 255;
+      voidMask[i] = 0;
+      voidCount -= 1;
+    }
+  };
+
+  // Layer 2: NOAA-21 TrueColor (same day, offset orbit fills NOAA-20 swath triangles).
+  if (voidCount > 0) {
+    const n21 = await loadPx("VIIRS_NOAA21_CorrectedReflectance_TrueColor", dateStr, "jpg");
+    fillFromTrueColor(n21);
+  }
+
+  // Layer 3: Completed previous-day NOAA-20 TrueColor (fills any uncompleted late-day pass near 180°).
+  if (voidCount > 0) {
+    const prevN20 = await loadPx("VIIRS_NOAA20_CorrectedReflectance_TrueColor", prevDate, "jpg");
+    fillFromTrueColor(prevN20);
+  }
+
+  // Layer 4: Polar Night 375 m Thermal IR (Band I5 Night) — converts NASA's thermal palette
+  // (warm cream/peach surface -> cold violet/indigo clouds) into GeoColour-night styling.
+  if (voidCount > 0) {
+    const [ir20, ir21] = await Promise.all([
+      loadPx("VIIRS_NOAA20_Brightness_Temp_BandI5_Night", dateStr, "png"),
+      loadPx("VIIRS_NOAA21_Brightness_Temp_BandI5_Night", dateStr, "png"),
+    ]);
+    let irPrev: Uint8ClampedArray | null = null;
+    const applyNightIr = (ir: Uint8ClampedArray | null) => {
+      if (!ir || voidCount === 0) return;
+      for (let i = 0; i < totalPx; i += 1) {
+        if (!voidMask[i]) continue;
+        const o = i * 4;
+        if (ir[o + 3] < 120) continue;
+        // NASA GIBS BandI5_Night: warm surface/ocean = bright peach (~215), cold clouds = deep indigo (~85).
+        const warmth = 0.48 * ir[o] + 0.42 * ir[o + 1] + 0.10 * ir[o + 2];
+        const cold = clamp01((198 - warmth) / 108);
+        const cloud = Math.pow(cold, 1.32);
+        dst[o] = Math.round(14 + (226 - 14) * cloud);
+        dst[o + 1] = Math.round(22 + (232 - 22) * cloud);
+        dst[o + 2] = Math.round(38 + (244 - 38) * cloud);
+        dst[o + 3] = 255;
+        voidMask[i] = 0;
+        voidCount -= 1;
+      }
+    };
+    applyNightIr(ir20);
+    if (voidCount > 0) applyNightIr(ir21);
+    if (voidCount > 0) {
+      irPrev = await loadPx("VIIRS_NOAA20_Brightness_Temp_BandI5_Night", prevDate, "png");
+      applyNightIr(irPrev);
+    }
+  }
+
+  // Any extreme-pole residual pixel gets dark-navy night fill so zero pure-black hole ever renders.
+  if (voidCount > 0) {
+    for (let i = 0; i < totalPx; i += 1) {
+      if (!voidMask[i]) continue;
+      const o = i * 4;
+      dst[o] = 14;
+      dst[o + 1] = 22;
+      dst[o + 2] = 38;
+      dst[o + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(imgData, 0, 0);
+  return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
+}
+
 // ---------- off-main-thread worker pool ----------
 interface WorkerResponse {
   type: "result" | "error" | "incomplete";
@@ -1473,7 +1681,7 @@ function getWorkerPool(): Worker[] | null {
 }
 
 function dispatchWorkerTile(
-  kind: "satmosaic" | "mtgdust" | "mtgfog",
+  kind: "satmosaic" | "mtgdust" | "mtgfog" | "polarmosaic",
   url: string,
   signal: AbortSignal,
 ): Promise<ArrayBuffer> {
@@ -1483,7 +1691,9 @@ function dispatchWorkerTile(
       ? renderMtgDustTile(url, signal)
       : kind === "mtgfog"
         ? renderMtgFogTile(url, signal)
-        : renderSatelliteTile(url, signal);
+        : kind === "polarmosaic"
+          ? renderPolarMosaicTile(url, signal)
+          : renderSatelliteTile(url, signal);
   }
   if (signal.aborted) {
     return Promise.reject(new DOMException("Aborted", "AbortError"));
@@ -1532,6 +1742,9 @@ export function registerSatelliteProtocol(maplibre: {
   }));
   maplibre.addProtocol("mtgfog", async (params, abort) => ({
     data: await dispatchWorkerTile("mtgfog", params.url, abort.signal),
+  }));
+  maplibre.addProtocol("polarmosaic", async (params, abort) => ({
+    data: await dispatchWorkerTile("polarmosaic", params.url, abort.signal),
   }));
 }
 

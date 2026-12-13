@@ -187,18 +187,20 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 5000.0, rgba: [130, 0, 155, 235] }
   ],
   dust: [
-    { value: 0.04, rgba: hex('#F6E2B3', 0) },
-    { value: 0.08, rgba: hex('#F6E2B3', 105) },
-    { value: 0.16, rgba: hex('#F3C876', 175) },
-    { value: 0.32, rgba: hex('#E89B3C', 215) },
-    { value: 0.60, rgba: hex('#D46622', 235) },
-    { value: 1.05, rgba: hex('#B52F1E', 245) },
+    { value: 0.0, rgba: [205, 228, 245, 58] },
+    { value: 0.04, rgba: hex('#E4ECF2', 66) },
+    { value: 0.08, rgba: hex('#F6E2B3', 125) },
+    { value: 0.16, rgba: hex('#F3C876', 180) },
+    { value: 0.32, rgba: hex('#E89B3C', 218) },
+    { value: 0.60, rgba: hex('#D46622', 238) },
+    { value: 1.05, rgba: hex('#B52F1E', 246) },
     { value: 1.85, rgba: hex('#821445', 252) },
     { value: 3.40, rgba: hex('#4A0838', 255) }
   ],
   uv: [
-    { value: 0.0, rgba: hex('#4EB400', 0) },
-    { value: 0.15, rgba: hex('#4EB400', 105) },
+    { value: 0.0, rgba: hex('#0B1528', 112) },
+    { value: 0.04, rgba: hex('#162B4D', 96) },
+    { value: 0.16, rgba: hex('#4EB400', 145) },
     { value: 1.0, rgba: hex('#4EB400', 225) },
     { value: 2.0, rgba: hex('#A0CE00', 245) },
     { value: 3.0, rgba: hex('#F7E400', 255) },
@@ -262,7 +264,7 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
   ptype: [
     { value: 0.0, rgba: [0, 0, 0, 0] },
     { value: 1.0, rgba: hex('#22C55E', 235) },
-    { value: 2.0, rgba: hex('#E0F2FE', 245) },
+    { value: 2.0, rgba: hex('#0EA5E9', 245) },
     { value: 3.0, rgba: hex('#F472B6', 245) },
     { value: 4.0, rgba: hex('#EF4444', 250) },
     { value: 5.0, rgba: hex('#A855F7', 250) }
@@ -393,8 +395,8 @@ function buildMesh(): MeshGeometry {
   const nx = 128;
   const ny = 64;
   const cols = nx + 1;
-  const northLats = [86.5, 88.2, 89.5, 89.98];
-  const southLats = [-86.5, -88.2, -89.5, -89.98];
+  const northLats = [86.5, 88.2, 89.5, 89.999];
+  const southLats = [-86.5, -88.2, -89.5, -89.999];
 
   const mainRows = ny + 1;
   const totalRows = mainRows + northLats.length + southLats.length;
@@ -564,60 +566,125 @@ float catmullRom(float p0, float p1, float p2, float p3, float t) {
   );
 }
 
+void sampleCategoricalLevel(
+  float fx,
+  float fy,
+  float lonStep,
+  out vec3 outRgb,
+  out float outAlpha,
+  out float outW
+) {
+  float fxS = fx / lonStep;
+  float j0 = floor(fxS);
+  float i0 = floor(fy);
+  float tx = fxS - j0;
+  float ty = fy - i0;
+  float tx2 = tx * tx;
+  float tx3 = tx2 * tx;
+  float ty2 = ty * ty;
+  float ty3 = ty2 * ty;
+  float omx = 1.0 - tx;
+  float omy = 1.0 - ty;
+
+  float wx0 = (omx * omx * omx) / 6.0;
+  float wx1 = (3.0 * tx3 - 6.0 * tx2 + 4.0) / 6.0;
+  float wx2 = (-3.0 * tx3 + 3.0 * tx2 + 3.0 * tx + 1.0) / 6.0;
+  float wx3 = tx3 / 6.0;
+
+  float wy0 = (omy * omy * omy) / 6.0;
+  float wy1 = (3.0 * ty3 - 6.0 * ty2 + 4.0) / 6.0;
+  float wy2 = (-3.0 * ty3 + 3.0 * ty2 + 3.0 * ty + 1.0) / 6.0;
+  float wy3 = ty3 / 6.0;
+
+  outRgb = vec3(0.0);
+  outAlpha = 0.0;
+  outW = 0.0;
+
+  for (int ry = 0; ry < 4; ry += 1) {
+    float wy = (ry == 0) ? wy0 : (ry == 1) ? wy1 : (ry == 2) ? wy2 : wy3;
+    float rowIdx = i0 + float(ry - 1);
+    for (int rx = 0; rx < 4; rx += 1) {
+      float wx = (rx == 0) ? wx0 : (rx == 1) ? wx1 : (rx == 2) ? wx2 : wx3;
+      float w = wx * wy;
+      float cat = floor(sampleCh((j0 + float(rx - 1)) * lonStep, rowIdx) * 255.0 / 40.0 + 0.5);
+      if (cat >= 0.5) {
+        vec4 colTap = SAMPLE_TEX(u_lut, vec2((cat * 40.0 + 0.5) / 256.0, 0.5));
+        outRgb += colTap.rgb * w;
+        outAlpha += colTap.a * w;
+        outW += w;
+      }
+    }
+  }
+}
+
 void main() {
   if (u_globe_clip > 0.5 && v_clip_dist < -0.002) {
     discard;
   }
 
   float fx = v_merc.x * u_tex_size.x;
-  float mercY = clamp(PI * (1.0 - 2.0 * v_merc.y), -9.0, 9.0);
+  float mercY = clamp(PI * (1.0 - 2.0 * v_merc.y), -12.0, 12.0);
   float latRad = 2.0 * atan(exp(mercY)) - 0.5 * PI;
   float fy = clamp(0.5 - latRad / PI, 0.0, 1.0) * (u_tex_size.y - 1.0);
 
   float u;
   if (u_categorical > 0.5) {
-    // 16-tap (4x4) cubic B-spline per-category kernel: strictly non-negative weights summing to 1.0,
-    // C2-smooth isotropic organic contours at any zoom level (including deep zoom & poles) with zero
-    // blocky squares, zero diamonds, and zero false intermediate categories across rain/snow borders.
-    float j0 = floor(fx);
-    float i0 = floor(fy);
-    float tx = fx - j0;
-    float ty = fy - i0;
-    float tx2 = tx * tx;
-    float tx3 = tx2 * tx;
-    float ty2 = ty * ty;
-    float ty3 = ty2 * ty;
-    float omx = 1.0 - tx;
-    float omy = 1.0 - ty;
+    // 16-tap (4x4) cubic B-spline per-category kernel with power-of-two isotropic polar
+    // stride cross-fade (divides 1440/720 cleanly for zero ±180° seam and zero radial spokes)
+    // plus an 8-point rotation-symmetric polar ring blend right over ±86.5°..±90°.
+    float absLat = abs(latRad);
+    float rawStep = clamp(1.0 / max(0.06, cos(latRad)), 1.0, 16.0);
+    float logStep = log2(rawStep);
+    float lvl0 = floor(logStep);
+    float fracLvl = logStep - lvl0;
+    float s0 = exp2(lvl0);
 
-    float wx0 = (omx * omx * omx) / 6.0;
-    float wx1 = (3.0 * tx3 - 6.0 * tx2 + 4.0) / 6.0;
-    float wx2 = (-3.0 * tx3 + 3.0 * tx2 + 3.0 * tx + 1.0) / 6.0;
-    float wx3 = tx3 / 6.0;
+    vec3 rgbSum;
+    float alphaSum;
+    float wPrecip;
+    sampleCategoricalLevel(fx, fy, s0, rgbSum, alphaSum, wPrecip);
 
-    float wy0 = (omy * omy * omy) / 6.0;
-    float wy1 = (3.0 * ty3 - 6.0 * ty2 + 4.0) / 6.0;
-    float wy2 = (-3.0 * ty3 + 3.0 * ty2 + 3.0 * ty + 1.0) / 6.0;
-    float wy3 = ty3 / 6.0;
+    if (fracLvl > 0.01 && s0 < 16.0) {
+      vec3 rgb1;
+      float alpha1;
+      float w1;
+      sampleCategoricalLevel(fx, fy, s0 * 2.0, rgb1, alpha1, w1);
+      rgbSum = mix(rgbSum, rgb1, fracLvl);
+      alphaSum = mix(alphaSum, alpha1, fracLvl);
+      wPrecip = mix(wPrecip, w1, fracLvl);
+    }
 
-    vec3 rgbSum = vec3(0.0);
-    float alphaSum = 0.0;
-    float wPrecip = 0.0;
-
-    for (int ry = 0; ry < 4; ry += 1) {
-      float wy = (ry == 0) ? wy0 : (ry == 1) ? wy1 : (ry == 2) ? wy2 : wy3;
-      float rowIdx = i0 + float(ry - 1);
-      for (int rx = 0; rx < 4; rx += 1) {
-        float wx = (rx == 0) ? wx0 : (rx == 1) ? wx1 : (rx == 2) ? wx2 : wx3;
-        float w = wx * wy;
-        float cat = floor(sampleCh(j0 + float(rx - 1), rowIdx) * 255.0 / 40.0 + 0.5);
-        if (cat >= 0.5) {
-          vec4 colTap = SAMPLE_TEX(u_lut, vec2((cat * 40.0 + 0.5) / 256.0, 0.5));
-          rgbSum += colTap.rgb * w;
-          alphaSum += colTap.a * w;
-          wPrecip += w;
+    float poleBlend = smoothstep(1.510, 1.559, absLat);
+    if (poleBlend > 0.001) {
+      float rA = floor(fy);
+      float rB = min(u_tex_size.y - 1.0, rA + 1.0);
+      float rt = fy - rA;
+      vec3 pRgb = vec3(0.0);
+      float pAlpha = 0.0;
+      float pW = 0.0;
+      float ringStep = u_tex_size.x / 8.0;
+      for (int k = 0; k < 8; k += 1) {
+        float colK = float(k) * ringStep;
+        float catA = floor(sampleCh(colK, rA) * 255.0 / 40.0 + 0.5);
+        if (catA >= 0.5) {
+          vec4 cA = SAMPLE_TEX(u_lut, vec2((catA * 40.0 + 0.5) / 256.0, 0.5));
+          float wA = 0.125 * (1.0 - rt);
+          pRgb += cA.rgb * wA;
+          pAlpha += cA.a * wA;
+          pW += wA;
+        }
+        float catB = floor(sampleCh(colK, rB) * 255.0 / 40.0 + 0.5);
+        if (catB >= 0.5) {
+          vec4 cB = SAMPLE_TEX(u_lut, vec2((catB * 40.0 + 0.5) / 256.0, 0.5));
+          float wB = 0.125 * rt;
+          pRgb += cB.rgb * wB;
+          pAlpha += cB.a * wB;
+          pW += wB;
         }
       }
+      rgbSum = mix(rgbSum, pRgb, poleBlend);
+      alphaSum = mix(alphaSum, pAlpha, poleBlend);
+      wPrecip = mix(wPrecip, pW, poleBlend);
     }
 
     float edge = smoothstep(0.18, 0.48, wPrecip);

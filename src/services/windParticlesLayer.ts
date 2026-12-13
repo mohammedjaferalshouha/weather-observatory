@@ -92,23 +92,29 @@ export interface WindArrowCollection {
 export function buildAdaptiveWindArrows(
   grid: DecodedWindGrid,
   bounds: { west: number; east: number; south: number; north: number },
-  zoom: number
+  zoom: number,
+  minKn = 0
 ): WindArrowCollection {
   const stepDeg = zoom >= 7.5 ? 0.5 : zoom >= 5.5 ? 1.0 : zoom >= 3.5 ? 2.0 : 5.0;
-  const latMin = Math.max(-75, Math.floor(bounds.south / stepDeg) * stepDeg);
-  const latMax = Math.min(75, Math.ceil(bounds.north / stepDeg) * stepDeg);
+  const latMin = Math.max(-83, Math.floor(bounds.south / stepDeg) * stepDeg);
+  const latMax = Math.min(83, Math.ceil(bounds.north / stepDeg) * stepDeg);
   const spanLon = bounds.east - bounds.west;
-  const lonMin = spanLon >= 350 ? -180 : Math.floor(bounds.west / stepDeg) * stepDeg;
-  const lonMax = spanLon >= 350 ? 180 - stepDeg : Math.ceil(bounds.east / stepDeg) * stepDeg;
 
   const features: WindArrowCollection['features'] = [];
   for (let lat = latMin; lat <= latMax + 1e-6; lat += stepDeg) {
-    for (let lon = lonMin; lon <= lonMax + 1e-6; lon += stepDeg) {
+    const absLat = Math.abs(lat);
+    const lonStep = absLat > 60
+      ? stepDeg / Math.max(0.25, Math.cos((absLat * Math.PI) / 180))
+      : stepDeg;
+    const lonMin = spanLon >= 350 ? -180 : Math.floor(bounds.west / lonStep) * lonStep;
+    const lonMax = spanLon >= 350 ? 180 - lonStep : Math.ceil(bounds.east / lonStep) * lonStep;
+    for (let lon = lonMin; lon <= lonMax + 1e-6; lon += lonStep) {
       const wrappedLon = ((((lon + 180) % 360) + 360) % 360) - 180;
       const [uu, vv] = sampleWindUv(grid, wrappedLon, lat);
       const speedMs = Math.hypot(uu, vv);
       if (!Number.isFinite(speedMs) || speedMs < 0.3) continue;
       const kn = Math.round(speedMs * 1.943844);
+      if (kn < minKn) continue;
       const to = (Math.round((Math.atan2(uu, vv) * 180) / Math.PI) + 360) % 360;
       features.push({
         type: 'Feature',
