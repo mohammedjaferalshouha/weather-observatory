@@ -1,4 +1,5 @@
 import { mapStepTime } from './dwdRuns';
+import { fetchModelRunTimes } from './weatherService';
 /**
  * Cached Open-Meteo multi-point grids over the Middle East, one per forecast model.
  * They feed the map when a model button is selected (temperature, 6-hour rain, cloud
@@ -64,6 +65,12 @@ const cache = new Map<GridModelKey, RegionalGrid>();
 const pending = new Map<GridModelKey, Promise<RegionalGrid>>();
 
 async function fetchRunTime(model: GridModelKey): Promise<string | undefined> {
+  try {
+    const shared = await fetchModelRunTimes();
+    if (shared[model]) return shared[model] ?? undefined;
+  } catch {
+    // Fall back to direct metadata lookup below if shared fetch fails.
+  }
   try {
     const response = await fetch(`https://api.open-meteo.com/data/${GRID_MODELS[model].meta}/static/meta.json`);
     if (!response.ok) return undefined;

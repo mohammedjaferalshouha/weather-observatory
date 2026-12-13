@@ -162,6 +162,7 @@ import {
   Coordinates,
   ForecastSource,
   Language,
+  ModelRunTimes,
   TropicalCycloneFeature,
   WeatherMapField,
   WeatherModelKey
@@ -172,6 +173,7 @@ interface Props {
   location: Coordinates;
   forecastSource: ForecastSource;
   customBlendModels: WeatherModelKey[];
+  modelRunTimes?: ModelRunTimes;
   reducedMotion?: boolean;
   onForecastSourceChange: (source: ForecastSource) => void;
   onLocationSelect: (location: Coordinates) => void;
@@ -680,6 +682,7 @@ export default function WeatherMap({
   location,
   forecastSource,
   customBlendModels,
+  modelRunTimes,
   reducedMotion = false,
   onForecastSourceChange,
   onLocationSelect,
@@ -1005,10 +1008,10 @@ export default function WeatherMap({
         const mLabel = globalModelLabels(actualGlobalModel, language, blendParticipants);
         const runForModel =
           actualGlobalModel === 'gfs'
-            ? (cloudManifest.gfsRun ?? cloudManifest.run)
+            ? (modelRunTimes?.gfs ?? cloudManifest.gfsRun ?? cloudManifest.run)
             : actualGlobalModel === 'icon'
-              ? (cloudManifest.iconRun ?? cloudManifest.run)
-              : cloudManifest.run;
+              ? (modelRunTimes?.icon ?? cloudManifest.iconRun ?? cloudManifest.run)
+              : (modelRunTimes?.ecmwf ?? cloudManifest.run);
         const commonGlobal = {
           attribution: actualGlobalModel === 'blend'
             ? blendParticipantNames(blendParticipants)
@@ -1260,6 +1263,7 @@ export default function WeatherMap({
       hasGlobalDust,
       hasGlobalUv,
       language,
+      modelRunTimes,
       mtgTimes.dust,
       useGlobalField,
       waitingForGlobalManifest
@@ -3883,10 +3887,24 @@ export default function WeatherMap({
                     : satelliteImageText(undefined))
                   : `${forecastTimeLabel} · ${dayClockTz(nowFlooredHourIso)}`;
 
+  const sharedModelRunIso = (model: WeatherModelKey): string | undefined => {
+    const unified = modelRunTimes?.[model];
+    if (unified) return unified;
+    if (model === 'ecmwf') return cloudManifest?.run;
+    if (model === 'gfs') return cloudManifest?.gfsRun ?? cloudManifest?.run;
+    if (model === 'icon') return cloudManifest?.iconRun ?? cloudManifest?.run;
+    return undefined;
+  };
+  const runCycleTag = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${String(d.getUTCHours()).padStart(2, '0')}Z`;
+  };
   const runIso = lightningEnabled && !fieldRaster
-    ? (forecastHour > 0 ? (useGlobalCape ? cloudManifest?.run : capePlan?.type === 'grid' ? capePlan.grid.runTime : undefined) : undefined)
+    ? (forecastHour > 0 ? (useGlobalCape ? sharedModelRunIso('ecmwf') : capePlan?.type === 'grid' ? (sharedModelRunIso(capePlan.model) ?? capePlan.grid.runTime) : undefined) : undefined)
     : fieldRaster?.timeKind === 'instant' || fieldRaster?.timeKind === 'window6h'
-      ? fieldRaster.runTime
+      ? (fieldPlan?.type === 'grid' ? (sharedModelRunIso(fieldPlan.model) ?? fieldRaster.runTime) : fieldRaster.runTime)
       : undefined;
   const runText = (() => {
     if (radarEnabled) return '';
@@ -3894,64 +3912,73 @@ export default function WeatherMap({
       if (field === 'dust' || field === 'aerosol') {
         const iso = cloudManifest.gefsRun;
         return iso
-          ? (language === 'ar' ? `تشغيل النموذج (NOAA GEFS): ${dayClockTz(iso)}` : `Model run (NOAA GEFS): ${dayClockTz(iso)}`)
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GEFS ${runCycleTag(iso)}): ${dayClockTz(iso)}` : `Model run (NOAA GEFS ${runCycleTag(iso)}): ${dayClockTz(iso)}`)
           : '';
       }
       if (field === 'fog') {
-        const iso = cloudManifest.gfsRun ?? cloudManifest.run;
+        const iso = sharedModelRunIso('gfs') ?? cloudManifest.gfsRun ?? cloudManifest.run;
         return iso
-          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS): ${dayClockTz(iso)}` : `Model run (NOAA GFS): ${dayClockTz(iso)}`)
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS ${runCycleTag(iso)}): ${dayClockTz(iso)}` : `Model run (NOAA GFS ${runCycleTag(iso)}): ${dayClockTz(iso)}`)
           : '';
       }
       if (field === 'uv') {
-        const iso = cloudManifest.gfsRun ?? cloudManifest.run;
+        const iso = sharedModelRunIso('gfs') ?? cloudManifest.gfsRun ?? cloudManifest.run;
         return iso
-          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS / DWD): ${dayClockTz(iso)}` : `Model run (NOAA GFS / DWD): ${dayClockTz(iso)}`)
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS / DWD ${runCycleTag(iso)}): ${dayClockTz(iso)}` : `Model run (NOAA GFS / DWD ${runCycleTag(iso)}): ${dayClockTz(iso)}`)
           : '';
       }
       if (actualGlobalModel === 'blend' && blendParticipants.length > 1) {
         const entries = blendParticipants
           .map((p) => ({
-            name: p === 'ecmwf' ? 'ECMWF' : p === 'gfs' ? 'GFS' : 'ICON-EU',
-            iso: p === 'ecmwf' ? cloudManifest.run : p === 'gfs' ? cloudManifest.gfsRun : cloudManifest.iconRun
+            name: p === 'ecmwf' ? 'ECMWF' : p === 'gfs' ? 'GFS' : 'ICON',
+            iso: sharedModelRunIso(p)
           }))
           .filter((e): e is { name: string; iso: string } => !!e.iso);
         if (entries.length) {
           const allSame = entries.every((e) => e.iso === entries[0].iso);
           if (allSame) {
             const names = entries.map((e) => e.name).join(' + ');
+            const cyc = runCycleTag(entries[0].iso);
             return language === 'ar'
-              ? `تشغيل النماذج (${names}): ${dayClockTz(entries[0].iso)}`
-              : `Model runs (${names}): ${dayClockTz(entries[0].iso)}`;
+              ? `تشغيل النماذج (${names} · ${cyc}): ${dayClockTz(entries[0].iso)}`
+              : `Model runs (${names} · ${cyc}): ${dayClockTz(entries[0].iso)}`;
           }
-          const detail = entries.map((e) => `${e.name} ${dayClock(e.iso)}`).join(' · ');
+          const detail = entries.map((e) => `${e.name} ${runCycleTag(e.iso)} (${dayClock(e.iso)})`).join(' · ');
           return language === 'ar'
             ? `دورات النماذج: ${detail} (${tzLabel})`
             : `Model runs: ${detail} (${tzLabel})`;
         }
       }
-      const singleName =
+      const singleModelKey: WeatherModelKey =
         actualGlobalModel === 'gfs'
-          ? 'NOAA GFS'
+          ? 'gfs'
           : actualGlobalModel === 'icon'
-            ? 'ICON-EU'
+            ? 'icon'
+            : 'ecmwf';
+      const singleName =
+        singleModelKey === 'gfs'
+          ? 'NOAA GFS'
+          : singleModelKey === 'icon'
+            ? 'ICON'
             : 'ECMWF';
-      if (runIso) {
+      const singleIso = sharedModelRunIso(singleModelKey) ?? runIso;
+      if (singleIso) {
         return language === 'ar'
-          ? `تشغيل النموذج (${singleName}): ${dayClockTz(runIso)}`
-          : `Model run (${singleName}): ${dayClockTz(runIso)}`;
+          ? `تشغيل النموذج (${singleName} · ${runCycleTag(singleIso)}): ${dayClockTz(singleIso)}`
+          : `Model run (${singleName} · ${runCycleTag(singleIso)}): ${dayClockTz(singleIso)}`;
       }
     }
     if (runIso) {
       const regName = fieldPlan?.type === 'grid'
         ? modelName(fieldPlan.model, language)
         : (lightningEnabled && !fieldRaster && capePlan?.type === 'grid' ? modelName(capePlan.model, language) : '');
+      const cyc = runCycleTag(runIso);
       if (regName) {
         return language === 'ar'
-          ? `تشغيل النموذج (${regName}): ${dayClockTz(runIso)}`
-          : `Model run (${regName}): ${dayClockTz(runIso)}`;
+          ? `تشغيل النموذج (${regName} · ${cyc}): ${dayClockTz(runIso)}`
+          : `Model run (${regName} · ${cyc}): ${dayClockTz(runIso)}`;
       }
-      return language === 'ar' ? `تشغيل النموذج: ${dayClockTz(runIso)}` : `Model run: ${dayClockTz(runIso)}`;
+      return language === 'ar' ? `تشغيل النموذج (${cyc}): ${dayClockTz(runIso)}` : `Model run (${cyc}): ${dayClockTz(runIso)}`;
     }
     return '';
   })();

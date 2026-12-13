@@ -922,6 +922,7 @@ function App() {
             location={location}
             forecastSource={forecastSource}
             customBlendModels={customBlendModels}
+            modelRunTimes={primary?.modelRunTimes}
             reducedMotion={settings.reducedMotion}
             onForecastSourceChange={setForecastSource}
             onUseCurrentLocation={useMyLocation}
