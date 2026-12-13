@@ -74,6 +74,67 @@ const wrap = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
 const TIME_TTL = 2 * 60 * 1000;
 let timesCache: { at: number; times: SatTimes } | null = null;
 let historyCache: { at: number; frames: SatTimes[] } | null = null;
+/** Monotonic guard: once a verified complete frame time is accepted for a satellite, never regress backward. */
+const highestVerifiedTimes: Partial<Record<SatKey, string>> = {};
+
+function acceptMonotonicTime(key: SatKey, candidate?: string): string | undefined {
+  const prev = highestVerifiedTimes[key];
+  if (!candidate) return prev;
+  if (prev && Date.parse(candidate) < Date.parse(prev)) {
+    return prev;
+  }
+  highestVerifiedTimes[key] = candidate;
+  return candidate;
+}
+
+/** Levant / East Med 64x64 probe bbox in EPSG:3857 (lon 31..39E, lat 28..36N) to confirm an EUMETSAT frame is complete. */
+const EUM_PROBE_BBOX_MTG = "3450904,3248974,4341460,4300621";
+/** Indian Ocean / Gulf 64x64 probe bbox in EPSG:3857 (lon 42..50E, lat 20..28N) for Meteosat-9 IODC. */
+const EUM_PROBE_BBOX_IODC = "4675418,2273030,5565974,3248974";
+
+async function probeEumetsatTileComplete(layer: string, time: string, isIodc = false): Promise<boolean> {
+  try {
+    const bbox = isIodc ? EUM_PROBE_BBOX_IODC : EUM_PROBE_BBOX_MTG;
+    const url =
+      `https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
+      `&format=image/png&transparent=true&width=64&height=64&srs=EPSG:3857&bbox=${bbox}&time=${encodeURIComponent(time)}`;
+    const response = await fetch(url);
+    if (!response.ok) return false;
+    const ct = response.headers.get("content-type") ?? "";
+    if (!ct.startsWith("image/")) return false;
+    const blob = await response.blob();
+    if (blob.size < 400) return false;
+    if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") {
+      return true;
+    }
+    const bitmap = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(32, 32);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      bitmap.close();
+      return true;
+    }
+    ctx.drawImage(bitmap, 0, 0, 32, 32);
+    bitmap.close();
+    const data = ctx.getImageData(0, 0, 32, 32).data;
+    let opaque = 0;
+    let nonGray = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 200) {
+        opaque += 1;
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        if (Math.abs(r - g) > 4 || Math.abs(g - b) > 4 || r > 22 || r < 235) {
+          nonGray += 1;
+        }
+      }
+    }
+    return opaque >= 32 * 32 * 0.75 && nonGray >= 32 * 32 * 0.35;
+  } catch {
+    return false;
+  }
+}
 
 async function eumetsatDimension(workspace: string, layer: string): Promise<{ latest: string; stepMin: number }> {
   const response = await fetch(
@@ -88,8 +149,18 @@ async function eumetsatDimension(workspace: string, layer: string): Promise<{ la
   return { latest: defMatch[1], stepMin };
 }
 
+/** Returns the newest COMPLETE EUMETSAT frame (probes Levant/IODC tile so half-ingested scans are skipped). */
 async function eumetsatTime(workspace: string, layer: string) {
-  return (await eumetsatDimension(workspace, layer)).latest;
+  const { latest, stepMin } = await eumetsatDimension(workspace, layer);
+  const fullLayer = `${workspace}:${layer}`;
+  const isIodc = workspace === "msg_iodc";
+  const candidates = recentFallbackTimes(latest, stepMin, 4);
+  for (const cand of candidates) {
+    if (await probeEumetsatTileComplete(fullLayer, cand, isIodc)) {
+      return cand;
+    }
+  }
+  return candidates[1] ?? latest;
 }
 
 /** Snap an ISO time backward by `deltaMin` aligned to `stepMin`. */
@@ -307,13 +378,14 @@ export async function latestSatelliteTimes(
     settle(himawariTime()),
   ]);
   const fallbackTenMin = shiftIsoMinutes(new Date().toISOString(), 20, 10);
+  const rawIodc = iodc && iodcIr ? (iodc < iodcIr ? iodc : iodcIr) : undefined;
   const times: SatTimes = {
-    mtg,
+    mtg: acceptMonotonicTime("mtg", mtg),
     // Day and night parts of Meteosat-9 must be the same scan.
-    iodc: iodc && iodcIr ? (iodc < iodcIr ? iodc : iodcIr) : undefined,
-    goesEast: goesEast ?? fallbackTenMin,
-    goesWest: goesWest ?? fallbackTenMin,
-    himawari: himawari ? jmaToIso(himawari) : fallbackTenMin,
+    iodc: acceptMonotonicTime("iodc", rawIodc),
+    goesEast: acceptMonotonicTime("goesEast", goesEast ?? fallbackTenMin),
+    goesWest: acceptMonotonicTime("goesWest", goesWest ?? fallbackTenMin),
+    himawari: acceptMonotonicTime("himawari", himawari ? jmaToIso(himawari) : fallbackTenMin),
   };
   timesCache = { at: Date.now(), times };
   return times;
@@ -858,16 +930,17 @@ export async function renderSatelliteTile(
           }
         } else if (key === "mtg") {
           // Clouds mode also needs IR 10.5 µm: at night GeoColour misses thin/mid cloud.
+          // Always fall back across recent 10-min scans if a brand-new scan is missing a tile.
+          const dayUrls = recentFallbackTimes(time, 10, 3).map((t) =>
+            eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, t),
+          );
+          const irUrls = recentFallbackTimes(time, 10, 3).map((t) =>
+            eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t),
+          );
           const [day, ir] = await Promise.all([
-            loadImage(
-              eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, time),
-              signal,
-            ),
+            loadFirst(dayUrls, signal),
             cloudsMode
-              ? loadImage(
-                  eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, time),
-                  signal,
-                ).catch((error) => {
+              ? loadFirst(irUrls, signal).catch((error) => {
                   if ((error as Error)?.name === "AbortError") throw error;
                   return null;
                 })
@@ -875,12 +948,15 @@ export async function renderSatelliteTile(
           ]);
           sources.mtg = { day: pixels(day, size), night: pixels(ir, size) };
         } else if (key === "iodc") {
+          const dayUrls = recentFallbackTimes(time, 15, 3).map((t) =>
+            eumetsatUrl("msg_iodc:rgb_naturalenhncd", bbox, size, t),
+          );
+          const nightUrls = recentFallbackTimes(time, 15, 3).map((t) =>
+            eumetsatUrl("msg_iodc:ir108", bbox, size, t),
+          );
           const [day, night] = await Promise.all([
-            loadImage(
-              eumetsatUrl("msg_iodc:rgb_naturalenhncd", bbox, size, time),
-              signal,
-            ),
-            loadImage(eumetsatUrl("msg_iodc:ir108", bbox, size, time), signal),
+            loadFirst(dayUrls, signal),
+            loadFirst(nightUrls, signal),
           ]);
           sources.iodc = { day: pixels(day, size), night: pixels(night, size) };
         } else if (key === "himawari") {
@@ -1778,4 +1854,23 @@ export function oldestSatelliteTime(keys: SatKey[], times: SatTimes) {
     .filter((value): value is string => !!value)
     .sort();
   return list[0];
+}
+
+/** Returns the primary satellite owning (lon, lat) whose frame timestamp is loaded, avoiding distant fallbacks pulling the clock back. */
+export function primarySatelliteTimeAt(lon: number, lat: number, times: SatTimes): string | undefined {
+  const seam = new Float32Array(ORDER.length);
+  const weights = new Float32Array(ORDER.length);
+  const angles = new Float32Array(ORDER.length);
+  pointWeights(lat, wrap(lon), seam, weights, angles);
+  let bestKey: SatKey | undefined;
+  let bestWeight = -1;
+  for (let i = 0; i < ORDER.length; i += 1) {
+    const key = ORDER[i];
+    if (times[key] && weights[i] > bestWeight) {
+      bestWeight = weights[i];
+      bestKey = key;
+    }
+  }
+  if (bestKey && times[bestKey]) return times[bestKey];
+  return times.mtg ?? times.iodc ?? times.himawari ?? times.goesEast ?? times.goesWest;
 }

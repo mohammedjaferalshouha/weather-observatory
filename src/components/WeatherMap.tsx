@@ -89,6 +89,7 @@ import {
   latestSatelliteTimes,
   onSatelliteFrameIncomplete,
   oldestSatelliteTime,
+  primarySatelliteTimeAt,
   registerSatelliteProtocol,
   satelliteListText,
   satellitesInBox,
@@ -667,6 +668,7 @@ export default function WeatherMap({
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
   const prevSatChannelRef = useRef<SatChannel>('geocolour');
+  const monotonicLiveSatTimeRef = useRef<string | undefined>(undefined);
   const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
@@ -1804,9 +1806,23 @@ export default function WeatherMap({
     return () => window.clearTimeout(timer);
   }, [fieldLoading, shaderFieldLoading]);
 
+  // Pre-composited sat_world.webp / sat_clouds_world.webp is ONLY safe underneath live tiles
+  // when it is fresh (< 45 min old and within 30 min of live MTG). Using a stale night-time
+  // sat_world under live day-time tiles caused a sharp horizontal day/night cut & gray cutouts!
+  const satWorldFresh = useMemo(() => {
+    const sw = cloudManifest?.satWorld;
+    if (!sw?.updatedAt) return false;
+    const swMs = Date.parse(sw.times?.mtg ?? sw.updatedAt);
+    if (!Number.isFinite(swMs)) return false;
+    if (Date.now() - swMs > 45 * 60 * 1000) return false;
+    const liveMtgMs = satTimes.mtg ? Date.parse(satTimes.mtg) : NaN;
+    if (Number.isFinite(liveMtgMs) && Math.abs(liveMtgMs - swMs) > 30 * 60 * 1000) return false;
+    return true;
+  }, [cloudManifest?.satWorld, satTimes.mtg]);
+
   // Non-shader field layers: DWD tiles / hybrid observed clouds / fallback static global images.
-  const satWorldPicUrl = satWorldUrl(cloudManifest, 'picture');
-  const satWorldCloudsUrl = satWorldUrl(cloudManifest, 'clouds');
+  const satWorldPicUrl = satWorldFresh ? satWorldUrl(cloudManifest, 'picture') : '';
+  const satWorldCloudsUrl = satWorldFresh ? satWorldUrl(cloudManifest, 'clouds') : '';
   const observedCloudsTileUrl = tileRaster?.observedClouds && Object.keys(satTimes).length
     ? satelliteTileUrl(satTimes, 'clouds', 'geocolour')
     : '';
@@ -3242,13 +3258,28 @@ export default function WeatherMap({
     ? new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(iso))
     : '';
 
-  const usingSatWorldBase = !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
+  const usingSatWorldBase = satWorldFresh && !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
     && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
   const activeSatTimes: SatTimes = usingSatWorldBase
     ? (cloudManifest?.satWorld?.times ?? activeLoopSatTimes)
-    : (Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : (cloudManifest?.satWorld?.times ?? satTimes));
+    : (Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : (satWorldFresh ? (cloudManifest?.satWorld?.times ?? satTimes) : satTimes));
   const shownSats = viewSats.filter((key) => activeSatTimes[key]);
-  const oldestSat = oldestSatelliteTime(shownSats, activeSatTimes);
+  const rawCenterSatTime =
+    primarySatelliteTimeAt(
+      mapRef.current?.getCenter().lng ?? location.lon,
+      mapRef.current?.getCenter().lat ?? location.lat,
+      activeSatTimes
+    ) ?? oldestSatelliteTime(shownSats, activeSatTimes);
+  // In live (non-loop) mode, never allow the displayed satellite frame timestamp to regress backward.
+  const oldestSat = (() => {
+    if (!isLatestSatFrame) return rawCenterSatTime;
+    const prev = monotonicLiveSatTimeRef.current;
+    if (rawCenterSatTime && (!prev || Date.parse(rawCenterSatTime) >= Date.parse(prev))) {
+      monotonicLiveSatTimeRef.current = rawCenterSatTime;
+      return rawCenterSatTime;
+    }
+    return prev ?? rawCenterSatTime;
+  })();
 
   const satChannelShort = satChannel === 'ir'
     ? (language === 'ar' ? 'أشعة تحت حمراء' : 'Enhanced IR')

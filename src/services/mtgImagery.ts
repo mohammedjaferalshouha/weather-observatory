@@ -10,8 +10,35 @@ const TIME_TTL = 2 * 60 * 1000;
 export type MtgLayer = 'mtg_fd:rgb_geocolour' | 'mtg_fd:rgb_dust' | 'mtg_fd:rgb_fog' | 'mtg_fd:li_afa' | 'mtg_fd:ir105_hrfi';
 
 const timeCache = new Map<string, { at: number; time: string }>();
+const highestMtgTime = new Map<string, string>();
+const LEVANT_PROBE_BBOX = '3450904,3248974,4341460,4300621';
 
-/** ISO time of the newest frame (e.g. 2026-12-01T04:10:00Z). */
+function shiftMtgIso(iso: string, deltaMin: number, stepMin: number): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const stepMs = stepMin * 60000;
+  const snapped = Math.floor((ms - deltaMin * 60000) / stepMs) * stepMs;
+  return `${new Date(snapped).toISOString().slice(0, 19)}Z`;
+}
+
+async function probeMtgFrameReady(layer: MtgLayer, time: string): Promise<boolean> {
+  if (layer === 'mtg_fd:li_afa') return true;
+  try {
+    const url =
+      `${OWS}?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
+      `&format=image/png&transparent=true&width=64&height=64&srs=EPSG:3857&bbox=${LEVANT_PROBE_BBOX}&time=${encodeURIComponent(time)}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return false;
+    const ct = resp.headers.get('content-type') ?? '';
+    if (!ct.startsWith('image/')) return false;
+    const blob = await resp.blob();
+    return blob.size >= 400;
+  } catch {
+    return false;
+  }
+}
+
+/** ISO time of the newest COMPLETE frame (e.g. 2026-12-01T04:10:00Z). Never regresses backward. */
 export async function latestMtgTime(layer: MtgLayer): Promise<string> {
   const cached = timeCache.get(layer);
   if (cached && Date.now() - cached.at < TIME_TTL) return cached.time;
@@ -23,8 +50,25 @@ export async function latestMtgTime(layer: MtgLayer): Promise<string> {
   const text = await response.text();
   const match = text.match(/<Dimension[^>]*name="time"[^>]*default="([^"]+)"/);
   if (!match) throw new Error('MTG_TIME_MISSING');
-  timeCache.set(layer, { at: Date.now(), time: match[1] });
-  return match[1];
+  const periodMatch = text.match(/<Dimension[^>]*name="time"[^>]*>[^<]*\/PT(\d+)M<\/Dimension>/);
+  const stepMin = periodMatch ? Math.max(5, Number(periodMatch[1])) : (layer === 'mtg_fd:li_afa' ? 5 : 10);
+
+  let chosen = match[1];
+  for (let back = 0; back < 4; back += 1) {
+    const cand = shiftMtgIso(match[1], back * stepMin, stepMin);
+    if (await probeMtgFrameReady(layer, cand)) {
+      chosen = cand;
+      break;
+    }
+  }
+  const prevBest = highestMtgTime.get(layer);
+  if (prevBest && Date.parse(chosen) < Date.parse(prevBest)) {
+    chosen = prevBest;
+  } else {
+    highestMtgTime.set(layer, chosen);
+  }
+  timeCache.set(layer, { at: Date.now(), time: chosen });
+  return chosen;
 }
 
 export const mtgTileUrl = (layer: MtgLayer, time: string) =>
