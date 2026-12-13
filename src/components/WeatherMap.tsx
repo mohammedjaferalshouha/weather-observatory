@@ -3497,7 +3497,8 @@ export default function WeatherMap({
             info.pendingUrl = '';
             info.pendingSawTile = false;
             setSatTilesLoading(false);
-            setSatTileFailed(true);
+            // Only show the "unavailable" banner if nothing is currently displayed on screen.
+            setSatTileFailed(info.frontSlot === null);
             satRevealNotifyRef.current?.();
           }
           return;
@@ -3529,7 +3530,10 @@ export default function WeatherMap({
         if (m.getSource(frontSourceId)) {
           const ready = m.isSourceLoaded(frontSourceId);
           setSatTilesLoading(!ready);
-          if (ready) satRevealNotifyRef.current?.();
+          if (ready) {
+            setSatTileFailed(false);
+            satRevealNotifyRef.current?.();
+          }
         }
       }
     };

@@ -224,17 +224,19 @@ async function gibsTime(layer: string) {
     ? [[2, 3], [2, 4], [1, 3], [3, 4]]
     : [[0, 3], [1, 4], [0, 4], [7, 3]];
   const cyanProbe: [number, number] = isEast ? [2, 3] : [0, 3];
+  const restProbes = coreProbes.filter(([px, py]) => px !== cyanProbe[0] || py !== cyanProbe[1]);
   for (let i = 0; i < recent.length; i += 1) {
     const time = recent[i];
+    // Probe the primary disc tile first so an unpublished newest scan skips 3 redundant 404 probes.
+    if (!(await probeTileOk(gibsTileUrl(layer, time, 3, cyanProbe[0], cyanProbe[1])))) continue;
     const headOk = await Promise.all(
-      coreProbes.map(([px, py]) =>
+      restProbes.map(([px, py]) =>
         fetchWithTimeout(gibsTileUrl(layer, time, 3, px, py), 3500)
           .then((r) => r.ok)
           .catch(() => false),
       ),
     );
-    if (!headOk.every(Boolean)) continue;
-    if (await probeTileOk(gibsTileUrl(layer, time, 3, cyanProbe[0], cyanProbe[1]))) {
+    if (headOk.every(Boolean)) {
       gibsFallbacks[layer] = recent.slice(i + 1);
       syncWorkerFallbacks();
       return time;
@@ -1250,20 +1252,26 @@ export async function renderSatelliteTile(
           night: pixels(ir, size, eumMargin),
         };
       } else if (key === "iodc") {
-        // Avoid fetching both day + night EUMETSAT layers when the entire tile is strictly day or strictly night.
-        // At z<=2 tiles span 90°-180° so sample the center too (avoids missing noon between two night corners).
+        // Sample sun elevation across a 3x3 grid strictly inside the intersection of this tile and
+        // the IODC disc so night-time world tiles skip useless black daytime WMS requests.
         const dt = new Date(time);
-        const latMid = (latN + latS) / 2;
-        const lonMid = (lonW + lonE) / 2;
-        const samples = [
-          sunElevation(latN, lonW, dt),
-          sunElevation(latN, lonE, dt),
-          sunElevation(latS, lonW, dt),
-          sunElevation(latS, lonE, dt),
-          sunElevation(latMid, lonMid, dt),
-        ];
-        const needDay = z <= 1 || Math.max(...samples) > -4;
-        const needNight = z <= 1 || cloudsMode || Math.min(...samples) < 10;
+        const sLat0 = Math.max(-75, latS);
+        const sLat1 = Math.min(75, latN);
+        const sLon0 = Math.max(lonW, SATELLITES.iodc.lon - 75);
+        const sLon1 = Math.min(lonE, SATELLITES.iodc.lon + 75);
+        let maxEl = -90;
+        let minEl = 90;
+        const lats = [sLat0, (sLat0 + sLat1) / 2, sLat1];
+        const lons = sLon0 <= sLon1 ? [sLon0, (sLon0 + sLon1) / 2, sLon1] : [lonW, (lonW + lonE) / 2, lonE];
+        for (const la of lats) {
+          for (const lo of lons) {
+            const el = sunElevation(la, lo, dt);
+            if (el > maxEl) maxEl = el;
+            if (el < minEl) minEl = el;
+          }
+        }
+        const needDay = maxEl > -4;
+        const needNight = cloudsMode || minEl < 10;
         const dayUrls = recentFallbackTimes(time, 15, 3).map((t) =>
           eumetsatUrl("msg_iodc:rgb_naturalenhncd", eumBbox, eumReqSize, t),
         );
@@ -1280,17 +1288,24 @@ export async function renderSatelliteTile(
         };
       } else if (key === "himawari") {
         const dt = new Date(time);
-        const latMid = (latN + latS) / 2;
-        const lonMid = (lonW + lonE) / 2;
-        const samples = [
-          sunElevation(latN, lonW, dt),
-          sunElevation(latN, lonE, dt),
-          sunElevation(latS, lonW, dt),
-          sunElevation(latS, lonE, dt),
-          sunElevation(latMid, lonMid, dt),
-        ];
-        const needDay = z <= 1 || Math.max(...samples) > -4;
-        const needNight = z <= 1 || cloudsMode || Math.min(...samples) < 10;
+        const sLat0 = Math.max(-75, latS);
+        const sLat1 = Math.min(75, latN);
+        // Sample sun across the portion of this tile inside Himawari's 140.7°E disc (avoids 9-tile night REP/ETC fetches).
+        const sLon0 = Math.max(lonW, 64);
+        const sLon1 = Math.min(lonE, 180);
+        let maxEl = -90;
+        let minEl = 90;
+        const lats = [sLat0, (sLat0 + sLat1) / 2, sLat1];
+        const lons = sLon0 <= sLon1 ? [sLon0, (sLon0 + sLon1) / 2, sLon1] : [lonW, (lonW + lonE) / 2, lonE];
+        for (const la of lats) {
+          for (const lo of lons) {
+            const el = sunElevation(la, lo, dt);
+            if (el > maxEl) maxEl = el;
+            if (el < minEl) minEl = el;
+          }
+        }
+        const needDay = maxEl > -4;
+        const needNight = cloudsMode || minEl < 10;
         const [day, night] = await Promise.all([
           needDay ? himawariCanvas("REP/ETC", z, x, y, size, time, signal) : Promise.resolve(null),
           needNight ? himawariCanvas("B13/TBB", z, x, y, size, time, signal) : Promise.resolve(null),
