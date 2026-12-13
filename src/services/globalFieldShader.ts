@@ -23,11 +23,12 @@ export type ShaderField =
   | 'temp850'
   | 'z500'
   | 'jet250'
+  | 'pressure'
   | 'ptype'
   | 'fog'
   | 'fogGlobal';
 
-export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC' | 'gridD' | 'gridE';
+export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC' | 'gridD' | 'gridE' | 'gridP';
 
 export const SHADER_FIELD_SPEC: Record<
   ShaderField,
@@ -45,6 +46,7 @@ export const SHADER_FIELD_SPEC: Record<
   temp850: { slot: 'gridD', channel: [1, 0, 0] },
   z500: { slot: 'gridD', channel: [0, 1, 0] },
   jet250: { slot: 'gridD', channel: [0, 0, 1] },
+  pressure: { slot: 'gridP', channel: [1, 0, 0] },
   gusts: { slot: 'gridE', channel: [1, 0, 0] },
   ptype: { slot: 'gridE', channel: [0, 1, 0], categorical: true },
   fog: { slot: 'gridE', channel: [0, 0, 1] },
@@ -74,6 +76,9 @@ const GUST_MAX_KN = 100.0;
 const VIS_SCALE = 300.0;
 const VIS_MAX = 10000.0;
 const VIS_LOG_DENOM = Math.log1p(VIS_MAX / VIS_SCALE);
+const MSL_MIN = 940.0;
+const MSL_MAX = 1060.0;
+const MSL_TEND_MAX = 15.0;
 
 type Rgba = [number, number, number, number];
 interface RampStop {
@@ -265,6 +270,19 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 165.0, rgba: hex('#D946EF', 255) },
     { value: 180.0, rgba: hex('#FFFFFF', 255) }
   ],
+  pressure: [
+    { value: 964.0, rgba: hex('#581C87') },
+    { value: 976.0, rgba: hex('#7C3AED') },
+    { value: 988.0, rgba: hex('#2563EB') },
+    { value: 996.0, rgba: hex('#0284C7') },
+    { value: 1004.0, rgba: hex('#06B6D4') },
+    { value: 1010.0, rgba: hex('#2DD4BF') },
+    { value: 1013.0, rgba: hex('#A7F3D0') },
+    { value: 1018.0, rgba: hex('#FDE047') },
+    { value: 1024.0, rgba: hex('#FB923C') },
+    { value: 1032.0, rgba: hex('#EF4444') },
+    { value: 1042.0, rgba: hex('#991B1B') }
+  ],
   ptype: [
     { value: 0.0, rgba: [0, 0, 0, 0] },
     { value: 1.0, rgba: hex('#22C55E', 235) },
@@ -308,6 +326,7 @@ export function decodeEncodedValue(field: ShaderField, u: number): number {
   if (field === 'temp850') return T850_MIN + u * (T850_MAX - T850_MIN);
   if (field === 'z500') return GH500_MIN + u * (GH500_MAX - GH500_MIN);
   if (field === 'jet250') return JET_MAX_KN * u * u;
+  if (field === 'pressure') return MSL_MIN + u * (MSL_MAX - MSL_MIN);
   if (field === 'gusts') return GUST_MAX_KN * u * u;
   if (field === 'ptype') return Math.round((u * 255.0) / 40.0);
   if (field === 'fog' || field === 'fogGlobal') {
@@ -406,6 +425,40 @@ export function sampleGridScalar(
     }
   }
   return decodeEncodedValue(field, u0);
+}
+
+/**
+ * Samples the 3-hour barometric pressure tendency (ΔP in hPa / 3h) encoded in the G channel
+ * of a `gridP` texture (when B > 128 confirms a valid preceding step). Returns null on step 0.
+ */
+export function samplePressureTendency3h(
+  image: HTMLImageElement | undefined,
+  lon: number,
+  lat: number
+): number | null {
+  if (!image) return null;
+  let cached = pixelCache.get(image);
+  if (!cached) {
+    const w = image.naturalWidth || image.width;
+    const h = image.naturalHeight || image.height;
+    if (!w || !h) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0, w, h);
+    cached = { w, h, data: ctx.getImageData(0, 0, w, h).data };
+    pixelCache.set(image, cached);
+  }
+  const { w, h, data } = cached;
+  const wrappedLon = ((((lon + 180) % 360) + 360) % 360);
+  const col = Math.floor((wrappedLon / 360) * w) % w;
+  const row = Math.max(0, Math.min(h - 1, Math.round(((90 - lat) / 180) * (h - 1))));
+  const idx = (row * w + col) * 4;
+  if (data[idx + 2] < 128) return null;
+  const u = data[idx + 1] / 255;
+  return u * (2.0 * MSL_TEND_MAX) - MSL_TEND_MAX;
 }
 
 function latToMercatorY(latDeg: number): number {

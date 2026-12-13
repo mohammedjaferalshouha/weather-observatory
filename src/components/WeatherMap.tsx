@@ -86,6 +86,7 @@ import {
 import {
   GlobalFieldShaderLayer,
   sampleGridScalar,
+  samplePressureTendency3h,
   type ShaderField
 } from '../services/globalFieldShader';
 import {
@@ -129,6 +130,7 @@ import {
   Notice,
   planField,
   precipitationStops,
+  pressureStops,
   singleSourceNotice,
   temperatureStops,
   windColourExpression,
@@ -149,6 +151,7 @@ import {
   observedFogRaster,
   polarSatelliteRaster,
   precipitationLegend,
+  pressureColorLegend,
   ptypeLegend,
   radarLegend,
   satelliteRaster,
@@ -781,6 +784,7 @@ export default function WeatherMap({
   const [regionalPressureZoom, setRegionalPressureZoom] = useState(true);
   const [observedDustEnabled, setObservedDustEnabled] = useState(false);
   const [observedFogEnabled, setObservedFogEnabled] = useState(false);
+  const [pressureOverlayEnabled, setPressureOverlayEnabled] = useState(false);
   const [cyclonesEnabled, setCyclonesEnabled] = useState(false);
   const [lightningEnabled, setLightningEnabled] = useState(false);
   const [windParticlesEnabled, setWindParticlesEnabled] = useState(() => !reducedMotion);
@@ -914,6 +918,7 @@ export default function WeatherMap({
   const hasGlobalDust = field === 'dust' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasDust;
   const hasGlobalAerosol = field === 'aerosol' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasAerosol;
   const hasGlobalUv = field === 'uv' && !!globalFieldFrame?.gridC && (!!globalFieldFrame?.hasHourlyUv || !!globalFieldFrame?.uvDay);
+  const hasGlobalPressureGrid = field === 'pressure' && !!gridFileForField(globalFieldFrame, 'pressure', effectiveGlobalModel);
 
   const shaderMainField: ShaderField | null =
     field === 'temperature'
@@ -927,6 +932,7 @@ export default function WeatherMap({
     || field === 'temp850'
     || field === 'z500'
     || field === 'jet250'
+    || hasGlobalPressureGrid
     || hasGlobalDust
     || hasGlobalAerosol
     || hasGlobalUv
@@ -939,6 +945,7 @@ export default function WeatherMap({
   const resolvedNextShaderGrid =
     shaderMainField
     && shaderMainField !== 'ptype'
+    && shaderMainField !== 'pressure'
     && globalFieldBracket?.nextFrame
     && globalFieldBracket.mix > 0.001
       ? gridFileForField(globalFieldBracket.nextFrame, shaderMainField, effectiveGlobalModel)
@@ -991,8 +998,9 @@ export default function WeatherMap({
     && (fieldPlan.type === 'unavailable' || (fieldPlan.type === 'dwd' && forecastSource !== 'icon'));
   const useGlobalField = useGlobalFieldDirect || useGlobalFieldFallback;
   const useGlobalPressure = useGlobalField && field === 'pressure' && !!resolvedPressureFile;
+  const showGlobalPressureIsobars = useGlobalPressure || (pressureOverlayEnabled && !!resolvedPressureFile);
   const needsZ500Contours = field === 'z500' && !!resolvedPressureFile;
-  const useGlobalWind = useGlobalField && (field === 'wind' || field === 'gusts' || field === 'jet250');
+  const useGlobalWind = useGlobalField && (field === 'wind' || field === 'gusts' || field === 'jet250' || field === 'pressure');
 
   const globalCapeFrame = cloudManifest && lightningEnabled && forecastHour > 0
     ? cloudFrameFor(cloudManifest, forecastHour, nowHourMs)
@@ -1189,16 +1197,10 @@ export default function WeatherMap({
             ...commonGlobal,
             labelAr: `الضغط عند سطح البحر ومسارات المنخفضات · ${mLabel.short}`,
             labelEn: `Sea-level pressure & storm tracks · ${mLabel.short}`,
-            legend: {
-              kind: 'pressure',
-              unitAr: 'هكتوباسكال',
-              unitEn: 'hPa',
-              noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز خلال التوقع',
-              noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed lines trace centre tracks across the forecast'
-            },
+            legend: pressureColorLegend,
             noteAr: mLabel.detail,
             noteEn: mLabel.detail,
-            opacity: 0.95,
+            opacity: 0.68,
             timeKind: 'instant'
           };
         }
@@ -1347,13 +1349,7 @@ export default function WeatherMap({
       ? `${grid.times[fieldPlan.t]}:00Z`
       : new Date(mapStepTime(Math.round(hour), nowHourMs)).toISOString();
     const legend: MapLegend = gridField === 'pressure'
-      ? {
-        kind: 'pressure',
-        unitAr: 'هكتوباسكال',
-        unitEn: 'hPa',
-        noteAr: 'خطوط تساوي الضغط كل 4 هكتوباسكال. L أحمر = منخفض، H أزرق = مرتفع. الخط المتقطع = مسار المركز',
-        noteEn: 'Isobars every 4 hPa. Red L = low, blue H = high. Dashed line = centre track'
-      }
+      ? pressureColorLegend
       : gridLegends[gridField];
     const insetWorld = gridField === 'clouds' && !!globalCloudBase && model !== 'ecmwf';
     const noteAr = insetWorld
@@ -1375,7 +1371,7 @@ export default function WeatherMap({
       maxZoom: 10,
       noteAr,
       noteEn,
-      opacity: gridField === 'clouds' ? 0.85 : gridField === 'wind' ? 0.55 : gridField === 'precipitation' ? 0.74 : 0.78,
+      opacity: gridField === 'clouds' ? 0.85 : gridField === 'wind' ? 0.55 : gridField === 'pressure' ? 0.68 : gridField === 'precipitation' ? 0.74 : 0.78,
       runTime: grid?.runTime,
       supportsForecast: true,
       tileSize: 512,
@@ -1748,35 +1744,88 @@ export default function WeatherMap({
           }, 'pressure-centres-label');
 
           map.addSource('isobars', { type: 'geojson', data: emptyFeatureCollection });
+          // Major isobars (every 4 hPa) — crisp across all zoom levels on both Flat and 3D Globe.
           map.addLayer({
             id: 'isobars-casing',
             type: 'line',
             source: 'isobars',
+            filter: ['==', ['%', ['get', 'hPa'], 4], 0],
             layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
-            paint: { 'line-color': '#33475b', 'line-width': 3.4, 'line-opacity': 0.55 }
+            paint: { 'line-color': '#0f1f30', 'line-width': 3.2, 'line-opacity': 0.62 }
           }, 'pressure-centres-label');
           map.addLayer({
             id: 'isobars-line',
             type: 'line',
             source: 'isobars',
+            filter: ['==', ['%', ['get', 'hPa'], 4], 0],
             layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
-            paint: { 'line-color': '#ffffff', 'line-width': 1.7 }
+            paint: { 'line-color': '#ffffff', 'line-width': 1.65, 'line-opacity': 0.95 }
           }, 'pressure-centres-label');
           map.addLayer({
             id: 'isobars-label',
             type: 'symbol',
             source: 'isobars',
+            filter: ['==', ['%', ['get', 'hPa'], 4], 0],
             layout: {
               visibility: 'none',
               'symbol-placement': 'line',
-              'symbol-spacing': 300,
+              'symbol-spacing': 280,
               'text-field': ['to-string', ['get', 'hPa']],
-              'text-font': ['Noto Sans Regular'],
-              'text-size': 11,
+              'text-font': ['Noto Sans Bold'],
+              'text-size': 11.5,
               'text-keep-upright': true
             },
-            paint: { 'text-color': '#1b2a3a', 'text-halo-color': '#ffffff', 'text-halo-width': 2.2 }
+            paint: { 'text-color': '#0f1f30', 'text-halo-color': '#ffffff', 'text-halo-width': 2.4 }
           }, 'pressure-centres-label');
+          // Intermediate 2-hPa zoom-adaptive isobars — smoothly fade in when zoomed in (z >= 4.5).
+          map.addLayer({
+            id: 'isobars-minor-casing',
+            type: 'line',
+            source: 'isobars',
+            minzoom: 4.5,
+            filter: ['!=', ['%', ['get', 'hPa'], 4], 0],
+            layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#0f1f30',
+              'line-width': 2.0,
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 4.5, 0, 5.4, 0.4]
+            }
+          }, 'isobars-casing');
+          map.addLayer({
+            id: 'isobars-minor-line',
+            type: 'line',
+            source: 'isobars',
+            minzoom: 4.5,
+            filter: ['!=', ['%', ['get', 'hPa'], 4], 0],
+            layout: { visibility: 'none', 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#f1f5f9',
+              'line-width': 1.05,
+              'line-opacity': ['interpolate', ['linear'], ['zoom'], 4.5, 0, 5.4, 0.78]
+            }
+          }, 'isobars-casing');
+          map.addLayer({
+            id: 'isobars-minor-label',
+            type: 'symbol',
+            source: 'isobars',
+            minzoom: 5.0,
+            filter: ['!=', ['%', ['get', 'hPa'], 4], 0],
+            layout: {
+              visibility: 'none',
+              'symbol-placement': 'line',
+              'symbol-spacing': 320,
+              'text-field': ['to-string', ['get', 'hPa']],
+              'text-font': ['Noto Sans Regular'],
+              'text-size': 10,
+              'text-keep-upright': true
+            },
+            paint: {
+              'text-color': '#1e293b',
+              'text-halo-color': '#ffffff',
+              'text-halo-width': 2.0,
+              'text-opacity': ['interpolate', ['linear'], ['zoom'], 5.0, 0, 5.8, 0.88]
+            }
+          }, 'isobars-label');
 
           map.addSource('pressure-tracks', { type: 'geojson', data: emptyFeatureCollection });
           map.addLayer({
@@ -1925,11 +1974,11 @@ export default function WeatherMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    const vis = (field !== 'none' || radarEnabled || observedDustEnabled || observedFogEnabled || lightningEnabled) ? 'visible' : 'none';
+    const vis = (field !== 'none' || radarEnabled || observedDustEnabled || observedFogEnabled || lightningEnabled || pressureOverlayEnabled) ? 'visible' : 'none';
     ['weather-coastline-halo', 'weather-coastline-outline'].forEach((id) => {
       if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [field, lightningEnabled, mapReady, observedDustEnabled, observedFogEnabled, radarEnabled]);
+  }, [field, lightningEnabled, mapReady, observedDustEnabled, observedFogEnabled, pressureOverlayEnabled, radarEnabled]);
 
   // Resolve newest complete UTC day for NASA VIIRS NOAA-20 polar-orbiting imagery.
   useEffect(() => {
@@ -2278,9 +2327,9 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [cloudManifest, mapReady, nowHourMs, observedFogEnabled, radarEnabled, shaderFailed]);
 
-  // Global forecast manifest (loaded whenever any field, radar, satellite, observed fog, or lightning is active).
+  // Global forecast manifest (loaded whenever any field, radar, satellite, observed fog, pressure overlay, or lightning is active).
   useEffect(() => {
-    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !radarEnabled && !observedFogEnabled) return;
+    if (field === 'none' && !lightningEnabled && !satelliteEnabled && !radarEnabled && !observedFogEnabled && !pressureOverlayEnabled) return;
     let cancelled = false;
     const load = () => {
       if (document.visibilityState === 'hidden') return;
@@ -2297,7 +2346,7 @@ export default function WeatherMap({
     load();
     const timer = window.setInterval(load, 15 * 60 * 1000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [field, lightningEnabled, observedFogEnabled, radarEnabled, satelliteEnabled]);
+  }, [field, lightningEnabled, observedFogEnabled, pressureOverlayEnabled, radarEnabled, satelliteEnabled]);
 
   // Fetch static global radar coverage polygons (0 RainViewer requests).
   useEffect(() => {
@@ -2309,9 +2358,9 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [cloudManifest, radarCoverage, radarEnabled]);
 
-  // Fetch global pressure / z500 contours + storm tracks for the selected global model.
+  // Fetch global pressure / z500 contours + storm tracks for the selected global model (including overlay mode).
   useEffect(() => {
-    if ((!useGlobalPressure && !needsZ500Contours) || !cloudManifest || !globalFieldFrame || !resolvedPressureFile) return;
+    if ((!showGlobalPressureIsobars && !needsZ500Contours) || !cloudManifest || !globalFieldFrame || !resolvedPressureFile) return;
     let cancelled = false;
     const key = `${cloudManifest.run}:${resolvedPressureFile}`;
     setPressureLoadFailedKey('');
@@ -2346,7 +2395,7 @@ export default function WeatherMap({
       }
     });
     return () => { cancelled = true; };
-  }, [cloudManifest, effectiveGlobalModel, futureHours, globalFieldFrame, needsZ500Contours, nowHourMs, resolvedPressureFile, safeHourIndex, useGlobalPressure]);
+  }, [cloudManifest, effectiveGlobalModel, futureHours, globalFieldFrame, needsZ500Contours, nowHourMs, resolvedPressureFile, safeHourIndex, showGlobalPressureIsobars, useGlobalPressure]);
 
   // Fetch global wind UV texture (for animated streamline particles + zoom-adaptive arrows).
   const activeWindUvFile = useGlobalWind && globalFieldFrame
@@ -2402,7 +2451,7 @@ export default function WeatherMap({
       && windParticlesEnabled
       && !reducedMotion
       && !!activeDecodedWindGrid
-      && (field === 'wind' || field === 'gusts' || field === 'jet250');
+      && (field === 'wind' || field === 'gusts' || field === 'jet250' || field === 'pressure');
     overlay.setState({
       enabled: showParticles,
       grid: showParticles ? activeDecodedWindGrid.grid : null,
@@ -2459,7 +2508,7 @@ export default function WeatherMap({
 
     const windSource = map.getSource('grid-wind') as GeoJSONSource | undefined;
     const plan = fieldPlan;
-    const showAdaptiveGlobalWind = useGlobalWind && (field === 'wind' || field === 'jet250') && !!activeDecodedWindGrid;
+    const showAdaptiveGlobalWind = useGlobalWind && (field === 'wind' || field === 'jet250' || (field === 'pressure' && reducedMotion)) && !!activeDecodedWindGrid;
     const expectedWindKey = useGlobalWind && field === 'wind' && !activeDecodedWindGrid && cloudManifest && globalFieldFrame?.windVec
       ? `${cloudManifest.run}:${globalFieldFrame.windVec}`
       : '';
@@ -2511,7 +2560,7 @@ export default function WeatherMap({
       windSource?.setData(emptyFeatureCollection);
     }
 
-    if (useGlobalField || !plan || plan.type !== 'grid' || !gridField || gridField === 'pressure' || !gridLayer) return;
+    if (useGlobalField || !plan || plan.type !== 'grid' || !gridField || !gridLayer) return;
     const { grid, t: gridT } = plan;
     const drawn = gridField === 'temperature'
       ? { field: grid.values.temperature_2m[gridT], stops: temperatureStops, smoothPx: 3 }
@@ -2521,7 +2570,9 @@ export default function WeatherMap({
           ? { field: grid.values.relative_humidity_2m[gridT], stops: humidityStops, smoothPx: 4 }
           : gridField === 'wind'
             ? { field: grid.values.wind_speed_10m[gridT], stops: windStops, smoothPx: 3 }
-            : { field: grid.values.cloud_cover[gridT], stops: cloudStops, smoothPx: 7 };
+            : gridField === 'pressure'
+              ? { field: grid.values.pressure_msl[gridT], stops: pressureStops, smoothPx: 4 }
+              : { field: grid.values.cloud_cover[gridT], stops: cloudStops, smoothPx: 7 };
     if (!drawn.field) return;
     const image = renderFieldImage(grid, drawn.field, drawn.stops, false, drawn.smoothPx);
     if (!image) return;
@@ -2658,7 +2709,45 @@ export default function WeatherMap({
       return;
     }
     if (field === 'none') {
-      // When no numeric forecast field is active, still display a clear reading for active observation/CAPE layers.
+      // When no numeric forecast field is active, still display a clear reading for active pressure overlay or CAPE layers.
+      if (pressureOverlayEnabled) {
+        const controller = new AbortController();
+        readingAbortRef.current = controller;
+        const pGridSpec = cloudManifest && globalFieldFrame
+          ? gridFileForField(globalFieldFrame, 'pressure', effectiveGlobalModel)
+          : undefined;
+        const pImg = cloudManifest && pGridSpec?.file ? getCachedGlobalGridImage(cloudManifest, pGridSpec.file) : undefined;
+        const sampledP = pImg ? sampleGridScalar(pImg, 'pressure', pendingLocation.lon, pendingLocation.lat) : null;
+        const sampledT3 = pImg ? samplePressureTendency3h(pImg, pendingLocation.lon, pendingLocation.lat) : null;
+        const instantP = sampledP !== null && Number.isFinite(sampledP)
+          ? formatFieldReading('pressure', sampledP, language, undefined, undefined, sampledT3)
+          : null;
+        setSelectedFieldReading({
+          text: instantP ?? (language === 'ar' ? 'جاري قراءة الضغط…' : 'Reading pressure…')
+        });
+        const timer = window.setTimeout(() => {
+          fetchWeatherMapReading(
+            pendingLocation,
+            'pressure',
+            language,
+            forecastHour,
+            controller.signal,
+            globalFieldFrame?.valid,
+            readingModel,
+            sampledP,
+            sampledT3
+          )
+            .then((point) => {
+              if (!controller.signal.aborted && point) setSelectedFieldReading({ text: point.label });
+            })
+            .catch(() => {
+              if (!controller.signal.aborted && !instantP) {
+                setSelectedFieldReading({ text: language === 'ar' ? 'تعذّرت القراءة الآن' : 'Reading unavailable' });
+              }
+            });
+        }, 80);
+        return () => { window.clearTimeout(timer); controller.abort(); };
+      }
       if (lightningEnabled && forecastHour > 0 && cloudManifest && resolvedCapeGrid) {
         const capeImg = getCachedGlobalGridImage(cloudManifest, resolvedCapeGrid.file);
         const capeVal = capeImg ? sampleGridScalar(capeImg, 'cape', pendingLocation.lon, pendingLocation.lat) : null;
@@ -2690,6 +2779,7 @@ export default function WeatherMap({
     // 1) Instant (0 ms) reading directly from the already-loaded map shader or regional model grid!
     let sampled: number | null = null;
     let sampledDirection: number | undefined;
+    let sampledTendency3h: number | null = null;
 
     if (cloudManifest && globalFieldFrame) {
       const sampleTargetField: ShaderField | null =
@@ -2709,6 +2799,9 @@ export default function WeatherMap({
             nextCachedImg,
             globalFieldTimeMix
           );
+          if (field === 'pressure') {
+            sampledTendency3h = samplePressureTendency3h(cachedImg, pendingLocation.lon, pendingLocation.lat);
+          }
         }
       }
       if ((field === 'wind' || field === 'jet250') && activeDecodedWindGrid) {
@@ -2739,6 +2832,12 @@ export default function WeatherMap({
             const dir = sampleRegionalGridPoint(g, 'wind_direction_10m', fieldPlan.t, pendingLocation.lon, pendingLocation.lat);
             if (dir !== null) sampledDirection = dir;
           }
+          if (field === 'pressure' && sampled !== null && fieldPlan.t >= 3) {
+            const prev3 = sampleRegionalGridPoint(g, 'pressure_msl', fieldPlan.t - 3, pendingLocation.lon, pendingLocation.lat);
+            if (prev3 !== null && Number.isFinite(prev3)) {
+              sampledTendency3h = sampled - prev3;
+            }
+          }
         }
       }
     }
@@ -2747,7 +2846,7 @@ export default function WeatherMap({
     if (sampled !== null && Number.isFinite(sampled)) {
       instantLabel = (field === 'dust' || field === 'aerosol')
         ? formatFieldReading(field, Number.NaN, language, undefined, sampled)
-        : formatFieldReading(field, sampled, language, sampledDirection);
+        : formatFieldReading(field, sampled, language, sampledDirection, undefined, sampledTendency3h);
       setSelectedFieldReading({ text: instantLabel });
     } else {
       setSelectedFieldReading({
@@ -2755,7 +2854,7 @@ export default function WeatherMap({
       });
     }
 
-    // 2) Refine asynchronously with Open-Meteo point API (adds µg/m³ for dust/aerosol, exact MSLP, etc.)
+    // 2) Refine asynchronously with Open-Meteo point API (adds µg/m³ for dust/aerosol, exact MSLP + 3h tendency, etc.)
     //    WITHOUT ever wiping an already-available instant grid reading on failure!
     const timer = window.setTimeout(() => {
       fetchWeatherMapReading(
@@ -2766,7 +2865,8 @@ export default function WeatherMap({
         controller.signal,
         fieldRaster?.validTime,
         readingModel,
-        sampled
+        sampled,
+        sampledTendency3h
       )
         .then((point) => {
           if (!controller.signal.aborted && point) {
@@ -2803,6 +2903,7 @@ export default function WeatherMap({
     language,
     lightningEnabled,
     pendingLocation,
+    pressureOverlayEnabled,
     readingModel,
     resolvedCapeGrid,
     shaderLoadFailed,
@@ -3621,30 +3722,38 @@ export default function WeatherMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    const expectedMslKey = useGlobalPressure && cloudManifest && resolvedPressureFile
+    const expectedMslKey = showGlobalPressureIsobars && cloudManifest && resolvedPressureFile
       ? `${cloudManifest.run}:${resolvedPressureFile}`
       : '';
     const activeGlobalMsl = expectedMslKey && globalPressureData && globalPressureData.key === expectedMslKey
       ? globalPressureData.frame
       : null;
-    const showGlobal = useGlobalPressure && !!activeGlobalMsl && !!globalFieldFrame;
+    const showGlobal = showGlobalPressureIsobars && !!activeGlobalMsl && !!globalFieldFrame;
     const showGrid = !useGlobalPressure && !!pressureGrid && pressureT >= 0;
-    const show = showGlobal || showGrid;
-    ['isobars-casing', 'isobars-line', 'isobars-label', 'pressure-centres-label',
-      'pressure-tracks-line', 'pressure-tracks-dots', 'pressure-tracks-labels', 'pressure-tracks-arrow']
+    const showIsobars = showGlobal || showGrid;
+    const showTracks = (useGlobalPressure && showGlobal) || showGrid;
+    ['isobars-casing', 'isobars-line', 'isobars-label',
+      'isobars-minor-casing', 'isobars-minor-line', 'isobars-minor-label',
+      'pressure-centres-label']
       .forEach((id) => {
-        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', show ? 'visible' : 'none');
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', showIsobars ? 'visible' : 'none');
       });
-    if (!show) return;
+    ['pressure-tracks-line', 'pressure-tracks-dots', 'pressure-tracks-labels', 'pressure-tracks-arrow']
+      .forEach((id) => {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', showTracks ? 'visible' : 'none');
+      });
+    if (!showIsobars) return;
     const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
     const when = (iso: string) =>
       `${new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Amman' }).format(new Date(iso))} GMT+3`;
 
     if (showGlobal && activeGlobalMsl && globalFieldFrame) {
       const currentStep = globalFieldFrame.step;
-      const visibleTracks = regionalPressureZoom
-        ? globalPressureTracks
-        : globalPressureTracks.filter((tr) => tr.tier !== 'regional');
+      const visibleTracks = useGlobalPressure
+        ? (regionalPressureZoom
+          ? globalPressureTracks
+          : globalPressureTracks.filter((tr) => tr.tier !== 'regional'))
+        : [];
       const visibleCentres = regionalPressureZoom
         ? activeGlobalMsl.centres
         : activeGlobalMsl.centres.filter((c) => c.tier !== 'regional');
@@ -3773,7 +3882,7 @@ export default function WeatherMap({
       }
     });
     (map.getSource('pressure-tracks') as GeoJSONSource | undefined)?.setData({ type: 'FeatureCollection', features } as never);
-  }, [cloudManifest, globalFieldFrame, globalPressureData, globalPressureTracks, language, mapReady, pressureGrid, pressureT, pressureTracks, regionalPressureZoom, resolvedPressureFile, useGlobalPressure]);
+  }, [cloudManifest, globalFieldFrame, globalPressureData, globalPressureTracks, language, mapReady, pressureGrid, pressureT, pressureTracks, regionalPressureZoom, resolvedPressureFile, showGlobalPressureIsobars, useGlobalPressure]);
 
   // Clear stale errors when switching field/step/overlay.
   useEffect(() => { setError(''); }, [field, forecastHour, satelliteEnabled, satChannel, lightningEnabled, radarEnabled]);
@@ -4109,6 +4218,9 @@ export default function WeatherMap({
     alsoDrawn.push(language === 'ar' ? 'رصد الضباب بالقمر الصناعي (Meteosat-12/9)' : 'observed satellite fog (Meteosat-12/9)');
   }
   if (fieldRaster && primary !== 'field') alsoDrawn.push(fieldSourceLabel(fieldRaster, language));
+  if (pressureOverlayEnabled && field !== 'pressure') {
+    alsoDrawn.push(language === 'ar' ? 'خطوط الضغط ومراكز L/H' : 'pressure isobars & L/H');
+  }
   if (lightningEnabled && primary !== 'lightning') {
     alsoDrawn.push(forecastHour === 0
       ? (language === 'ar'
@@ -4197,6 +4309,14 @@ export default function WeatherMap({
   const activeLightningRaster = lightningRaster(mtgTimes.lightning, forecastHour);
   const satHasLegend = satelliteEnabled && !!activeSatRaster.legend;
 
+  const pressureOverlayLegend: MapLegend = {
+    kind: 'pressure',
+    unitAr: 'هكتوباسكال',
+    unitEn: 'hPa',
+    noteAr: 'خطوط الضغط كل 4 هكتوباسكال (وكل 2 عند التقريب) · L أحمر = منخفض، H أزرق = مرتفع',
+    noteEn: 'Isobars every 4 hPa (2 hPa zoomed) · Red L = low, blue H = high'
+  };
+
   const activeMapLegend = radarEnabled
     ? radarLegend
     : fieldRaster?.legend
@@ -4209,11 +4329,16 @@ export default function WeatherMap({
             ? activeLightningRaster.legend
             : satHasLegend
               ? activeSatRaster.legend
-              : undefined;
+              : pressureOverlayEnabled
+                ? pressureOverlayLegend
+                : undefined;
 
   const extraLegends: Array<{ title: string; legend: MapLegend }> = [];
   if (radarEnabled && fieldRaster?.legend && activeFieldOption) {
     extraLegends.push({ title: language === 'ar' ? activeFieldOption.ar : activeFieldOption.en, legend: fieldRaster.legend });
+  }
+  if (pressureOverlayEnabled && field !== 'pressure' && activeMapLegend !== pressureOverlayLegend) {
+    extraLegends.push({ title: language === 'ar' ? 'خطوط الضغط' : 'Pressure isobars', legend: pressureOverlayLegend });
   }
   if (observedDustEnabled && activeMapLegend !== currentObservedDustRaster.legend && currentObservedDustRaster.legend) {
     extraLegends.push({ title: t.dustLayer, legend: currentObservedDustRaster.legend });
@@ -4240,7 +4365,9 @@ export default function WeatherMap({
             ? t.lightning
             : satHasLegend
               ? satChannelShort
-              : '';
+              : pressureOverlayEnabled
+                ? (language === 'ar' ? 'خطوط الضغط' : 'Pressure isobars')
+                : '';
 
   const activeRadarFrame = radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))];
   const radarTimeIso = activeRadarFrame ? new Date(activeRadarFrame.time * 1000).toISOString() : '';
@@ -4704,10 +4831,10 @@ export default function WeatherMap({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cssFullscreen, layersOpen, creditsOpen]);
 
-  const expectedMslKey = (useGlobalPressure || needsZ500Contours) && cloudManifest && resolvedPressureFile
+  const expectedMslKey = (showGlobalPressureIsobars || needsZ500Contours) && cloudManifest && resolvedPressureFile
     ? `${cloudManifest.run}:${resolvedPressureFile}`
     : '';
-  const globalPressurePending = (useGlobalPressure || needsZ500Contours)
+  const globalPressurePending = (showGlobalPressureIsobars || needsZ500Contours)
     && !!expectedMslKey
     && pressureLoadFailedKey !== expectedMslKey
     && (!globalPressureData || globalPressureData.key !== expectedMslKey);
@@ -4844,7 +4971,7 @@ export default function WeatherMap({
     ? (language === 'ar' ? 'إظهار تفاصيل المصدر والزمن' : 'Expand source and time')
     : (language === 'ar' ? 'طي بطاقة المصدر والزمن' : 'Collapse source and time');
 
-  const showTimeline = field !== 'none' || radarEnabled || lightningEnabled || satLoopEligible;
+  const showTimeline = field !== 'none' || radarEnabled || lightningEnabled || satLoopEligible || pressureOverlayEnabled;
 
   const renderFieldGroup = (group: FieldGroup, headingAr: string, headingEn: string) => (
     <div className="field-group">
@@ -5170,6 +5297,17 @@ export default function WeatherMap({
             <label>
               <input
                 type="checkbox"
+                checked={pressureOverlayEnabled}
+                onChange={(event) => {
+                  setError('');
+                  setPressureOverlayEnabled(event.target.checked);
+                }}
+              />
+              {language === 'ar' ? 'خطوط الضغط ومراكز المنخفضات (L / H)' : 'Pressure isobars & L / H centres'}
+            </label>
+            <label>
+              <input
+                type="checkbox"
                 checked={windParticlesEnabled && !reducedMotion}
                 disabled={reducedMotion}
                 onChange={(event) => setWindParticlesEnabled(event.target.checked)}
@@ -5220,7 +5358,9 @@ export default function WeatherMap({
                     ? (language === 'ar' ? `القمر الصناعي (${satChannelShort})` : `Satellite (${satChannelShort})`)
                     : polarSatelliteEnabled
                       ? t.polarSatellite
-                      : (language === 'ar' ? 'خريطة الأساس' : 'Base map');
+                      : pressureOverlayEnabled
+                        ? (language === 'ar' ? 'الضغط الجوي' : 'Pressure')
+                        : (language === 'ar' ? 'خريطة الأساس' : 'Base map');
         const readingDisplay = selectedFieldReading?.text
           ?? (field !== 'none'
             ? (noDataBannerText

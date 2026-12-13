@@ -27,16 +27,20 @@ export interface CloudFrame {
   gridC?: string;
   gridD?: string;
   gridE?: string;
+  gridP?: string;
   blendA?: string;
   blendB?: string;
   blendD?: string;
   blendE?: string;
+  blendP?: string;
   gfsA?: string;
   gfsB?: string;
   gfsD?: string;
   gfsE?: string;
+  gfsP?: string;
   iconA?: string;
   iconB?: string;
+  iconP?: string;
   windUv?: string;
   jetUv?: string;
   hasDust?: boolean;
@@ -412,6 +416,12 @@ export function gridFileForField(
     if (model === 'blend' && frame.blendE) return { file: frame.blendE, actualModel: 'blend' };
     if (model === 'gfs' && frame.gfsE) return { file: frame.gfsE, actualModel: 'gfs' };
     return frame.gridE ? { file: frame.gridE, actualModel: 'ecmwf' } : undefined;
+  }
+  if (slot === 'gridP') {
+    if (model === 'blend' && frame.blendP) return { file: frame.blendP, actualModel: 'blend' };
+    if (model === 'gfs' && frame.gfsP) return { file: frame.gfsP, actualModel: 'gfs' };
+    if (model === 'icon' && frame.iconP) return { file: frame.iconP, actualModel: 'icon' };
+    return frame.gridP ? { file: frame.gridP, actualModel: 'ecmwf' } : undefined;
   }
   return undefined;
 }

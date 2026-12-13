@@ -196,6 +196,18 @@ export const jet250Legend: MapLegend = {
   )
 };
 
+export const pressureColorLegend: MapLegend = {
+  kind: 'bands',
+  unitAr: 'هكتوباسكال (سطح البحر)',
+  unitEn: 'hPa (sea level)',
+  noteAr: 'خطوط الضغط كل 4 هكتوباسكال (وكل 2 عند التقريب) · L أحمر = منخفض، H أزرق = مرتفع · الجسيمات تُظهر حركة الرياح السطحية',
+  noteEn: 'Isobars every 4 hPa (2 hPa when zoomed in) · Red L = low, blue H = high · Streamlines show surface wind circulation',
+  bands: makeBands(
+    ['#581C87', '#7C3AED', '#2563EB', '#0284C7', '#06B6D4', '#2DD4BF', '#A7F3D0', '#FDE047', '#FB923C', '#EF4444', '#991B1B'],
+    ['< 964', '976', '988', '996', '1004', '1010', '1013', '1018', '1024', '1032', '1042+']
+  )
+};
+
 export const observedLightningLegend: MapLegend = {
   kind: 'bands',
   primaryLabelAr: 'بروق مرصودة (آخر 5 دقائق)',

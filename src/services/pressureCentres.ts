@@ -205,7 +205,7 @@ function contourLevel(field: number[][], level: number, lat0: number, lon0: numb
   return lines;
 }
 
-/** Isobars every 4 hPa as GeoJSON lines with an `hPa` label property. */
+/** Isobars every 2 hPa (4-hPa major + 2-hPa zoom detail) as GeoJSON lines with an `hPa` label property. */
 export function isobarFeatures(grid: RegionalGrid, t: number) {
   const field = grid.values.pressure_msl[t];
   if (!field) return [];
@@ -218,7 +218,7 @@ export function isobarFeatures(grid: RegionalGrid, t: number) {
   }));
   if (!Number.isFinite(min)) return [];
   const features: Array<{ type: 'Feature'; geometry: { type: 'LineString'; coordinates: Point[] }; properties: { hPa: number } }> = [];
-  for (let level = Math.ceil(min / 4) * 4; level <= max; level += 4) {
+  for (let level = Math.ceil(min / 2) * 2; level <= max; level += 2) {
     contourLevel(fine, level, GRID_DOMAIN.latMin, GRID_DOMAIN.lonMin, GRID_DOMAIN.step / factor)
       .forEach((line) => features.push({
         type: 'Feature',

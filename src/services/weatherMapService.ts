@@ -43,7 +43,8 @@ export const formatFieldReading = (
   value: number,
   language: Language,
   direction?: number,
-  aodValue?: number | null
+  aodValue?: number | null,
+  pressureTendency3h?: number | null
 ) => {
   if (field === 'temperature' || field === 'temp850') {
     return `${Math.round(value)}°`;
@@ -67,7 +68,24 @@ export const formatFieldReading = (
       : `${Math.round(value)} kn (${kmh} km/h)`;
   }
   if (field === 'pressure') {
-    return `${Math.round(value)} ${language === 'ar' ? 'هكتوباسكال' : 'hPa'}`;
+    const base = `${Math.round(value)} ${language === 'ar' ? 'هكتوباسكال' : 'hPa'}`;
+    if (typeof pressureTendency3h === 'number' && Number.isFinite(pressureTendency3h)) {
+      if (Math.abs(pressureTendency3h) < 0.3) {
+        return language === 'ar'
+          ? `${base} (مستقر · 3 س)`
+          : `${base} (steady · 3h)`;
+      }
+      const absVal = Math.abs(pressureTendency3h).toFixed(1);
+      if (pressureTendency3h < 0) {
+        return language === 'ar'
+          ? `${base} (↓ −${absVal} / 3 س)`
+          : `${base} (↓ −${absVal} / 3h)`;
+      }
+      return language === 'ar'
+        ? `${base} (↑ +${absVal} / 3 س)`
+        : `${base} (↑ +${absVal} / 3h)`;
+    }
+    return base;
   }
   if (field === 'z500') {
     const dam = Math.round(value / 10);
@@ -112,7 +130,8 @@ export async function fetchWeatherMapReading(
   signal?: AbortSignal,
   validTime?: string,
   mapModel = 'dwd',
-  sampledGridValue?: number | null
+  sampledGridValue?: number | null,
+  sampledTendency3h?: number | null
 ): Promise<WeatherMapPoint | null> {
   if (field === 'none') return null;
 
@@ -126,13 +145,17 @@ export async function fetchWeatherMapReading(
     forecastHour,
     validTime ?? '',
     mapModel,
-    sampledGridValue !== undefined && sampledGridValue !== null ? sampledGridValue.toFixed(2) : ''
+    sampledGridValue !== undefined && sampledGridValue !== null ? sampledGridValue.toFixed(2) : '',
+    sampledTendency3h !== undefined && sampledTendency3h !== null ? sampledTendency3h.toFixed(1) : ''
   ].join('|');
   const cached = readingCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.point;
 
   let value = Number.NaN;
   let direction: number | undefined;
+  let tendency3h: number | null = typeof sampledTendency3h === 'number' && Number.isFinite(sampledTendency3h)
+    ? sampledTendency3h
+    : null;
   let usedGridFallback = false;
 
   const targetIso = validTime ?? new Date(Date.now() + forecastHour * 3600000).toISOString();
@@ -162,6 +185,7 @@ export async function fetchWeatherMapReading(
     url.searchParams.set('longitude', coordinates.lon.toFixed(3));
     url.searchParams.set('hourly', variables[field]);
     url.searchParams.set('forecast_days', airQuality ? '5' : '11');
+    if (field === 'pressure') url.searchParams.set('past_days', '1');
     url.searchParams.set('timezone', 'UTC');
     if (!airQuality && field !== 'uv' && field !== 'fog') {
       const omModel =
@@ -222,6 +246,15 @@ export async function fetchWeatherMapReading(
       value = typeof sampledGridValue === 'number' && sampledGridValue > 0
         ? sampledGridValue
         : wmoToPtypeCode(wmo, typeof precip === 'number' ? precip : 0);
+    } else if (field === 'pressure') {
+      value = pick('pressure_msl');
+      const pSeries = series('pressure_msl');
+      if (index >= 3) {
+        const prev3 = pSeries[index - 3];
+        if (typeof prev3 === 'number' && Number.isFinite(prev3)) {
+          tendency3h = value - prev3;
+        }
+      }
     } else {
       value = pick(variables[field]);
     }
@@ -244,7 +277,14 @@ export async function fetchWeatherMapReading(
     lon: coordinates.lon,
     value: numericValue,
     direction,
-    label: formatFieldReading(field, usedGridFallback && (field === 'dust' || field === 'aerosol') ? Number.NaN : value, language, direction, aodForLabel),
+    label: formatFieldReading(
+      field,
+      usedGridFallback && (field === 'dust' || field === 'aerosol') ? Number.NaN : value,
+      language,
+      direction,
+      aodForLabel,
+      field === 'pressure' ? tendency3h : undefined
+    ),
     color: ''
   };
   readingCache.set(cacheKey, {

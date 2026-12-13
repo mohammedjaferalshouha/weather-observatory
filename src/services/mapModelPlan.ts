@@ -220,6 +220,11 @@ export const humidityStops: ColourStop[] = smoothStops([
   [37.5, '#FFFF99'], [52.5, '#FFFFCC'], [65.0, '#FFFFE6'], [75.0, '#CBFFCC'],
   [85.0, '#66DC81'], [92.5, '#00BF00'], [97.5, '#009900'], [100.0, '#007801']
 ]);
+export const pressureStops: ColourStop[] = smoothStops([
+  [964.0, '#581C87'], [976.0, '#7C3AED'], [988.0, '#2563EB'], [996.0, '#0284C7'],
+  [1004.0, '#06B6D4'], [1010.0, '#2DD4BF'], [1013.0, '#A7F3D0'], [1018.0, '#FDE047'],
+  [1024.0, '#FB923C'], [1032.0, '#EF4444'], [1042.0, '#991B1B']
+]);
 
 const windColours = ['#B8E3FF', '#7CC6F2', '#39A8D9', '#2BB673', '#F2D13A', '#F29A2E', '#E8552B', '#C7182F', '#8E1B6E'];
 const windThresholds = [5, 10, 15, 20, 25, 30, 40, 50];
