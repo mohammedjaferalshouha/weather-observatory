@@ -1657,6 +1657,81 @@ def build_radar_coverage_geojson(out_dir: str) -> str | None:
     return name
 
 
+def build_radar_coverage_mask(out_dir: str) -> str | None:
+    """
+    Build a pixel-exact global Web Mercator radar coverage mask PNG (`2048×2048`) directly from
+    RainViewer's free `v2/coverage` zoom-3 tiles (64 tiles fetched once in CI = 0 visitor API calls).
+      - Inside radar coverage (`alpha < 128`): 100% transparent (clear = no rain).
+      - Coverage perimeter (2 px edge): bright cyan `#38bdf8`.
+      - Outside radar coverage (`alpha >= 128`): semi-transparent slate-navy + 45° diagonal hatch.
+    """
+    zoom = 3
+    grid_n = 1 << zoom
+    tile_sz = 256
+    dim = grid_n * tile_sz
+    alpha_mask = np.full((dim, dim), 255, dtype=np.uint8)
+    ok_tiles = 0
+
+    def grab(tx: int, ty: int) -> tuple[int, int, np.ndarray | None]:
+        url = f"https://tilecache.rainviewer.com/v2/coverage/0/{tile_sz}/{zoom}/{tx}/{ty}/0/0_0.png"
+        try:
+            raw = fetch(url, timeout=20, retries=2)
+            im = Image.open(io.BytesIO(raw)).convert("RGBA")
+            if im.size != (tile_sz, tile_sz):
+                im = im.resize((tile_sz, tile_sz), Image.Resampling.NEAREST)
+            return tx, ty, np.array(im, dtype=np.uint8)[:, :, 3]
+        except Exception:
+            return tx, ty, None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(grab, tx, ty) for ty in range(grid_n) for tx in range(grid_n)]
+        for fut in futs:
+            tx, ty, a = fut.result()
+            if a is not None:
+                alpha_mask[ty * tile_sz : (ty + 1) * tile_sz, tx * tile_sz : (tx + 1) * tile_sz] = a
+                ok_tiles += 1
+
+    if ok_tiles < 32:
+        print(f"warning: radar coverage mask skipped (only {ok_tiles}/64 tiles loaded)", file=sys.stderr)
+        return None
+
+    uncovered = alpha_mask >= 128
+    covered = ~uncovered
+
+    # Detect 2 px boundary right outside covered regions (pure NumPy shifts, zero scipy needed).
+    near_cov = np.zeros_like(covered)
+    for dy in (-2, -1, 0, 1, 2):
+        for dx in (-2, -1, 0, 1, 2):
+            if dx == 0 and dy == 0:
+                continue
+            shifted = np.roll(covered, shift=dx, axis=1)
+            if dy > 0:
+                shifted_y = np.pad(shifted[:-dy, :], ((dy, 0), (0, 0)), constant_values=False)
+            elif dy < 0:
+                shifted_y = np.pad(shifted[-dy:, :], ((0, -dy), (0, 0)), constant_values=False)
+            else:
+                shifted_y = shifted
+            near_cov |= shifted_y
+    border = uncovered & near_cov
+
+    yy, xx = np.indices((dim, dim), dtype=np.int32)
+    stripe = ((xx + yy) % 12) < 2
+
+    rgba = np.zeros((dim, dim, 4), dtype=np.uint8)
+    # Uncovered base tint (slate-navy)
+    rgba[uncovered] = (12, 26, 48, 122)
+    # 45° diagonal hatch stripes over uncovered areas
+    rgba[uncovered & stripe] = (148, 163, 184, 148)
+    # Bright cyan perimeter separating covered from uncovered
+    rgba[border] = (56, 189, 248, 225)
+
+    name = "radar_coverage_mask.png"
+    out_path = os.path.join(out_dir, name)
+    Image.fromarray(rgba, mode="RGBA").save(out_path, optimize=True, compress_level=9)
+    print(f"radar_coverage_mask: {ok_tiles}/64 tiles ({os.path.getsize(out_path) // 1024}KB)")
+    return name
+
+
 # ---------------------------------------------------------------- Pre-composited 5-satellite global mosaic
 
 SAT_ORDER = ["goesWest", "goesEast", "mtg", "iodc", "himawari"]
@@ -2188,6 +2263,7 @@ def main() -> int:
     print(f"DWD UV baseline days: {sorted_uv_days}")
 
     radar_cov_file = build_radar_coverage_geojson(out)
+    radar_cov_mask = build_radar_coverage_mask(out)
 
     gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
     tp_history: dict[int, np.ndarray] = {}
@@ -2626,6 +2702,8 @@ def main() -> int:
         manifest["uvDays"] = sorted_uv_days
     if radar_cov_file:
         manifest["radarCoverage"] = radar_cov_file
+    if radar_cov_mask:
+        manifest["radarCoverageMask"] = radar_cov_mask
     if sat_world:
         manifest["satWorld"] = sat_world
 

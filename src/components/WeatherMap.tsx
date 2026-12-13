@@ -109,7 +109,7 @@ import {
   type DecodedWindGrid
 } from '../services/windParticlesLayer';
 import {
-  buildRadarCoverageMaskDataUrl,
+  radarCoverageTileUrl,
   radarNowcastTileUrl,
   radarPastTileUrl,
   registerRadarProtocols
@@ -379,8 +379,8 @@ const MapLegendCard = ({
         <>
           {showRadarCoverageKey && (
             <div className="map-radar-coverage-key">
-              <span><i className="cov-inside" /> {language === 'ar' ? 'ضمن تغطية الرادار' : 'Inside radar coverage'}</span>
-              <span><i className="cov-outside" /> {language === 'ar' ? 'خارج تغطية الرادار' : 'No radar coverage'}</span>
+              <span><i className="cov-inside" /> {language === 'ar' ? 'ضمن تغطية الرادار (واضح = لا مطر)' : 'Inside coverage (clear = no rain)'}</span>
+              <span><i className="cov-outside" /> {language === 'ar' ? 'خارج تغطية الرادار (مخطّط)' : 'No radar coverage (hatched)'}</span>
             </div>
           )}
 
@@ -2782,12 +2782,14 @@ export default function WeatherMap({
     return () => controller.abort();
   }, [language, mapReady, radarEnabled, radarFrames.length]);
 
-  // Render Radar echoes (`rvpast://` LRU-cached + `rvnowcast://` optical-flow) + Static Global Coverage Mask.
+  // Render Radar echoes (`rvpast://` LRU-cached + `rvnowcast://` optical-flow) + Pixel-Exact RainViewer Coverage Mask.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const sourceId = 'radar-source';
     const layerId = 'radar-layer';
+    const baseMaskSourceId = 'radar-coverage-base-source';
+    const baseMaskLayerId = 'radar-coverage-base-layer';
     const maskSourceId = 'radar-coverage-mask-source';
     const maskLayerId = 'radar-coverage-mask-layer';
 
@@ -2796,31 +2798,61 @@ export default function WeatherMap({
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       if (map.getLayer(maskLayerId)) map.removeLayer(maskLayerId);
       if (map.getSource(maskSourceId)) map.removeSource(maskSourceId);
+      if (map.getLayer(baseMaskLayerId)) map.removeLayer(baseMaskLayerId);
+      if (map.getSource(baseMaskSourceId)) map.removeSource(baseMaskSourceId);
       if (map.getLayer('radar-coverage-outline')) map.setLayoutProperty('radar-coverage-outline', 'visibility', 'none');
       return;
     }
 
     const labelAnchor = firstBaseLabelLayer(map);
+    if (map.getLayer('radar-coverage-outline')) {
+      map.setLayoutProperty('radar-coverage-outline', 'visibility', 'none');
+    }
 
-    // 1. Static coverage mask (darkens regions outside ground radar range; 0 RainViewer requests).
-    if (radarCoverage && cloudManifest) {
-      const maskUrl = buildRadarCoverageMaskDataUrl(radarCoverage, cloudManifest.maxLat || 85.05112878);
+    // 1. Pixel-exact RainViewer coverage mask (clear inside coverage, cyan border + 45° diagonal hatch outside).
+    //    Uses pre-baked global PNG (`radar_coverage_mask.png`, 0 RV calls) at z < 4 + LRU-cached `rvcov://` tiles at z >= 4.
+    const hasPrebakedMask = !!cloudManifest?.radarCoverageMask;
+    if (hasPrebakedMask && cloudManifest?.radarCoverageMask) {
+      const prebakedUrl = globalFileUrl(cloudManifest, cloudManifest.radarCoverageMask);
       const coords = cloudImageCoordinates(cloudManifest);
-      if (maskUrl) {
-        if (!map.getSource(maskSourceId)) {
-          map.addSource(maskSourceId, { type: 'image', url: maskUrl, coordinates: coords });
-          map.addLayer({
-            id: maskLayerId,
-            type: 'raster',
-            source: maskSourceId,
-            paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-          }, map.getLayer('radar-coverage-outline') ? 'radar-coverage-outline' : labelAnchor);
-        }
+      if (!map.getSource(baseMaskSourceId)) {
+        map.addSource(baseMaskSourceId, { type: 'image', url: prebakedUrl, coordinates: coords });
+        map.addLayer({
+          id: baseMaskLayerId,
+          type: 'raster',
+          source: baseMaskSourceId,
+          maxzoom: 4,
+          paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
+        }, labelAnchor);
       }
-      (map.getSource('radar-coverage') as GeoJSONSource | undefined)?.setData(radarCoverage);
-      if (map.getLayer('radar-coverage-outline')) {
-        map.setLayoutProperty('radar-coverage-outline', 'visibility', 'visible');
-      }
+    } else {
+      if (map.getLayer(baseMaskLayerId)) map.removeLayer(baseMaskLayerId);
+      if (map.getSource(baseMaskSourceId)) map.removeSource(baseMaskSourceId);
+    }
+
+    const tileMaskMinZoom = hasPrebakedMask ? 4 : 0;
+    const tileMaskMaxZoom = hasPrebakedMask ? 6 : 5;
+    const existingMaskLayer = map.getLayer(maskLayerId);
+    if (existingMaskLayer && existingMaskLayer.minzoom !== tileMaskMinZoom) {
+      map.removeLayer(maskLayerId);
+      if (map.getSource(maskSourceId)) map.removeSource(maskSourceId);
+    }
+    if (!map.getSource(maskSourceId)) {
+      map.addSource(maskSourceId, {
+        type: 'raster',
+        tiles: [radarCoverageTileUrl()],
+        tileSize: 256,
+        minzoom: tileMaskMinZoom,
+        maxzoom: tileMaskMaxZoom,
+        bounds: webMercatorBounds
+      });
+      map.addLayer({
+        id: maskLayerId,
+        type: 'raster',
+        source: maskSourceId,
+        minzoom: tileMaskMinZoom,
+        paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
+      }, labelAnchor);
     }
 
     // 2. Radar echo tiles (past via LRU-cached `rvpast://`, nowcast via optical-flow `rvnowcast://`).
@@ -2856,7 +2888,7 @@ export default function WeatherMap({
         'raster-resampling': 'linear'
       }
     }, labelAnchor);
-  }, [cloudManifest, mapReady, radarCoverage, radarEnabled, radarFrameIndex, radarFrames]);
+  }, [cloudManifest, mapReady, radarEnabled, radarFrameIndex, radarFrames]);
 
   // Satellite (GeoColour / Enhanced IR / Water Vapor + 2h loop), Polar Satellite, Observed Dust RGB & Observed Fog RGB.
   useEffect(() => {
@@ -3662,8 +3694,18 @@ export default function WeatherMap({
               ? satChannelShort
               : '';
 
+  const activeRadarFrame = radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))];
+  const radarTimeIso = activeRadarFrame ? new Date(activeRadarFrame.time * 1000).toISOString() : '';
+  const radarTime = radarTimeIso ? `${clock(radarTimeIso)} GMT+3` : '';
+  const radarTimeFull = radarTimeIso ? dayClockTz(radarTimeIso) : '';
+  const radarFrameBadge = activeRadarFrame
+    ? (activeRadarFrame.kind === 'nowcast'
+      ? (language === 'ar' ? `توقع قصير المدى (+${(activeRadarFrame.step ?? 1) * 10} د)` : `Nowcast (+${(activeRadarFrame.step ?? 1) * 10}m)`)
+      : (language === 'ar' ? 'رصد رادار فعلي' : 'Observed radar'))
+    : '';
+
   const activeLegendBaseNote = radarEnabled
-    ? undefined
+    ? (radarTimeFull ? `${radarFrameBadge} · ${radarTimeFull}` : undefined)
     : fieldRaster?.legend
       ? (language === 'ar' ? fieldRaster.noteAr : fieldRaster.noteEn)
       : observedDustEnabled
@@ -3675,16 +3717,6 @@ export default function WeatherMap({
             : satHasLegend
               ? (language === 'ar' ? activeSatRaster.noteAr : activeSatRaster.noteEn)
               : undefined;
-
-  const activeRadarFrame = radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))];
-  const radarTimeIso = activeRadarFrame ? new Date(activeRadarFrame.time * 1000).toISOString() : '';
-  const radarTime = radarTimeIso ? `${clock(radarTimeIso)} GMT+3` : '';
-  const radarTimeFull = radarTimeIso ? clockTz(radarTimeIso) : '';
-  const radarFrameBadge = activeRadarFrame
-    ? (activeRadarFrame.kind === 'nowcast'
-      ? (language === 'ar' ? `توقع قصير المدى (+${(activeRadarFrame.step ?? 1) * 10} د)` : `Nowcast (+${(activeRadarFrame.step ?? 1) * 10}m)`)
-      : (language === 'ar' ? 'رصد رادار فعلي' : 'Observed radar'))
-    : '';
 
   const gridHourIso = new Date(mapStepTime(forecastHour)).toISOString();
   const nowFlooredHourIso = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();

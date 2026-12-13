@@ -66,6 +66,7 @@ export interface CloudManifest {
   iconMslTracks?: string;
   iconBounds?: [number, number, number, number];
   radarCoverage?: string;
+  radarCoverageMask?: string;
   uvDays?: string[];
   satWorld?: SatWorldManifest;
   frames: CloudFrame[];

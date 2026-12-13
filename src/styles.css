@@ -4743,13 +4743,17 @@ body.map-css-fullscreen main {
 }
 
 .map-radar-coverage-key .cov-inside {
-  background: rgba(56, 189, 248, .18);
-  border: 1px dashed #38bdf8;
+  background: rgba(56, 189, 248, .12);
+  border: 1.5px solid #38bdf8;
 }
 
 .map-radar-coverage-key .cov-outside {
-  background: rgba(5, 14, 28, .68);
-  border: 1px solid rgba(255,255,255,.22);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, .62) 0 2px,
+    rgba(12, 26, 48, .78) 2px 7px
+  );
+  border: 1px solid rgba(148, 163, 184, .45);
 }
 
 .map-color-legend.is-collapsed {
