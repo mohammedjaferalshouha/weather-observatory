@@ -364,36 +364,48 @@ function buildLutBytes(field: ShaderField): Uint8Array {
 // Reusable tiny offscreen canvas for exact single-pixel scalar readout on map click.
 const pixelCache = new WeakMap<HTMLImageElement, { w: number; h: number; data: Uint8ClampedArray }>();
 
-/** Samples the decoded physical scalar directly from a loaded RGB grid image at (lon, lat). */
+/** Samples the decoded physical scalar directly from a loaded RGB grid image at (lon, lat), with optional temporal blend. */
 export function sampleGridScalar(
   image: HTMLImageElement | undefined,
   field: ShaderField,
   lon: number,
-  lat: number
+  lat: number,
+  nextImage?: HTMLImageElement,
+  timeMix = 0
 ): number | null {
-  if (!image) return null;
-  let cached = pixelCache.get(image);
-  if (!cached) {
-    const w = image.naturalWidth || image.width;
-    const h = image.naturalHeight || image.height;
-    if (!w || !h) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    ctx.drawImage(image, 0, 0, w, h);
-    cached = { w, h, data: ctx.getImageData(0, 0, w, h).data };
-    pixelCache.set(image, cached);
+  const readByte = (img: HTMLImageElement | undefined): number | null => {
+    if (!img) return null;
+    let cached = pixelCache.get(img);
+    if (!cached) {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+      cached = { w, h, data: ctx.getImageData(0, 0, w, h).data };
+      pixelCache.set(img, cached);
+    }
+    const { w, h, data } = cached;
+    const wrappedLon = ((((lon + 180) % 360) + 360) % 360);
+    const col = Math.floor((wrappedLon / 360) * w) % w;
+    const row = Math.max(0, Math.min(h - 1, Math.round(((90 - lat) / 180) * (h - 1))));
+    const ch = SHADER_FIELD_SPEC[field].channel;
+    const chIdx = ch[0] ? 0 : ch[1] ? 1 : 2;
+    return data[(row * w + col) * 4 + chIdx] / 255;
+  };
+  const u0 = readByte(image);
+  if (u0 === null) return null;
+  if (!SHADER_FIELD_SPEC[field].categorical && nextImage && timeMix > 0.001) {
+    const u1 = readByte(nextImage);
+    if (u1 !== null) {
+      return decodeEncodedValue(field, u0 + (u1 - u0) * Math.max(0, Math.min(1, timeMix)));
+    }
   }
-  const { w, h, data } = cached;
-  const wrappedLon = ((((lon + 180) % 360) + 360) % 360);
-  const col = Math.floor((wrappedLon / 360) * w) % w;
-  const row = Math.max(0, Math.min(h - 1, Math.round(((90 - lat) / 180) * (h - 1))));
-  const ch = SHADER_FIELD_SPEC[field].channel;
-  const chIdx = ch[0] ? 0 : ch[1] ? 1 : 2;
-  const byte = data[(row * w + col) * 4 + chIdx];
-  return decodeEncodedValue(field, byte / 255);
+  return decodeEncodedValue(field, u0);
 }
 
 function latToMercatorY(latDeg: number): number {
@@ -480,6 +492,8 @@ interface CompiledProgram {
   uProjectionTransition: WebGLUniformLocation | null;
   uFallbackMatrix: WebGLUniformLocation | null;
   uGrid: WebGLUniformLocation | null;
+  uGridNext: WebGLUniformLocation | null;
+  uTimeMix: WebGLUniformLocation | null;
   uLut: WebGLUniformLocation | null;
   uTexSize: WebGLUniformLocation | null;
   uChannelMask: WebGLUniformLocation | null;
@@ -536,6 +550,8 @@ function buildFragmentSource(isWebGL2: boolean): string {
     ? `#version 300 es
 precision highp float;
 uniform sampler2D u_grid;
+uniform sampler2D u_grid_next;
+uniform float u_time_mix;
 uniform sampler2D u_lut;
 uniform vec2 u_tex_size;
 uniform vec3 u_channel_mask;
@@ -550,6 +566,8 @@ out vec4 fragColor;
 `
     : `precision highp float;
 uniform sampler2D u_grid;
+uniform sampler2D u_grid_next;
+uniform float u_time_mix;
 uniform sampler2D u_lut;
 uniform vec2 u_tex_size;
 uniform vec3 u_channel_mask;
@@ -569,7 +587,10 @@ float sampleCh(float col, float row) {
   float wrappedCol = mod(col + u_tex_size.x, u_tex_size.x);
   float clampedRow = clamp(row, 0.0, u_tex_size.y - 1.0);
   vec2 uv = vec2((wrappedCol + 0.5) / u_tex_size.x, (clampedRow + 0.5) / u_tex_size.y);
-  return dot(SAMPLE_TEX(u_grid, uv).rgb, u_channel_mask);
+  float a = dot(SAMPLE_TEX(u_grid, uv).rgb, u_channel_mask);
+  if (u_time_mix <= 0.001) return a;
+  float b = dot(SAMPLE_TEX(u_grid_next, uv).rgb, u_channel_mask);
+  return mix(a, b, u_time_mix);
 }
 
 float catmullRom(float p0, float p1, float p2, float p3, float t) {
@@ -778,6 +799,9 @@ export interface GlobalFieldShaderState {
   field: ShaderField | null;
   image: HTMLImageElement | null;
   imageKey: string;
+  nextImage?: HTMLImageElement | null;
+  nextImageKey?: string;
+  timeMix?: number;
   opacity: number;
 }
 
@@ -796,6 +820,10 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
   private image: HTMLImageElement | null = null;
   private imageKey = '';
   private uploadedImageKey = '';
+  private nextImage: HTMLImageElement | null = null;
+  private nextImageKey = '';
+  private uploadedNextImageKey = '';
+  private timeMix = 0;
   private opacity = 0;
   private texWidth = 1440;
   private texHeight = 721;
@@ -806,6 +834,7 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
   private totalIndexCount = 0;
 
   private gridTexture: WebGLTexture | null = null;
+  private nextGridTexture: WebGLTexture | null = null;
   private lutTextures = new Map<ShaderField, WebGLTexture>();
   private programs = new Map<string, CompiledProgram>();
 
@@ -814,9 +843,11 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     this.programs.clear();
     this.lutTextures.clear();
     this.gridTexture = null;
+    this.nextGridTexture = null;
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.uploadedImageKey = '';
+    this.uploadedNextImageKey = '';
     this.initGpuResources(this.gl);
     this.map?.triggerRepaint();
   };
@@ -834,6 +865,9 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     this.field = next.field;
     this.image = next.image;
     this.imageKey = next.imageKey;
+    this.nextImage = next.nextImage ?? null;
+    this.nextImageKey = next.nextImageKey ?? '';
+    this.timeMix = next.nextImage ? Math.max(0, Math.min(1, next.timeMix ?? 0)) : 0;
     this.opacity = next.opacity;
     this.map?.triggerRepaint();
   }
@@ -856,7 +890,8 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       const vb = gl.createBuffer();
       const ib = gl.createBuffer();
       const gridTex = gl.createTexture();
-      if (!vb || !ib || !gridTex) {
+      const nextGridTex = gl.createTexture();
+      if (!vb || !ib || !gridTex || !nextGridTex) {
         this.markFailed();
         return;
       }
@@ -872,6 +907,7 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       this.vertexBuffer = vb;
       this.indexBuffer = ib;
       this.gridTexture = gridTex;
+      this.nextGridTexture = nextGridTex;
 
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
@@ -955,6 +991,8 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       uProjectionTransition: gl.getUniformLocation(program, 'u_projection_transition'),
       uFallbackMatrix: gl.getUniformLocation(program, 'u_projection_fallback_matrix'),
       uGrid: gl.getUniformLocation(program, 'u_grid'),
+      uGridNext: gl.getUniformLocation(program, 'u_grid_next'),
+      uTimeMix: gl.getUniformLocation(program, 'u_time_mix'),
       uLut: gl.getUniformLocation(program, 'u_lut'),
       uTexSize: gl.getUniformLocation(program, 'u_tex_size'),
       uChannelMask: gl.getUniformLocation(program, 'u_channel_mask'),
@@ -1007,6 +1045,30 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       this.uploadedImageKey = this.imageKey;
     }
 
+    const canBlendNext =
+      !!this.nextImage
+      && this.timeMix > 0.001
+      && !SHADER_FIELD_SPEC[this.field].categorical
+      && !!this.nextGridTexture;
+    if (canBlendNext && this.nextImage && this.nextGridTexture && this.uploadedNextImageKey !== this.nextImageKey) {
+      const nw = this.nextImage.naturalWidth || this.nextImage.width;
+      const nh = this.nextImage.naturalHeight || this.nextImage.height;
+      if (nw > 0 && nh > 0) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, this.nextGridTexture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.nextImage);
+        this.uploadedNextImageKey = this.nextImageKey;
+      }
+    }
+
     const proj = options.defaultProjectionData;
     const isGlobe = options.shaderData.variantName === 'globe';
     const spec = SHADER_FIELD_SPEC[this.field];
@@ -1027,6 +1089,8 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     if (prog.uOpacity) gl.uniform1f(prog.uOpacity, this.opacity);
     if (prog.uGlobeClip) gl.uniform1f(prog.uGlobeClip, isGlobe ? 1.0 : 0.0);
     if (prog.uCategorical) gl.uniform1f(prog.uCategorical, spec.categorical ? 1.0 : 0.0);
+    const activeMix = canBlendNext && this.uploadedNextImageKey === this.nextImageKey ? this.timeMix : 0.0;
+    if (prog.uTimeMix) gl.uniform1f(prog.uTimeMix, activeMix);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.gridTexture);
@@ -1035,6 +1099,10 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, lutTex);
     if (prog.uLut) gl.uniform1i(prog.uLut, 1);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, activeMix > 0.001 && this.nextGridTexture ? this.nextGridTexture : this.gridTexture);
+    if (prog.uGridNext) gl.uniform1i(prog.uGridNext, 2);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
     gl.enableVertexAttribArray(prog.aPos);
@@ -1060,9 +1128,11 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
     this.lutTextures.forEach((tex) => gl.deleteTexture(tex));
     this.lutTextures.clear();
     if (this.gridTexture) gl.deleteTexture(this.gridTexture);
+    if (this.nextGridTexture) gl.deleteTexture(this.nextGridTexture);
     if (this.vertexBuffer) gl.deleteBuffer(this.vertexBuffer);
     if (this.indexBuffer) gl.deleteBuffer(this.indexBuffer);
     this.gridTexture = null;
+    this.nextGridTexture = null;
     this.vertexBuffer = null;
     this.indexBuffer = null;
     this.map = null;

@@ -1,4 +1,4 @@
-import { mapStepTime } from './dwdRuns';
+import { mapNowHour, mapStepTime } from './dwdRuns';
 import type { PressureCentre } from './pressureCentres';
 import { SHADER_FIELD_SPEC, type ShaderField } from './globalFieldShader';
 
@@ -159,50 +159,104 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
   return pending;
 }
 
-/** Available forecast lead hours from the loaded manifest (relative to now, snapped to 3h/6h). */
+const MAX_TEN_DAY_HOURS = 240;
+
+/**
+ * Available forecast lead hours from the loaded manifest relative to the current completed hour (`mapNowHour`),
+ * capped cleanly at exactly `+240` h (10 days) whenever the manifest covers 10 full days!
+ */
 export function manifestForecastHours(manifest: CloudManifest | null, now = Date.now()): number[] {
   if (!manifest?.frames?.length) return [0, 3, 6, 9, 12, 18, 24, 36, 48, 72];
-  const baseSlot = mapStepTime(0, now);
-  const hours: number[] = [];
-  const seen = new Set<number>();
+  const baseMs = mapNowHour(now);
+  const hours: number[] = [0];
+  const seen = new Set<number>([0]);
+  let maxValidMs = -Infinity;
   for (const frame of manifest.frames) {
     const validMs = Date.parse(frame.valid);
     if (!Number.isFinite(validMs)) continue;
-    const h = Math.round((validMs - baseSlot) / 3600000);
-    if (h < 0 || seen.has(h)) continue;
+    if (validMs > maxValidMs) maxValidMs = validMs;
+    const h = Math.round((validMs - baseMs) / 3600000);
+    if (h <= 0 || h > MAX_TEN_DAY_HOURS || seen.has(h)) continue;
     seen.add(h);
     hours.push(h);
   }
-  if (!hours.length) return [0, 6, 12, 24, 48, 72];
-  if (!seen.has(0)) hours.unshift(0);
+  // If manifest genuinely extends >= 240h from the current hour, include exact +240h (10 days) via bracketing frames.
+  if (maxValidMs >= baseMs + MAX_TEN_DAY_HOURS * 3600000 && !seen.has(MAX_TEN_DAY_HOURS)) {
+    hours.push(MAX_TEN_DAY_HOURS);
+  }
+  if (hours.length <= 1) return [0, 6, 12, 24, 48, 72];
   return hours.sort((a, b) => a - b);
 }
 
-/** Nearest frame to the requested lead hour; for "Now" (0h) strictly picks the newest frame <= now (never future). */
-export function cloudFrameFor(manifest: CloudManifest, forecastHour: number, now = Date.now()) {
-  if (forecastHour <= 0) {
-    let latestPast: CloudFrame | undefined;
-    let latestPastMs = -Infinity;
-    for (const frame of manifest.frames) {
-      const ms = Date.parse(frame.valid);
-      if (Number.isFinite(ms) && ms <= now && ms > latestPastMs) {
-        latestPastMs = ms;
-        latestPast = frame;
-      }
-    }
-    if (latestPast && now - latestPastMs <= 6 * 3600000) return latestPast;
-  }
-  const target = mapStepTime(forecastHour, now);
-  let best: CloudFrame | undefined;
-  let gap = Infinity;
+export interface CloudFrameBracket {
+  frame: CloudFrame;
+  nextFrame?: CloudFrame;
+  mix: number;
+  validIso: string;
+}
+
+/**
+ * Finds the exact bounding real manifest frames `[frame, nextFrame]` around `mapStepTime(forecastHour, now)`
+ * so hourly "Now" (e.g. 11:00 between 09:00 and 12:00) and exact `+240h` render smooth physical interpolation
+ * between real model output steps without ever rounding forward or lagging 2+ hours behind.
+ */
+export function cloudFrameBracket(
+  manifest: CloudManifest,
+  forecastHour: number,
+  now = Date.now()
+): CloudFrameBracket | undefined {
+  if (!manifest.frames.length) return undefined;
+  const targetMs = mapStepTime(forecastHour, now);
+  let prev: CloudFrame | undefined;
+  let prevMs = -Infinity;
+  let next: CloudFrame | undefined;
+  let nextMs = Infinity;
+
   for (const frame of manifest.frames) {
-    const d = Math.abs(Date.parse(frame.valid) - target);
-    if (d < gap) {
-      gap = d;
-      best = frame;
+    const ms = Date.parse(frame.valid);
+    if (!Number.isFinite(ms)) continue;
+    if (ms <= targetMs && ms > prevMs) {
+      prevMs = ms;
+      prev = frame;
+    }
+    if (ms >= targetMs && ms < nextMs) {
+      nextMs = ms;
+      next = frame;
     }
   }
-  return best && gap <= 3.5 * 3600000 ? best : undefined;
+
+  if (prev && next) {
+    if (prevMs === targetMs) {
+      return { frame: prev, mix: 0, validIso: prev.valid };
+    }
+    if (nextMs === targetMs) {
+      return { frame: next, mix: 0, validIso: next.valid };
+    }
+    const span = nextMs - prevMs;
+    if (span > 0 && span <= 6.5 * 3600000) {
+      const mix = Math.max(0, Math.min(1, (targetMs - prevMs) / span));
+      return {
+        frame: prev,
+        nextFrame: next,
+        mix,
+        validIso: new Date(targetMs).toISOString()
+      };
+    }
+  }
+
+  if (prev && targetMs - prevMs <= 6 * 3600000) {
+    return { frame: prev, mix: 0, validIso: prev.valid };
+  }
+  if (next && nextMs - targetMs <= 3.5 * 3600000) {
+    return { frame: next, mix: 0, validIso: next.valid };
+  }
+  return undefined;
+}
+
+/** Nearest / bracketing base frame to the requested lead hour. */
+export function cloudFrameFor(manifest: CloudManifest, forecastHour: number, now = Date.now()) {
+  const bracket = cloudFrameBracket(manifest, forecastHour, now);
+  return bracket?.frame;
 }
 
 export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>

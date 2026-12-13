@@ -21,16 +21,23 @@ export function dwdReferenceTime(layer: string, now = Date.now()): string {
 }
 
 /**
+ * Current completed whole hour (`<= now`) — never rounds forward into the future,
+ * and stays within < 60 min of real Amman time (never 2+ hours behind!).
+ */
+export function mapNowHour(now = Date.now()): number {
+  const hour = 3600000;
+  return Math.floor(now / hour) * hour;
+}
+
+/**
  * ONE time rule for every instant map field, every model and every card:
- * "Now" (`hours === 0`) floors to the most recent completed 3-hourly synoptic slot
- * (`<= now`) — NEVER rounding forward into the future! Future lead steps advance
- * cleanly from that non-forward base slot.
+ * "Now" (`hours === 0`) anchors to the current completed whole hour (`mapNowHour`),
+ * and future lead steps advance from that base hour.
  */
 export function mapStepTime(hours: number, now = Date.now()): number {
-  const slot = 3 * 3600000;
-  const baseFloor = Math.floor(now / slot) * slot;
-  if (hours <= 0) return baseFloor;
-  return baseFloor + Math.round(hours) * 3600000;
+  const baseHour = mapNowHour(now);
+  if (hours <= 0) return baseHour;
+  return baseHour + Math.round(hours) * 3600000;
 }
 
 /** Valid time for a lead of `hours` from now, snapped to the layer's time step (never rounding Now forward). */

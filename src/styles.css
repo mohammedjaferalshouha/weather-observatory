@@ -4567,15 +4567,25 @@ body.map-css-fullscreen main {
   white-space: nowrap;
 }
 
-.map-status-collapsed-summary span {
+.map-status-collapsed-summary .collapsed-sep {
   flex: 0 0 auto;
 }
 
-.map-status-collapsed-summary span:last-child {
-  flex: 1 1 auto;
+.map-status-collapsed-summary .collapsed-time {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-status-collapsed-summary .collapsed-tz {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-style: normal;
+  font-size: .58rem;
+  color: #7dd3fc;
+  font-weight: 600;
 }
 
 .map-status-collapsed-summary .mini-loader {

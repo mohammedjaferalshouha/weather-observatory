@@ -1,4 +1,4 @@
-import { mapStepTime } from '../services/dwdRuns';
+import { mapNowHour, mapStepTime } from '../services/dwdRuns';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FiActivity,
@@ -58,6 +58,7 @@ import {
 } from '../services/regionalGrid';
 import { latestMtgTime } from '../services/mtgImagery';
 import {
+  cloudFrameBracket,
   cloudFrameFor,
   cloudFrameUrl,
   cloudImageCoordinates,
@@ -759,9 +760,27 @@ export default function WeatherMap({
   const [decodedWindGrid, setDecodedWindGrid] = useState<{ key: string; grid: DecodedWindGrid; isJet: boolean } | null>(null);
   const [viewportNonce, setViewportNonce] = useState(0);
   const [animHour, setAnimHour] = useState<number | null>(null);
+  // Live hourly wall-clock anchor so "Now" advances automatically on the hour without reloading the page.
+  const [nowHourMs, setNowHourMs] = useState(() => mapNowHour(Date.now()));
+
+  useEffect(() => {
+    const syncClock = () => {
+      const next = mapNowHour(Date.now());
+      setNowHourMs((prev) => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncClock, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncClock();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
 
   const selectedCoordinates = pendingLocation ?? location;
-  const futureHours = useMemo(() => manifestForecastHours(cloudManifest), [cloudManifest]);
+  const futureHours = useMemo(() => manifestForecastHours(cloudManifest, nowHourMs), [cloudManifest, nowHourMs]);
   const safeHourIndex = Math.min(forecastHourIndex, Math.max(0, futureHours.length - 1));
   const forecastHour = futureHours[safeHourIndex] ?? 0;
 
@@ -819,9 +838,10 @@ export default function WeatherMap({
     && lightningEnabled
     && forecastHour > 0;
 
-  const globalFieldFrame = cloudManifest
-    ? cloudFrameFor(cloudManifest, field === 'pressure' ? pressureHour : forecastHour)
+  const globalFieldBracket = cloudManifest
+    ? cloudFrameBracket(cloudManifest, field === 'pressure' ? pressureHour : forecastHour, nowHourMs)
     : undefined;
+  const globalFieldFrame = globalFieldBracket?.frame;
 
   const hasGlobalDust = field === 'dust' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasDust;
   const hasGlobalAerosol = field === 'aerosol' && !!globalFieldFrame?.gridC && !!globalFieldFrame?.hasAerosol;
@@ -848,6 +868,24 @@ export default function WeatherMap({
   const resolvedShaderGrid = shaderMainField
     ? gridFileForField(globalFieldFrame, shaderMainField, effectiveGlobalModel)
     : undefined;
+  const resolvedNextShaderGrid =
+    shaderMainField
+    && shaderMainField !== 'ptype'
+    && globalFieldBracket?.nextFrame
+    && globalFieldBracket.mix > 0.001
+      ? gridFileForField(globalFieldBracket.nextFrame, shaderMainField, effectiveGlobalModel)
+      : undefined;
+  const globalNextGridFile =
+    resolvedNextShaderGrid && resolvedNextShaderGrid.file !== resolvedShaderGrid?.file
+      ? resolvedNextShaderGrid.file
+      : undefined;
+  const globalFieldTimeMix = globalNextGridFile && globalFieldBracket ? globalFieldBracket.mix : 0;
+  const globalFieldValidIso =
+    globalFieldBracket
+      ? (field === 'pressure' || field === 'ptype' || !globalNextGridFile
+        ? globalFieldBracket.frame.valid
+        : globalFieldBracket.validIso)
+      : undefined;
 
   const resolvedPressureFile = resolvePressureFile(globalFieldFrame, effectiveGlobalModel);
 
@@ -864,7 +902,7 @@ export default function WeatherMap({
   })();
 
   const globalCloudBase = field === 'clouds' && forecastHour > 0 && cloudManifest
-    ? cloudFrameFor(cloudManifest, forecastHour)
+    ? cloudFrameFor(cloudManifest, forecastHour, nowHourMs)
     : undefined;
 
   const useGlobalFieldDirect = (!!globalFieldFile && isGlobalModelSource) || isSingleGlobalOnlyField && !!globalFieldFile;
@@ -889,7 +927,7 @@ export default function WeatherMap({
   const useGlobalWind = useGlobalField && (field === 'wind' || field === 'gusts' || field === 'jet250');
 
   const globalCapeFrame = cloudManifest && lightningEnabled && forecastHour > 0
-    ? cloudFrameFor(cloudManifest, forecastHour)
+    ? cloudFrameFor(cloudManifest, forecastHour, nowHourMs)
     : undefined;
   const resolvedCapeGrid = gridFileForField(globalCapeFrame, 'cape', effectiveGlobalModel);
   const useGlobalCapeDirect = !!(resolvedCapeGrid || globalCapeFrame?.cape) && isGlobalModelSource;
@@ -986,7 +1024,7 @@ export default function WeatherMap({
           supportsForecast: true,
           tileSize: 512,
           tileUrl: '',
-          validTime: globalFieldFrame.valid
+          validTime: globalFieldValidIso ?? globalFieldFrame.valid
         };
 
         if (field === 'clouds') {
@@ -1018,7 +1056,7 @@ export default function WeatherMap({
           };
         }
         if (field === 'precipitation') {
-          const endMs = Date.parse(globalFieldFrame.valid);
+          const endMs = Date.parse(globalFieldValidIso ?? globalFieldFrame.valid);
           const windowStart = Number.isFinite(endMs)
             ? new Date(endMs - 6 * 3600000).toISOString()
             : undefined;
@@ -1171,11 +1209,11 @@ export default function WeatherMap({
             opacity: 0.76,
             runTime: cloudManifest.gefsRun,
             timeKind: 'instant',
-            validTime: globalFieldFrame.valid
+            validTime: globalFieldValidIso ?? globalFieldFrame.valid
           };
         }
         if (field === 'aerosol' && hasGlobalAerosol) {
-          return globalAerosolRaster(cloudManifest.gefsRun, globalFieldFrame.valid);
+          return globalAerosolRaster(cloudManifest.gefsRun, globalFieldValidIso ?? globalFieldFrame.valid);
         }
         if (field === 'uv' && hasGlobalUv) {
           const isHourly = !!globalFieldFrame.hasHourlyUv;
@@ -1199,7 +1237,7 @@ export default function WeatherMap({
             opacity: 0.74,
             runTime: isHourly ? (cloudManifest.gfsRun ?? cloudManifest.run) : undefined,
             timeKind: isHourly ? 'instant' : 'daily',
-            validTime: isHourly ? globalFieldFrame.valid : `${globalFieldFrame.uvDay}T12:00:00Z`
+            validTime: isHourly ? (globalFieldValidIso ?? globalFieldFrame.valid) : `${globalFieldFrame.uvDay}T12:00:00Z`
           };
         }
       }
@@ -1217,6 +1255,7 @@ export default function WeatherMap({
       forecastHour,
       globalFieldFile,
       globalFieldFrame,
+      globalFieldValidIso,
       hasGlobalAerosol,
       hasGlobalDust,
       hasGlobalUv,
@@ -2041,7 +2080,9 @@ export default function WeatherMap({
       ? Math.min(tileRaster.opacity, field === 'clouds' ? 0.5 : 0.72)
       : tileRaster.opacity;
     const imageKey = `${cloudManifest.run}:${globalGridFile}`;
+    const nextImageKey = globalNextGridFile ? `${cloudManifest.run}:${globalNextGridFile}` : '';
     const cached = getCachedGlobalGridImage(cloudManifest, globalGridFile);
+    const cachedNext = globalNextGridFile ? getCachedGlobalGridImage(cloudManifest, globalNextGridFile) : undefined;
     let cancelled = false;
 
     const prefetchAhead = () => {
@@ -2049,24 +2090,48 @@ export default function WeatherMap({
         const nextIdx = (safeHourIndex + offset) % futureHours.length;
         const nextHour = futureHours[nextIdx];
         if (shaderMainField === 'clouds' && nextHour === 0) return;
-        prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), shaderMainField, effectiveGlobalModel);
+        prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour, nowHourMs), shaderMainField, effectiveGlobalModel);
       });
     };
 
-    if (cached) {
-      shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
+    if (cached && (!globalNextGridFile || cachedNext)) {
+      shader.setState({
+        field: shaderMainField,
+        image: cached,
+        imageKey,
+        nextImage: cachedNext ?? null,
+        nextImageKey,
+        timeMix: globalFieldTimeMix,
+        opacity
+      });
       prevShaderFieldRef.current = shaderMainField;
       setShaderFieldLoading(false);
       prefetchAhead();
     } else {
-      if (prevShaderFieldRef.current !== shaderMainField) {
+      if (cached) {
+        shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
+        prevShaderFieldRef.current = shaderMainField;
+      } else if (prevShaderFieldRef.current !== shaderMainField) {
         shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
       }
-      setShaderFieldLoading(true);
-      loadGlobalGridImage(cloudManifest, globalGridFile)
-        .then((image) => {
+      setShaderFieldLoading(!cached);
+      Promise.all([
+        cached ? Promise.resolve(cached) : loadGlobalGridImage(cloudManifest, globalGridFile),
+        globalNextGridFile
+          ? (cachedNext ? Promise.resolve(cachedNext) : loadGlobalGridImage(cloudManifest, globalNextGridFile).catch(() => null))
+          : Promise.resolve(null)
+      ])
+        .then(([image, nextImg]) => {
           if (cancelled) return;
-          shader.setState({ field: shaderMainField, image, imageKey, opacity });
+          shader.setState({
+            field: shaderMainField,
+            image,
+            imageKey,
+            nextImage: nextImg,
+            nextImageKey,
+            timeMix: nextImg ? globalFieldTimeMix : 0,
+            opacity
+          });
           prevShaderFieldRef.current = shaderMainField;
           setShaderFieldLoading(false);
           setShaderLoadFailed(false);
@@ -2081,7 +2146,7 @@ export default function WeatherMap({
     }
 
     return () => { cancelled = true; };
-  }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalGridFile, mapReady, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
+  }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalFieldTimeMix, globalGridFile, globalNextGridFile, mapReady, nowHourMs, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
 
   // Global NOAA GFS Fog/Visibility underlay whenever Observed Fog is enabled so East Asia,
   // Australia, Pacific, Americas & poles seamlessly show global fog outside Meteosat-12/9's disc.
@@ -2092,7 +2157,7 @@ export default function WeatherMap({
       fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
       return;
     }
-    const nowFrame = cloudFrameFor(cloudManifest, 0);
+    const nowFrame = cloudFrameFor(cloudManifest, 0, nowHourMs);
     const fogGrid = gridFileForField(nowFrame, 'fog', 'ecmwf');
     if (!fogGrid?.file) {
       fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
@@ -2177,7 +2242,7 @@ export default function WeatherMap({
     // Prefetch next 2 forecast steps for instant playback.
     [1, 2].forEach((offset) => {
       const nextHour = futureHours[(safeHourIndex + offset) % futureHours.length];
-      const nextFrame = cloudFrameFor(cloudManifest, nextHour);
+      const nextFrame = cloudFrameFor(cloudManifest, nextHour, nowHourMs);
       const nextFile = resolvePressureFile(nextFrame, effectiveGlobalModel);
       if (nextFrame && nextFile && nextFile !== resolvedPressureFile) {
         loadGlobalPressureFrame(cloudManifest, nextFrame, effectiveGlobalModel).catch(() => undefined);
@@ -2209,7 +2274,7 @@ export default function WeatherMap({
         .catch(() => undefined);
       // Prefetch next step wind UV.
       const nextHour = futureHours[(safeHourIndex + 1) % futureHours.length];
-      const nextFrame = cloudFrameFor(cloudManifest, nextHour);
+      const nextFrame = cloudFrameFor(cloudManifest, nextHour, nowHourMs);
       const nextUv = isJet ? nextFrame?.jetUv : nextFrame?.windUv;
       if (nextUv) loadGlobalGridImage(cloudManifest, nextUv).catch(() => undefined);
     } else if (!isJet && globalFieldFrame.windVec) {
@@ -2530,8 +2595,16 @@ export default function WeatherMap({
         : undefined;
       if (sampleTargetField && gridSpec?.file) {
         const cachedImg = getCachedGlobalGridImage(cloudManifest, gridSpec.file);
+        const nextCachedImg = globalNextGridFile ? getCachedGlobalGridImage(cloudManifest, globalNextGridFile) : undefined;
         if (cachedImg) {
-          sampled = sampleGridScalar(cachedImg, sampleTargetField, pendingLocation.lon, pendingLocation.lat);
+          sampled = sampleGridScalar(
+            cachedImg,
+            sampleTargetField,
+            pendingLocation.lon,
+            pendingLocation.lat,
+            nextCachedImg,
+            globalFieldTimeMix
+          );
         }
       }
       if ((field === 'wind' || field === 'jet250') && decodedWindGrid) {
@@ -2617,7 +2690,9 @@ export default function WeatherMap({
     fieldRaster?.validTime,
     forecastHour,
     globalFieldFrame,
+    globalFieldTimeMix,
     globalGridFile,
+    globalNextGridFile,
     hasGlobalAerosol,
     hasGlobalDust,
     hasGlobalUv,
@@ -3117,7 +3192,7 @@ export default function WeatherMap({
       const prefetchNextCape = () => {
         const nextHour = futureHours[(safeHourIndex + 1) % futureHours.length];
         if (nextHour > 0) {
-          prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour), 'cape', effectiveGlobalModel);
+          prefetchGlobalGridImage(cloudManifest, cloudFrameFor(cloudManifest, nextHour, nowHourMs), 'cape', effectiveGlobalModel);
         }
       };
       if (cached) {
@@ -3468,12 +3543,17 @@ export default function WeatherMap({
     : '';
   const maxForecastHour = futureHours[futureHours.length - 1] ?? 72;
   const maxForecastDays = Math.floor(maxForecastHour / 24);
-  const horizonLabelAr = maxForecastHour >= 240
-    ? `حتى 10 أيام (+${maxForecastHour} س)`
-    : `حتى ${maxForecastDays} أيام (+${maxForecastHour} س)`;
-  const horizonLabelEn = maxForecastHour >= 240
-    ? `up to 10 days (+${maxForecastHour} h)`
-    : `up to ${maxForecastDays} days (+${maxForecastHour} h)`;
+  const maxRemHours = maxForecastHour % 24;
+  const horizonLabelAr = maxForecastHour === 240
+    ? 'حتى 10 أيام (+240 س)'
+    : maxRemHours === 0
+      ? `حتى ${maxForecastDays} أيام (+${maxForecastHour} س)`
+      : `حتى ${maxForecastDays} أيام و${maxRemHours} س (+${maxForecastHour} س)`;
+  const horizonLabelEn = maxForecastHour === 240
+    ? 'up to 10 days (+240 h)'
+    : maxRemHours === 0
+      ? `up to ${maxForecastDays} days (+${maxForecastHour} h)`
+      : `up to ${maxForecastDays}d ${maxRemHours}h (+${maxForecastHour} h)`;
 
   const usingSatWorldBase = satWorldFresh && !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
     && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
@@ -3740,8 +3820,8 @@ export default function WeatherMap({
               ? (language === 'ar' ? activeSatRaster.noteAr : activeSatRaster.noteEn)
               : undefined;
 
-  const gridHourIso = new Date(mapStepTime(forecastHour)).toISOString();
-  const nowFlooredHourIso = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
+  const gridHourIso = new Date(mapStepTime(forecastHour, nowHourMs)).toISOString();
+  const nowFlooredHourIso = new Date(nowHourMs).toISOString();
   const satelliteImageText = (iso?: string) => iso
     ? (language === 'ar' ? `صورة القمر: ${clockTz(iso)}` : `Satellite image: ${clockTz(iso)}`)
     : (language === 'ar' ? 'جاري جلب آخر صورة…' : 'Loading the latest image…');
@@ -4619,8 +4699,15 @@ export default function WeatherMap({
             <div className="map-status-collapsed-summary">
               {layerLoadingActive && <span className="mini-loader" />}
               <strong>{activeFieldOption && field !== 'none' ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en) : location.name}</strong>
-              <span>·</span>
-              <span>{mapTimeText}</span>
+              <span className="collapsed-sep">·</span>
+              <span className="collapsed-time">
+                {radarEnabled
+                  ? (radarTimeIso ? clock(radarTimeIso) : (language === 'ar' ? 'الرادار' : 'Radar'))
+                  : satLoopActive || (fieldRaster?.observedClouds) || (!fieldRaster && (observedDustEnabled || observedFogEnabled || satelliteEnabled))
+                    ? (clock(oldestSat ?? effectiveDustTime ?? effectiveFogTime) || forecastTimeLabel)
+                    : `${forecastTimeLabel} ${clock(fieldRaster?.validTime ?? nowFlooredHourIso)}`}
+              </span>
+              <em className="collapsed-tz">{tzLabel}</em>
             </div>
           ) : (
             <>
