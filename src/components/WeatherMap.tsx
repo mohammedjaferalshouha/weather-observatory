@@ -315,7 +315,9 @@ const MapLegendCard = ({
   showRadarCoverageKey,
   showParticlesToggle,
   particlesActive,
-  onToggleParticles
+  onToggleParticles,
+  forceCollapseTick,
+  onExpand
 }: {
   language: Language;
   legend: MapLegend;
@@ -326,6 +328,8 @@ const MapLegendCard = ({
   showParticlesToggle?: boolean;
   particlesActive?: boolean;
   onToggleParticles?: () => void;
+  forceCollapseTick?: number;
+  onExpand?: () => void;
 }) => {
   const bands = legend.bands ?? [];
   const secondaryBands = legend.secondaryBands ?? [];
@@ -336,6 +340,12 @@ const MapLegendCard = ({
   // On mobile phones, start collapsed so >80% of the live map stays unobscured.
   const [compact, setCompact] = useState(() => isCompactMapViewport());
   const [collapsed, setCollapsed] = useState(() => isCompactMapViewport());
+
+  useEffect(() => {
+    if (forceCollapseTick && forceCollapseTick > 0) {
+      setCollapsed(true);
+    }
+  }, [forceCollapseTick]);
   const hasMore = !!(secondaryBands.length || (extras && extras.length > 0) || legendNote || note || legend.kind === 'bands');
   const collapseLabel = collapsed
     ? (language === 'ar' ? 'إظهار مفتاح الألوان' : 'Expand legend')
@@ -371,7 +381,11 @@ const MapLegendCard = ({
             aria-expanded={!collapsed}
             aria-label={collapseLabel}
             title={collapseLabel}
-            onClick={() => setCollapsed((c) => !c)}
+            onClick={() => setCollapsed((c) => {
+              const next = !c;
+              if (!next) onExpand?.();
+              return next;
+            })}
           >
             {collapsed ? <FiChevronUp /> : <FiChevronDown />}
           </button>
@@ -730,6 +744,7 @@ export default function WeatherMap({
   const [windParticlesEnabled, setWindParticlesEnabled] = useState(() => !reducedMotion);
   const [layersOpen, setLayersOpen] = useState(false);
   const [statusCollapsed, setStatusCollapsed] = useState(() => isCompactMapViewport());
+  const [legendCollapseTick, setLegendCollapseTick] = useState(0);
   const [overlaysHidden, setOverlaysHidden] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -4649,6 +4664,10 @@ export default function WeatherMap({
           showParticlesToggle={useGlobalWind && !reducedMotion}
           particlesActive={windParticlesEnabled && !reducedMotion}
           onToggleParticles={() => setWindParticlesEnabled((v) => !v)}
+          forceCollapseTick={legendCollapseTick}
+          onExpand={() => {
+            if (isCompactMapViewport()) setStatusCollapsed(true);
+          }}
         />
       )}
 
@@ -4680,26 +4699,28 @@ export default function WeatherMap({
                 : (language === 'ar' ? 'اختر طبقة لقراءة قيمتها' : 'Select a layer to read values'));
         return (
           <div className="map-selection-card glass-card" role="status">
-            <div className="map-selection-header">
-              <strong>{language === 'ar' ? 'النقطة المحددة' : 'Selected point'}</strong>
-              <span className="map-coords-readout">
-                {language === 'ar' ? (
-                  <>
-                    <bdi dir="ltr">{Math.abs(pendingLocation.lat).toFixed(2)}°</bdi> {pendingLocation.lat >= 0 ? 'ش' : 'ج'}
-                    {' · '}
-                    <bdi dir="ltr">{Math.abs(pendingLocation.lon).toFixed(2)}°</bdi> {pendingLocation.lon >= 0 ? 'ق' : 'غ'}
-                  </>
-                ) : (
-                  <span dir="ltr">
-                    {Math.abs(pendingLocation.lat).toFixed(2)}° {pendingLocation.lat >= 0 ? 'N' : 'S'} · {Math.abs(pendingLocation.lon).toFixed(2)}° {pendingLocation.lon >= 0 ? 'E' : 'W'}
-                  </span>
-                )}
-              </span>
-            </div>
-            <div className="map-selection-reading">
-              <span className="map-selection-layer-name">{activeLayerLabel}</span>
-              <strong>{readingDisplay}</strong>
-              {field !== 'none' && <small>{readingTimeText}</small>}
+            <div className="map-selection-top">
+              <div className="map-selection-header">
+                <strong>{language === 'ar' ? 'النقطة المحددة' : 'Selected point'}</strong>
+                <span className="map-coords-readout">
+                  {language === 'ar' ? (
+                    <>
+                      <bdi dir="ltr">{Math.abs(pendingLocation.lat).toFixed(2)}°</bdi> {pendingLocation.lat >= 0 ? 'ش' : 'ج'}
+                      {' · '}
+                      <bdi dir="ltr">{Math.abs(pendingLocation.lon).toFixed(2)}°</bdi> {pendingLocation.lon >= 0 ? 'ق' : 'غ'}
+                    </>
+                  ) : (
+                    <span dir="ltr">
+                      {Math.abs(pendingLocation.lat).toFixed(2)}° {pendingLocation.lat >= 0 ? 'N' : 'S'} · {Math.abs(pendingLocation.lon).toFixed(2)}° {pendingLocation.lon >= 0 ? 'E' : 'W'}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="map-selection-reading">
+                <span className="map-selection-layer-name">{activeLayerLabel}</span>
+                <strong>{readingDisplay}</strong>
+                {field !== 'none' && <small>{readingTimeText}</small>}
+              </div>
             </div>
             <div className="map-selection-actions">
               <button type="button" className="confirm" onClick={confirmPendingLocation}>
@@ -4761,7 +4782,11 @@ export default function WeatherMap({
             aria-expanded={!statusCollapsed}
             aria-label={statusToggleLabel}
             title={statusToggleLabel}
-            onClick={() => setStatusCollapsed((value) => !value)}
+            onClick={() => setStatusCollapsed((value) => {
+              const next = !value;
+              if (!next && isCompactMapViewport()) setLegendCollapseTick((n) => n + 1);
+              return next;
+            })}
           >
             {statusCollapsed ? <FiChevronDown /> : <FiChevronUp />}
           </button>
