@@ -11,7 +11,7 @@ import {
 } from "./globalSatellite";
 
 type WorkerRequest =
-  | { type: "fallbacks"; fallbacks: Record<string, string[]> }
+  | { type: "fallbacks"; fallbacks: Record<string, string[]>; available?: Record<string, string[]> }
   | { type: "abort"; id: number }
   | { type: "tile"; id: number; kind: "satmosaic" | "mtgdust" | "mtgfog" | "polarmosaic"; url: string };
 
@@ -45,7 +45,7 @@ workerScope.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
   if (!msg) return;
   if (msg.type === "fallbacks") {
-    setGibsFallbacks(msg.fallbacks);
+    setGibsFallbacks(msg.fallbacks, msg.available);
     return;
   }
   if (msg.type === "abort") {

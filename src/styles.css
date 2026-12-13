@@ -4135,6 +4135,8 @@ main {
   border-radius: var(--radius-xl);
   background: #071929;
   box-shadow: var(--shadow);
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .weather-map-shell:fullscreen,

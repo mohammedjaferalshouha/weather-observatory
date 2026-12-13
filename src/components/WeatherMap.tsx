@@ -90,12 +90,13 @@ import {
   type ShaderField
 } from '../services/globalFieldShader';
 import {
+  dominantSatelliteAt,
   latestSatelliteHistory,
   latestSatelliteTimes,
   onSatelliteFrameIncomplete,
   oldestSatelliteTime,
   prefetchSatelliteViewport,
-  primarySatelliteTimeAt,
+  primarySatelliteAt,
   registerSatelliteProtocol,
   satelliteListText,
   satellitesInBox,
@@ -757,7 +758,9 @@ export default function WeatherMap({
   const satRevealNotifyRef = useRef<(() => void) | null>(null);
   const satPrefetchAbortRef = useRef<AbortController | null>(null);
   const safeSatFrameIndexRef = useRef(0);
-  const monotonicLiveSatTimeRef = useRef<Partial<Record<SatChannel, string>>>({});
+  // Keyed per `${channel}:${satKey}` so each satellite never regresses backward in time,
+  // while panning back to Jordan immediately shows Meteosat-12's true time (never leaking Himawari-9).
+  const monotonicLiveSatTimeRef = useRef<Record<string, string>>({});
   const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
@@ -781,6 +784,7 @@ export default function WeatherMap({
   const [polarDate, setPolarDate] = useState('');
   const [satTilesLoading, setSatTilesLoading] = useState(false);
   const [satTileFailed, setSatTileFailed] = useState(false);
+  const [centerSatKey, setCenterSatKey] = useState<SatKey>('mtg');
   const [regionalPressureZoom, setRegionalPressureZoom] = useState(true);
   const [observedDustEnabled, setObservedDustEnabled] = useState(false);
   const [observedFogEnabled, setObservedFogEnabled] = useState(false);
@@ -3012,6 +3016,8 @@ export default function WeatherMap({
       const wrapLon = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
       const keys = east - west >= 359 ? satellitesInBox(-180, south, 180, north) : satellitesInBox(wrapLon(west), south, wrapLon(east), north);
       setViewSats((previous) => (previous.join() === keys.join() ? previous : keys));
+      const domSat = dominantSatelliteAt(wrapLon(centre.lng), centre.lat);
+      setCenterSatKey((previous) => (previous === domSat ? previous : domSat));
     };
     update();
     map.on('moveend', update);
@@ -4119,18 +4125,21 @@ export default function WeatherMap({
     ? { ...rawActiveSatTimes, mtg: rawActiveSatTimes.mtgWv }
     : rawActiveSatTimes;
   const shownSats = viewSats.filter((key) => activeSatTimes[key]);
-  const rawCenterSatTime =
-    primarySatelliteTimeAt(
-      mapRef.current?.getCenter().lng ?? location.lon,
-      mapRef.current?.getCenter().lat ?? location.lat,
-      activeSatTimes
-    ) ?? oldestSatelliteTime(shownSats, activeSatTimes);
-  // In live (non-loop) mode, never allow the displayed satellite frame timestamp to regress backward per channel.
+  const centerSat = primarySatelliteAt(
+    mapRef.current?.getCenter().lng ?? location.lon,
+    mapRef.current?.getCenter().lat ?? location.lat,
+    activeSatTimes
+  );
+  const rawCenterSatTime = centerSat.time ?? oldestSatelliteTime(shownSats, activeSatTimes);
+  const activeCenterSatKey = centerSat.key ?? centerSatKey;
+  // In live (non-loop) mode, never allow a satellite's own displayed frame timestamp to regress backward,
+  // while keeping each satellite's clock independent when panning across regions.
   const oldestSat = (() => {
     if (!isLatestSatFrame) return rawCenterSatTime;
-    const prev = monotonicLiveSatTimeRef.current[satChannel];
+    const monoKey = `${satChannel}:${activeCenterSatKey}`;
+    const prev = monotonicLiveSatTimeRef.current[monoKey];
     if (rawCenterSatTime && (!prev || Date.parse(rawCenterSatTime) >= Date.parse(prev))) {
-      monotonicLiveSatTimeRef.current[satChannel] = rawCenterSatTime;
+      monotonicLiveSatTimeRef.current[monoKey] = rawCenterSatTime;
       return rawCenterSatTime;
     }
     return prev ?? rawCenterSatTime;
