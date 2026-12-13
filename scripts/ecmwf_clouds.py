@@ -67,7 +67,7 @@ STEPS = list(range(0, 145, 3)) + list(range(150, 271, 6))
 SAT_SIZE = 2048
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 8
+FIELDS_VERSION = 9
 
 # Raw numeric RGB grid encoding ranges — MUST stay identical to src/services/globalFieldShader.ts.
 TEMP_MIN = -65.0
@@ -92,6 +92,9 @@ VIS_MAX = 10000.0
 VIS_LOG_DENOM = math.log1p(VIS_MAX / VIS_SCALE)
 WIND_UV_MAX_MS = 60.0
 JET_UV_MAX_MS = 120.0
+MSL_MIN = 940.0
+MSL_MAX = 1060.0
+MSL_TEND_MAX = 15.0
 
 # ---------------------------------------------------------------- HTTP & GRIB
 
@@ -901,10 +904,10 @@ def build_global_pressure(
 
     pmin = float(np.nanmin(smoothed_wrap))
     pmax = float(np.nanmax(smoothed_wrap))
-    start_lvl = int(math.ceil(pmin / 4.0)) * 4
-    end_lvl = int(math.floor(pmax / 4.0)) * 4
+    start_lvl = int(math.ceil(pmin / 2.0)) * 2
+    end_lvl = int(math.floor(pmax / 2.0)) * 2
     features = []
-    for lvl in range(start_lvl, end_lvl + 1, 4):
+    for lvl in range(start_lvl, end_lvl + 1, 2):
         for coords in contour_level_global(smoothed_wrap, float(lvl), lats, lons):
             features.append({
                 "type": "Feature",
@@ -2273,6 +2276,7 @@ def main() -> int:
     gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
     tp_history: dict[int, np.ndarray] = {}
     icon_tp_history: dict[int, np.ndarray] = {}
+    prev_msl_half: dict[str, tuple[int, np.ndarray]] = {}
     frames: list[dict] = []
     ec_centres: list[tuple[int, str, list[dict]]] = []
     blend_centres: list[tuple[int, str, list[dict]]] = []
@@ -2565,8 +2569,27 @@ def main() -> int:
                 frame["iconA"] = ia
                 frame["iconB"] = ib
 
-            # ---------------- Pressure isobars + H/L centres + 500 hPa contours ----------------
+            # ---------------- Pressure shading grids (R = MSLP 940..1060 hPa, G = 3h tendency -15..+15 hPa)
+            # + 2/4 hPa isobars + H/L centres + 500 hPa contours ----------------
+            def write_pressure_grid(model_tag: str, prefix: str, msl_pa: np.ndarray) -> str:
+                msl_h = (downsample_half(msl_pa) / 100.0).astype(np.float32)
+                r_p = encode_u8((msl_h - MSL_MIN) / (MSL_MAX - MSL_MIN))
+                prev_entry = prev_msl_half.get(model_tag)
+                if prev_entry is not None and step > prev_entry[0] and prev_entry[1].shape == msl_h.shape:
+                    dt_h = float(step - prev_entry[0])
+                    tend_3h = (msl_h - prev_entry[1]) * (3.0 / dt_h)
+                    g_p = encode_u8((tend_3h + MSL_TEND_MAX) / (2.0 * MSL_TEND_MAX))
+                    b_p = np.full(r_p.shape, 255, dtype=np.uint8)
+                else:
+                    g_p = np.full(r_p.shape, 128, dtype=np.uint8)
+                    b_p = np.zeros(r_p.shape, dtype=np.uint8)
+                prev_msl_half[model_tag] = (step, msl_h)
+                p_name = f"{prefix}p_{step:03d}.png"
+                save_rgb_png(r_p, g_p, b_p, os.path.join(out, p_name))
+                return p_name
+
             if "msl" in ec and ec_u10 is not None and ec_v10 is not None:
+                frame["gridP"] = write_pressure_grid("ec", "grid_", ec["msl"])
                 u_c = ec.get("u850") if "u850" in ec else ec_u10
                 v_c = ec.get("v850") if "v850" in ec else ec_v10
                 msl_obj = build_global_pressure(ec["msl"], u_c, v_c, ec_gh500)
@@ -2577,6 +2600,7 @@ def main() -> int:
                 ec_centres.append((step, valid, msl_obj["centres"]))
 
             if blend_msl is not None and blend_u10 is not None and blend_v10 is not None:
+                frame["blendP"] = write_pressure_grid("blend", "blend_", blend_msl)
                 u_bc = blend_u850 if blend_u850 is not None else blend_u10
                 v_bc = blend_v850 if blend_v850 is not None else blend_v10
                 b_msl_obj = build_global_pressure(blend_msl, u_bc, v_bc, blend_gh500)
@@ -2587,6 +2611,7 @@ def main() -> int:
                 blend_centres.append((step, valid, b_msl_obj["centres"]))
 
             if "msl" in gfs and gfs_u10 is not None and gfs_v10 is not None:
+                frame["gfsP"] = write_pressure_grid("gfs", "gfs_", gfs["msl"])
                 u_gc = gfs.get("u850") if "u850" in gfs else gfs_u10
                 v_gc = gfs.get("v850") if "v850" in gfs else gfs_v10
                 g_msl_obj = build_global_pressure(gfs["msl"], u_gc, v_gc, gfs_gh500)
@@ -2597,6 +2622,7 @@ def main() -> int:
                 gfs_centres.append((step, valid, g_msl_obj["centres"]))
 
             if icon_msl is not None and blend_u10 is not None and blend_v10 is not None:
+                frame["iconP"] = write_pressure_grid("icon", "icon_", icon_msl)
                 i_msl_obj = build_global_pressure(icon_msl, blend_u10, blend_v10, ec_gh500)
                 i_msl_name = f"icon_msl_{step:03d}.json"
                 with open(os.path.join(out, i_msl_name), "w") as mh:
