@@ -21,6 +21,7 @@ export interface CloudFrame {
   msl?: string;
   blendMsl?: string;
   gfsMsl?: string;
+  iconMsl?: string;
   gridA?: string;
   gridB?: string;
   gridC?: string;
@@ -62,6 +63,8 @@ export interface CloudManifest {
   mslTracks?: string;
   blendMslTracks?: string;
   gfsMslTracks?: string;
+  iconMslTracks?: string;
+  iconBounds?: [number, number, number, number];
   radarCoverage?: string;
   uvDays?: string[];
   satWorld?: SatWorldManifest;
@@ -259,6 +262,7 @@ export function resolvePressureFile(frame: CloudFrame | undefined, model: Global
   if (!frame) return undefined;
   if (model === 'blend') return frame.blendMsl ?? frame.msl;
   if (model === 'gfs') return frame.gfsMsl ?? frame.msl;
+  if (model === 'icon') return frame.iconMsl ?? frame.msl;
   return frame.msl;
 }
 
@@ -281,7 +285,9 @@ export function loadGlobalPressureTracks(
       ? (manifest.blendMslTracks ?? manifest.mslTracks)
       : model === 'gfs'
         ? (manifest.gfsMslTracks ?? manifest.mslTracks)
-        : manifest.mslTracks;
+        : model === 'icon'
+          ? (manifest.iconMslTracks ?? manifest.mslTracks)
+          : manifest.mslTracks;
   if (!file) return Promise.resolve([]);
   return fetchCachedJson<GlobalPressureTrack[]>(globalFileUrl(manifest, file));
 }

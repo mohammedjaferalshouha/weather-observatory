@@ -626,11 +626,34 @@ const createMapIcon = (kind: 'pin' | 'cyclone') => {
   return context.getImageData(0, 0, 64, 64);
 };
 
-const globalModelLabels = (model: GlobalModelKey, language: Language) => {
+const DEFAULT_ICON_BOUNDS: [number, number, number, number] = [-23.5, 29.5, 62.5, 70.5];
+
+type BlendParticipant = 'ecmwf' | 'gfs' | 'icon';
+
+const isInsideIconEu = (center: { lat: number; lon: number }, manifest: CloudManifest | null): boolean => {
+  const [minLon, minLat, maxLon, maxLat] = manifest?.iconBounds ?? DEFAULT_ICON_BOUNDS;
+  return center.lon >= minLon && center.lon <= maxLon && center.lat >= minLat && center.lat <= maxLat;
+};
+
+const blendParticipantNames = (participants: BlendParticipant[]) =>
+  participants.map((p) => (p === 'ecmwf' ? 'ECMWF' : p === 'gfs' ? 'GFS' : 'ICON-EU')).join(' + ');
+
+const globalModelLabels = (
+  model: GlobalModelKey,
+  language: Language,
+  participants?: BlendParticipant[]
+) => {
   if (model === 'blend') {
+    const list: BlendParticipant[] = participants?.length ? participants : ['ecmwf', 'gfs'];
+    const joined = blendParticipantNames(list);
+    if (list.length === 1 && list[0] === 'ecmwf') {
+      return language === 'ar'
+        ? { short: 'ECMWF الأوروبي', detail: 'النموذج الأوروبي ECMWF (IFS · دقة ~25 كم) للعالم كله' }
+        : { short: 'ECMWF IFS', detail: 'European ECMWF model (IFS · ~25 km) covering the whole world' };
+    }
     return language === 'ar'
-      ? { short: 'تجميع النماذج (ECMWF + GFS + ICON)', detail: 'متوسط النماذج العالمية (ECMWF + GFS + ICON)' }
-      : { short: 'Multi-model blend (ECMWF + GFS + ICON)', detail: 'Global multi-model consensus (ECMWF + GFS + ICON)' };
+      ? { short: `تجميع النماذج (${joined})`, detail: `متوسط النماذج المتوفرة فعليًا للمنطقة والوقت (${joined})` }
+      : { short: `Multi-model blend (${joined})`, detail: `Mean of models with real data for active region & step (${joined})` };
   }
   if (model === 'gfs') {
     return language === 'ar'
@@ -639,8 +662,8 @@ const globalModelLabels = (model: GlobalModelKey, language: Language) => {
   }
   if (model === 'icon') {
     return language === 'ar'
-      ? { short: 'نموذج ICON الأوروبي (~7 كم فوق المتوسط)', detail: 'نموذج DWD ICON-EU عالي الدقة (~7 كم فوق الأردن والمتوسط وأوروبا)' }
-      : { short: 'DWD ICON-EU (~7 km Levant/Europe)', detail: 'High-resolution DWD ICON-EU (~7 km over Jordan, East Med & Europe)' };
+      ? { short: 'نموذج ICON-EU الأوروبي (~7 كم فوق المتوسط وأوروبا)', detail: 'نموذج DWD ICON-EU عالي الدقة (~7 كم فوق الأردن وشرق المتوسط وأوروبا حتى +120 س)' }
+      : { short: 'DWD ICON-EU (~7 km Levant/Europe)', detail: 'High-resolution DWD ICON-EU (~7 km over Jordan, East Med & Europe, up to +120 h)' };
   }
   return language === 'ar'
     ? { short: 'ECMWF الأوروبي', detail: 'النموذج الأوروبي ECMWF (IFS · دقة ~25 كم) للعالم كله' }
@@ -875,14 +898,58 @@ export default function WeatherMap({
     || (!!(resolvedCapeGrid || globalCapeFrame?.cape) && (!capePlan || capePlan.type === 'unavailable'));
 
   const globalGridFile = useGlobalField && resolvedShaderGrid ? resolvedShaderGrid.file : undefined;
-  const actualGlobalModel: GlobalModelKey = resolvedShaderGrid?.actualModel
+  const viewCenter = useMemo(() => {
+    void viewportNonce;
+    const c = mapRef.current?.getCenter();
+    return c ? { lat: c.lat, lon: c.lng } : { lat: location.lat, lon: location.lon };
+  }, [location.lat, location.lon, viewportNonce]);
+  const inIconDomain = isInsideIconEu(viewCenter, cloudManifest);
+
+  const rawActualGlobalModel: GlobalModelKey = resolvedShaderGrid?.actualModel
     ?? (field === 'pressure'
       ? (effectiveGlobalModel === 'blend' && globalFieldFrame?.blendMsl
         ? 'blend'
         : effectiveGlobalModel === 'gfs' && globalFieldFrame?.gfsMsl
           ? 'gfs'
-          : 'ecmwf')
+          : effectiveGlobalModel === 'icon' && globalFieldFrame?.iconMsl
+            ? 'icon'
+            : 'ecmwf')
       : effectiveGlobalModel);
+
+  // Outside ICON-EU's real geographic domain, ICON grids blend smoothly into ECMWF + GFS; report the true drawn source.
+  const iconOutsideDomain = rawActualGlobalModel === 'icon' && !inIconDomain;
+  const actualGlobalModel: GlobalModelKey = iconOutsideDomain ? 'blend' : rawActualGlobalModel;
+
+  const blendParticipants = useMemo<BlendParticipant[]>(() => {
+    if (!globalFieldFrame) return ['ecmwf'];
+    const parts: BlendParticipant[] = ['ecmwf'];
+    const hasGfs =
+      field === 'temperature' || field === 'humidity' || field === 'clouds'
+        ? !!globalFieldFrame.gfsA
+        : field === 'precipitation' || field === 'wind'
+          ? !!globalFieldFrame.gfsB
+          : field === 'temp850' || field === 'z500' || field === 'jet250'
+            ? !!globalFieldFrame.gfsD
+            : field === 'gusts' || field === 'ptype'
+              ? !!globalFieldFrame.gfsE
+              : field === 'pressure'
+                ? !!globalFieldFrame.gfsMsl
+                : false;
+    if (hasGfs) parts.push('gfs');
+    const hasIcon =
+      inIconDomain && (
+        field === 'temperature' || field === 'humidity' || field === 'clouds'
+          ? !!globalFieldFrame.iconA
+          : field === 'precipitation' || field === 'wind'
+            ? !!globalFieldFrame.iconB
+            : field === 'pressure'
+              ? (!!globalFieldFrame.iconMsl || (!!globalFieldFrame.iconA && !!globalFieldFrame.blendMsl))
+              : false
+      );
+    if (hasIcon) parts.push('icon');
+    return parts;
+  }, [field, globalFieldFrame, inIconDomain]);
+
   const useShaderField = !shaderFailed && !!globalGridFile && !!cloudManifest && !!shaderMainField;
   const useShaderCape = !shaderFailed && useGlobalCape && !!cloudManifest && !!resolvedCapeGrid;
 
@@ -892,7 +959,7 @@ export default function WeatherMap({
       if (field === 'none') return null;
       if (useGlobalField && globalFieldFrame && globalFieldFile && cloudManifest) {
         const coords = cloudImageCoordinates(cloudManifest);
-        const mLabel = globalModelLabels(actualGlobalModel, language);
+        const mLabel = globalModelLabels(actualGlobalModel, language, blendParticipants);
         const runForModel =
           actualGlobalModel === 'gfs'
             ? (cloudManifest.gfsRun ?? cloudManifest.run)
@@ -901,11 +968,11 @@ export default function WeatherMap({
               : cloudManifest.run;
         const commonGlobal = {
           attribution: actualGlobalModel === 'blend'
-            ? 'ECMWF IFS + NOAA GFS + DWD ICON-EU'
+            ? blendParticipantNames(blendParticipants)
             : actualGlobalModel === 'gfs'
               ? 'NOAA GFS 0.25° Open Data'
               : actualGlobalModel === 'icon'
-                ? 'DWD ICON-EU 0.0625° · ECMWF global'
+                ? 'DWD ICON-EU 0.0625° (~7 km)'
                 : 'ECMWF open data (CC-BY 4.0) · IFS 0.25°',
           gridVariable: undefined,
           gridModel: actualGlobalModel,
@@ -1138,6 +1205,7 @@ export default function WeatherMap({
     },
     [
       actualGlobalModel,
+      blendParticipants,
       cloudManifest,
       field,
       fieldPlan,
@@ -3328,8 +3396,8 @@ export default function WeatherMap({
           ? fieldSourceLabel(lightningRaster(mtgTimes.lightning, 0), language)
           : useGlobalCape
             ? (language === 'ar'
-              ? `توقع العواصف الرعدية (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'ar').short}`
-              : `Thunderstorm potential (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'en').short}`)
+              ? `توقع العواصف الرعدية (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'ar', globalCapeFrame?.gfsB ? ['ecmwf', 'gfs'] : ['ecmwf']).short}`
+              : `Thunderstorm potential (CAPE) · ${globalModelLabels(resolvedCapeGrid?.actualModel ?? 'ecmwf', 'en', globalCapeFrame?.gfsB ? ['ecmwf', 'gfs'] : ['ecmwf']).short}`)
             : capePlan?.type === 'grid' || capePlan?.type === 'loading'
               ? gridSourceLabel('cape', capePlan.model, language)
               : (language === 'ar' ? 'احتمال العواصف الرعدية: تعذّر تحميل التوقع الآن' : 'Thunderstorm potential: forecast unavailable'))
@@ -3383,22 +3451,30 @@ export default function WeatherMap({
         en: `Couldn't load ${modelName(m, 'en')} right now — showing global model instead`
       };
     }
+    if (requestedGlobalModel === 'icon' && iconOutsideDomain) {
+      return {
+        ar: 'المنطقة المعروضة خارج نطاق ICON-EU (أوروبا وشرق المتوسط)؛ عُرض تجميع ECMWF + GFS بدلًا منه',
+        en: 'Active region is outside ICON-EU domain (Europe & East Med); showing ECMWF + GFS blend instead'
+      };
+    }
     if (requestedGlobalModel === 'icon' && actualGlobalModel !== 'icon') {
       return {
-        ar: 'نموذج ICON-EU يغطي الحقول السطحية حتى +120 ساعة؛ عُرض ECMWF الأوروبي لهذا الحقل/الوقت',
-        en: 'ICON-EU covers surface fields up to +120 h; showing ECMWF for this field/step'
+        ar: 'نموذج ICON-EU يغطي الحقول السطحية والضغط فوق أوروبا وشرق المتوسط حتى +120 ساعة فقط؛ عُرض ECMWF الأوروبي لهذا الحقل/الوقت',
+        en: 'ICON-EU covers surface & MSLP fields over Europe/East Med up to +120 h only; showing ECMWF for this field/step'
       };
     }
     if (requestedGlobalModel === 'blend' && actualGlobalModel === 'blend') {
+      const joined = blendParticipantNames(blendParticipants);
       return {
-        ar: 'تجميع فعلي متعدد النماذج على الخريطة (متوسط ECMWF + GFS + ICON)',
-        en: 'True multi-model map consensus (mean of ECMWF + GFS + ICON)'
+        ar: `تجميع فعلي للنماذج المتوفرة لهذه المنطقة والوقت فقط (${joined})`,
+        en: `True consensus of models with real data for this region & step (${joined})`
       };
     }
     if (requestedGlobalModel === 'blend' && actualGlobalModel !== 'blend') {
+      const drawn = globalModelLabels(actualGlobalModel, language, blendParticipants).short;
       return {
-        ar: 'لهذا الحقل مصدر عالمي واحد (ECMWF / GFS)',
-        en: 'Single global model source for this field (ECMWF / GFS)'
+        ar: `لهذا الحقل مصدر عالمي واحد متاح حاليًا (${drawn})`,
+        en: `Single global source available for this field (${drawn})`
       };
     }
     return undefined;
@@ -3578,9 +3654,73 @@ export default function WeatherMap({
     : fieldRaster?.timeKind === 'instant' || fieldRaster?.timeKind === 'window6h'
       ? fieldRaster.runTime
       : undefined;
-  const runText = runIso && !radarEnabled
-    ? (language === 'ar' ? `تشغيل النموذج: ${dayClockTz(runIso)}` : `Model run: ${dayClockTz(runIso)}`)
-    : '';
+  const runText = (() => {
+    if (radarEnabled) return '';
+    if (useGlobalField && fieldRaster && (fieldRaster.timeKind === 'instant' || fieldRaster.timeKind === 'window6h') && cloudManifest) {
+      if (field === 'dust' || field === 'aerosol') {
+        const iso = cloudManifest.gefsRun;
+        return iso
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GEFS): ${dayClockTz(iso)}` : `Model run (NOAA GEFS): ${dayClockTz(iso)}`)
+          : '';
+      }
+      if (field === 'fog') {
+        const iso = cloudManifest.gfsRun ?? cloudManifest.run;
+        return iso
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS): ${dayClockTz(iso)}` : `Model run (NOAA GFS): ${dayClockTz(iso)}`)
+          : '';
+      }
+      if (field === 'uv') {
+        const iso = cloudManifest.gfsRun ?? cloudManifest.run;
+        return iso
+          ? (language === 'ar' ? `تشغيل النموذج (NOAA GFS / DWD): ${dayClockTz(iso)}` : `Model run (NOAA GFS / DWD): ${dayClockTz(iso)}`)
+          : '';
+      }
+      if (actualGlobalModel === 'blend' && blendParticipants.length > 1) {
+        const entries = blendParticipants
+          .map((p) => ({
+            name: p === 'ecmwf' ? 'ECMWF' : p === 'gfs' ? 'GFS' : 'ICON-EU',
+            iso: p === 'ecmwf' ? cloudManifest.run : p === 'gfs' ? cloudManifest.gfsRun : cloudManifest.iconRun
+          }))
+          .filter((e): e is { name: string; iso: string } => !!e.iso);
+        if (entries.length) {
+          const allSame = entries.every((e) => e.iso === entries[0].iso);
+          if (allSame) {
+            const names = entries.map((e) => e.name).join(' + ');
+            return language === 'ar'
+              ? `تشغيل النماذج (${names}): ${dayClockTz(entries[0].iso)}`
+              : `Model runs (${names}): ${dayClockTz(entries[0].iso)}`;
+          }
+          const detail = entries.map((e) => `${e.name} ${dayClock(e.iso)}`).join(' · ');
+          return language === 'ar'
+            ? `دورات النماذج: ${detail} (${tzLabel})`
+            : `Model runs: ${detail} (${tzLabel})`;
+        }
+      }
+      const singleName =
+        actualGlobalModel === 'gfs'
+          ? 'NOAA GFS'
+          : actualGlobalModel === 'icon'
+            ? 'ICON-EU'
+            : 'ECMWF';
+      if (runIso) {
+        return language === 'ar'
+          ? `تشغيل النموذج (${singleName}): ${dayClockTz(runIso)}`
+          : `Model run (${singleName}): ${dayClockTz(runIso)}`;
+      }
+    }
+    if (runIso) {
+      const regName = fieldPlan?.type === 'grid'
+        ? modelName(fieldPlan.model, language)
+        : (lightningEnabled && !fieldRaster && capePlan?.type === 'grid' ? modelName(capePlan.model, language) : '');
+      if (regName) {
+        return language === 'ar'
+          ? `تشغيل النموذج (${regName}): ${dayClockTz(runIso)}`
+          : `Model run (${regName}): ${dayClockTz(runIso)}`;
+      }
+      return language === 'ar' ? `تشغيل النموذج: ${dayClockTz(runIso)}` : `Model run: ${dayClockTz(runIso)}`;
+    }
+    return '';
+  })();
   const readingTimeText = fieldRaster?.timeKind === 'window6h'
     ? rainWindowText
     : fieldRaster?.observedClouds
@@ -4281,6 +4421,7 @@ export default function WeatherMap({
               <div>
                 <span>{language === 'ar' ? 'المصدر' : 'Source'}</span>
                 <strong>{mapSourceLabel}</strong>
+                {runText && <small className="map-source-run">{runText}</small>}
                 {alsoDrawnText && <small className="map-source-notice map-source-also">{alsoDrawnText}</small>}
                 {sourceNoticeText && <small className="map-source-notice">{sourceNoticeText}</small>}
                 {layerLoadingActive && (

@@ -67,7 +67,7 @@ STEPS = list(range(0, 145, 3)) + list(range(150, 271, 6))
 SAT_SIZE = 2048
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 7
+FIELDS_VERSION = 8
 
 # Raw numeric RGB grid encoding ranges — MUST stay identical to src/services/globalFieldShader.ts.
 TEMP_MIN = -65.0
@@ -1054,10 +1054,10 @@ def gfs_idx_url(run: dt.datetime, step: int, product: str = "pgrb2.0p25") -> str
     return f"{GFS_BASE}/gfs.{day}/{hh}/atmos/gfs.t{hh}z.{product}.f{step:03d}.idx"
 
 
-def gfs_find_run(now: dt.datetime, max_step: int = 240) -> dt.datetime | None:
+def gfs_find_run(now: dt.datetime, max_step: int = 270) -> dt.datetime | None:
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
-    probe_end = min(240, max_step)
+    probe_end = min(270, max_step)
     for back in range(0, 8):
         run = start - dt.timedelta(hours=6 * back)
         try:
@@ -1325,8 +1325,16 @@ def icon_eu_build_grid_map(run: dt.datetime) -> dict | None:
         rt = np.roll(d, -1, axis=1)
         d = np.where(inside, np.minimum(d, np.minimum(np.minimum(up, dn), np.minimum(lt, rt)) + 1.0), 0.0)
     weight = np.clip(d / 8.0, 0.0, 1.0).astype(np.float32)
-    print(f"ICON-EU grid map ready: {int(valid.sum())} cells -> {int(inside.sum())} 0.25° pixels")
-    return {"valid": valid, "flat_idx": flat_idx, "weight": weight, "size": clat.size}
+    v_lon = clon[valid]
+    v_lat = clat[valid]
+    bounds = [
+        round(float(np.min(v_lon)), 2),
+        round(float(np.min(v_lat)), 2),
+        round(float(np.max(v_lon)), 2),
+        round(float(np.max(v_lat)), 2),
+    ]
+    print(f"ICON-EU grid map ready: {int(valid.sum())} cells -> {int(inside.sum())} 0.25° pixels bounds={bounds}")
+    return {"valid": valid, "flat_idx": flat_idx, "weight": weight, "size": clat.size, "bounds": bounds}
 
 
 def project_icon_eu_to_global(grid_map: dict, vals: np.ndarray, fallback: np.ndarray) -> np.ndarray:
@@ -2188,6 +2196,7 @@ def main() -> int:
     ec_centres: list[tuple[int, str, list[dict]]] = []
     blend_centres: list[tuple[int, str, list[dict]]] = []
     gfs_centres: list[tuple[int, str, list[dict]]] = []
+    icon_centres: list[tuple[int, str, list[dict]]] = []
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         for step in steps:
@@ -2506,6 +2515,14 @@ def main() -> int:
                 frame["gfsMsl"] = g_msl_name
                 gfs_centres.append((step, valid, g_msl_obj["centres"]))
 
+            if icon_msl is not None and blend_u10 is not None and blend_v10 is not None:
+                i_msl_obj = build_global_pressure(icon_msl, blend_u10, blend_v10, ec_gh500)
+                i_msl_name = f"icon_msl_{step:03d}.json"
+                with open(os.path.join(out, i_msl_name), "w") as mh:
+                    json.dump(i_msl_obj, mh, separators=(",", ":"))
+                frame["iconMsl"] = i_msl_name
+                icon_centres.append((step, valid, i_msl_obj["centres"]))
+
             frames.append(frame)
             print(
                 f"step {step:3d}h | ec:{len(ec_centres[-1][2]) if ec_centres else 0}c "
@@ -2560,7 +2577,15 @@ def main() -> int:
     gfs_tracks = build_global_tracks(gfs_centres)
     with open(os.path.join(out, gfs_tracks_name), "w") as th:
         json.dump(gfs_tracks, th, separators=(",", ":"))
-    print(f"tracks: ec={len(tracks)} blend={len(blend_tracks)} gfs={len(gfs_tracks)}")
+
+    icon_tracks_name = None
+    icon_tracks: list[dict] = []
+    if icon_centres:
+        icon_tracks_name = "icon_msl_tracks.json"
+        icon_tracks = build_global_tracks(icon_centres)
+        with open(os.path.join(out, icon_tracks_name), "w") as th:
+            json.dump(icon_tracks, th, separators=(",", ":"))
+    print(f"tracks: ec={len(tracks)} blend={len(blend_tracks)} gfs={len(gfs_tracks)} icon={len(icon_tracks)}")
 
     sat_world = build_global_satellite_mosaic(out, now)
     if not sat_world and previous and previous.get("satWorld") and previous_dir:
@@ -2591,6 +2616,10 @@ def main() -> int:
         manifest["gfsRun"] = gfs_run_iso
     if icon_run_iso:
         manifest["iconRun"] = icon_run_iso
+    if icon_tracks_name:
+        manifest["iconMslTracks"] = icon_tracks_name
+    if icon_grid_map and icon_grid_map.get("bounds"):
+        manifest["iconBounds"] = icon_grid_map["bounds"]
     if gefs_run_iso:
         manifest["gefsRun"] = gefs_run_iso
     if sorted_uv_days:

@@ -4587,6 +4587,13 @@ body.map-css-fullscreen main {
   color: var(--muted);
 }
 
+.map-source-run {
+  font-size: .64rem;
+  color: #bae6fd;
+  line-height: 1.35;
+  font-weight: 600;
+}
+
 .map-timeline {
   z-index: 7;
   right: 16px;

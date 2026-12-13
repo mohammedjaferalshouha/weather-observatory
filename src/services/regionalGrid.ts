@@ -26,7 +26,7 @@ export const GRID_MODELS: Record<GridModelKey, { api: string; meta: string; ar: 
   ecmwf: { api: 'ecmwf_ifs025', meta: 'ecmwf_ifs025', ar: 'الأوروبي ECMWF', en: 'European ECMWF' },
   gfs: { api: 'gfs_seamless', meta: 'ncep_gfs025', ar: 'الأمريكي GFS', en: 'American GFS' },
   icon: { api: 'icon_seamless', meta: 'dwd_icon', ar: 'الألماني ICON', en: 'German ICON' },
-  gem: { api: 'gem_global', meta: 'cmc_gem_gdps', ar: 'الكندي GEM', en: 'Canadian GEM' },
+  gem: { api: 'gem_global', meta: 'cmc_gem_gdps_15km', ar: 'الكندي GEM', en: 'Canadian GEM' },
   jma: { api: 'jma_gsm', meta: 'jma_gsm', ar: 'الياباني JMA', en: 'Japanese JMA' }
 };
 
