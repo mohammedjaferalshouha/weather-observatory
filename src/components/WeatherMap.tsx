@@ -73,6 +73,7 @@ import {
   loadGlobalWindVectors,
   loadRadarCoverage,
   manifestForecastHours,
+  pinGlobalGridImage,
   prefetchGlobalGridImage,
   resolvePressureFile,
   type CloudManifest,
@@ -2149,6 +2150,12 @@ export default function WeatherMap({
       });
     };
 
+    // Pin "Now" (index 0) grid images in RAM so returning to "Now" after playing forward is 0 ms instant & exact.
+    if (safeHourIndex === 0) {
+      pinGlobalGridImage(cloudManifest, globalGridFile);
+      if (globalNextGridFile) pinGlobalGridImage(cloudManifest, globalNextGridFile);
+    }
+
     if (cached && (!globalNextGridFile || cachedNext)) {
       shader.setState({
         field: shaderMainField,
@@ -2163,13 +2170,15 @@ export default function WeatherMap({
       setShaderFieldLoading(false);
       prefetchAhead();
     } else {
-      if (cached) {
-        shader.setState({ field: shaderMainField, image: cached, imageKey, opacity });
+      if (cached && !globalNextGridFile) {
+        shader.setState({ field: shaderMainField, image: cached, imageKey, nextImage: null, nextImageKey: '', timeMix: 0, opacity });
         prevShaderFieldRef.current = shaderMainField;
-      } else if (prevShaderFieldRef.current !== shaderMainField) {
-        shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
+      } else if (!playing || prevShaderFieldRef.current !== shaderMainField) {
+        // On manual jumps (e.g. returning to "Now"), NEVER keep a stale frame from another hour
+        // painted under the new timestamp while the target texture loads.
+        shader.setState({ field: null, image: null, imageKey: '', nextImage: null, nextImageKey: '', timeMix: 0, opacity: 0 });
       }
-      setShaderFieldLoading(!cached);
+      setShaderFieldLoading(true);
       Promise.all([
         cached ? Promise.resolve(cached) : loadGlobalGridImage(cloudManifest, globalGridFile),
         globalNextGridFile
@@ -2201,7 +2210,7 @@ export default function WeatherMap({
     }
 
     return () => { cancelled = true; };
-  }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalFieldTimeMix, globalGridFile, globalNextGridFile, mapReady, nowHourMs, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
+  }, [cloudManifest, effectiveGlobalModel, field, futureHours, globalFieldTimeMix, globalGridFile, globalNextGridFile, mapReady, nowHourMs, playing, safeHourIndex, satelliteEnabled, shaderMainField, tileRaster, useShaderField]);
 
   // Global NOAA GFS Fog/Visibility underlay whenever Observed Fog is enabled so East Asia,
   // Australia, Pacific, Americas & poles seamlessly show global fog outside Meteosat-12/9's disc.
@@ -2344,6 +2353,13 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [activeWindUvFile, cloudManifest, field, futureHours, globalFieldFrame, nowHourMs, safeHourIndex, useGlobalWind]);
 
+  const expectedWindUvKey = useGlobalWind && cloudManifest && activeWindUvFile
+    ? `${cloudManifest.run}:${activeWindUvFile}`
+    : '';
+  const activeDecodedWindGrid = decodedWindGrid && expectedWindUvKey && decodedWindGrid.key === expectedWindUvKey
+    ? decodedWindGrid
+    : null;
+
   // Drive animated WindParticlesOverlay (Flat + 3D Globe).
   useEffect(() => {
     const overlay = windParticlesRef.current;
@@ -2352,15 +2368,15 @@ export default function WeatherMap({
       useGlobalWind
       && windParticlesEnabled
       && !reducedMotion
-      && !!decodedWindGrid
+      && !!activeDecodedWindGrid
       && (field === 'wind' || field === 'gusts' || field === 'jet250');
     overlay.setState({
       enabled: showParticles,
-      grid: showParticles ? decodedWindGrid.grid : null,
+      grid: showParticles ? activeDecodedWindGrid.grid : null,
       isJet: field === 'jet250',
       compact: isCompactMapViewport()
     });
-  }, [decodedWindGrid, field, mapReady, reducedMotion, useGlobalWind, windParticlesEnabled]);
+  }, [activeDecodedWindGrid, field, mapReady, reducedMotion, useGlobalWind, windParticlesEnabled]);
 
   // Rest of the world outside regional GEM/JMA grid box.
   useEffect(() => {
@@ -2410,11 +2426,11 @@ export default function WeatherMap({
 
     const windSource = map.getSource('grid-wind') as GeoJSONSource | undefined;
     const plan = fieldPlan;
-    const showAdaptiveGlobalWind = useGlobalWind && (field === 'wind' || field === 'jet250') && !!decodedWindGrid;
-    const expectedWindKey = useGlobalWind && field === 'wind' && !decodedWindGrid && cloudManifest && globalFieldFrame?.windVec
+    const showAdaptiveGlobalWind = useGlobalWind && (field === 'wind' || field === 'jet250') && !!activeDecodedWindGrid;
+    const expectedWindKey = useGlobalWind && field === 'wind' && !activeDecodedWindGrid && cloudManifest && globalFieldFrame?.windVec
       ? `${cloudManifest.run}:${globalFieldFrame.windVec}`
       : '';
-    const activeLegacyWind = expectedWindKey && globalWindVectors && globalWindVectors.run === cloudManifest?.run
+    const activeLegacyWind = expectedWindKey && globalWindVectors && globalWindVectors.key === expectedWindKey
       ? globalWindVectors.vectors
       : null;
     const showGridWind = !useGlobalWind && plan?.type === 'grid' && gridField === 'wind';
@@ -2429,14 +2445,14 @@ export default function WeatherMap({
       );
     }
 
-    if (showAdaptiveGlobalWind && decodedWindGrid) {
+    if (showAdaptiveGlobalWind && activeDecodedWindGrid) {
       const b = map.getBounds();
       const z = map.getZoom();
       const bounds = projection === 'globe' && z < 2.6
         ? { west: -180, east: 180, south: -83, north: 83 }
         : { west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() };
       windSource?.setData(
-        buildAdaptiveWindArrows(decodedWindGrid.grid, bounds, z, field === 'jet250' ? 35 : 0)
+        buildAdaptiveWindArrows(activeDecodedWindGrid.grid, bounds, z, field === 'jet250' ? 35 : 0)
       );
     } else if (activeLegacyWind) {
       windSource?.setData({
@@ -2503,7 +2519,7 @@ export default function WeatherMap({
     add(image);
   }, [
     cloudManifest,
-    decodedWindGrid,
+    activeDecodedWindGrid,
     field,
     fieldPlan,
     forecastHour,
@@ -2662,8 +2678,8 @@ export default function WeatherMap({
           );
         }
       }
-      if ((field === 'wind' || field === 'jet250') && decodedWindGrid) {
-        const [u, v] = sampleWindUv(decodedWindGrid.grid, pendingLocation.lon, pendingLocation.lat);
+      if ((field === 'wind' || field === 'jet250') && activeDecodedWindGrid) {
+        const [u, v] = sampleWindUv(activeDecodedWindGrid.grid, pendingLocation.lon, pendingLocation.lat);
         if (Math.hypot(u, v) > 0.05) {
           sampledDirection = ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
         }
@@ -2738,7 +2754,7 @@ export default function WeatherMap({
     };
   }, [
     cloudManifest,
-    decodedWindGrid,
+    activeDecodedWindGrid,
     effectiveGlobalModel,
     field,
     fieldPlan,
@@ -3452,9 +3468,11 @@ export default function WeatherMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
-    // 500 hPa geopotential height contour lines (when field === 'z500').
-    const z500Data = needsZ500Contours && globalPressureData?.run === cloudManifest?.run
-      ? globalPressureData?.frame.z500
+    const expectedZ500Key = needsZ500Contours && cloudManifest && resolvedPressureFile
+      ? `${cloudManifest.run}:${resolvedPressureFile}`
+      : '';
+    const z500Data = expectedZ500Key && globalPressureData?.key === expectedZ500Key
+      ? globalPressureData.frame.z500
       : undefined;
     const showZ500 = needsZ500Contours && !!z500Data?.features?.length;
     ['z500-contours-casing', 'z500-contours-line', 'z500-contours-label'].forEach((id) => {
@@ -3463,7 +3481,7 @@ export default function WeatherMap({
     if (showZ500 && z500Data) {
       (map.getSource('z500-contours') as GeoJSONSource | undefined)?.setData(z500Data as never);
     }
-  }, [cloudManifest?.run, globalPressureData, mapReady, needsZ500Contours]);
+  }, [cloudManifest, globalPressureData, mapReady, needsZ500Contours, resolvedPressureFile]);
 
   // Pressure isobars, H/L centres & regional+global storm tracks.
   const pressureGrid = !useGlobalPressure && fieldPlan?.type === 'grid' && gridField === 'pressure' ? fieldPlan.grid : null;
@@ -3481,7 +3499,7 @@ export default function WeatherMap({
     const expectedMslKey = useGlobalPressure && cloudManifest && resolvedPressureFile
       ? `${cloudManifest.run}:${resolvedPressureFile}`
       : '';
-    const activeGlobalMsl = expectedMslKey && globalPressureData && globalPressureData.run === cloudManifest?.run
+    const activeGlobalMsl = expectedMslKey && globalPressureData && globalPressureData.key === expectedMslKey
       ? globalPressureData.frame
       : null;
     const showGlobal = useGlobalPressure && !!activeGlobalMsl && !!globalFieldFrame;
@@ -5103,7 +5121,10 @@ export default function WeatherMap({
                 min="0"
                 max={Math.max(0, radarFrames.length - 1)}
                 value={Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))}
-                onChange={(event) => setRadarFrameIndex(Number(event.target.value))}
+                onChange={(event) => {
+                  setPlaying(false);
+                  setRadarFrameIndex(Number(event.target.value));
+                }}
                 aria-label={language === 'ar' ? 'شريط وقت الرادار' : 'Radar timeline'}
               />
               <strong className={activeRadarFrame?.kind === 'nowcast' ? 'timeline-nowcast-pill' : 'timeline-step-pill'}>
@@ -5123,6 +5144,7 @@ export default function WeatherMap({
                 max={Math.max(0, satHistory.length - 1)}
                 value={safeSatFrameIndex}
                 onChange={(event) => {
+                  setPlaying(false);
                   const idx = Number(event.target.value);
                   setSatFrameIndex(idx >= satHistory.length - 1 ? null : idx);
                 }}
@@ -5165,6 +5187,7 @@ export default function WeatherMap({
                   max={Math.max(0, futureHours.length - 1)}
                   value={activeStepIndex}
                   onChange={(event) => {
+                    setPlaying(false);
                     setForecastHourIndex(Number(event.target.value));
                   }}
                   aria-label={language === 'ar' ? `شريط زمن التوقع (${horizonLabelAr})` : `Forecast timeline (${horizonLabelEn})`}
@@ -5196,7 +5219,7 @@ export default function WeatherMap({
                     type="button"
                     key={item.hour}
                     className={activeStepIndex === item.index ? 'active' : ''}
-                    onClick={() => { setForecastHourIndex(item.index); }}
+                    onClick={() => { setPlaying(false); setForecastHourIndex(item.index); }}
                   >
                     {formatStepBadge(item.hour)}
                   </button>

@@ -1050,7 +1050,9 @@ export class GlobalFieldShaderLayer implements CustomLayerInterface {
       && this.timeMix > 0.001
       && !SHADER_FIELD_SPEC[this.field].categorical
       && !!this.nextGridTexture;
-    if (canBlendNext && this.nextImage && this.nextGridTexture && this.uploadedNextImageKey !== this.nextImageKey) {
+    if (!canBlendNext) {
+      this.uploadedNextImageKey = '';
+    } else if (this.nextImage && this.nextGridTexture && this.uploadedNextImageKey !== this.nextImageKey) {
       const nw = this.nextImage.naturalWidth || this.nextImage.width;
       const nh = this.nextImage.naturalHeight || this.nextImage.height;
       if (nw > 0 && nh > 0) {

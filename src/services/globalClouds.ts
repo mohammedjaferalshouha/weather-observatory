@@ -116,7 +116,8 @@ const jsonCache = new Map<string, unknown>();
 const jsonPending = new Map<string, Promise<unknown>>();
 const imageCache = new Map<string, HTMLImageElement>();
 const imagePending = new Map<string, Promise<HTMLImageElement>>();
-const MAX_CACHED_IMAGES = 96;
+const pinnedImageUrls = new Set<string>();
+const MAX_CACHED_IMAGES = 160;
 
 async function fetchManifestFrom(base: string, bucket: number): Promise<CloudManifest> {
   const response = await fetch(`${base}/manifest.json?b=${bucket}`);
@@ -149,6 +150,7 @@ export async function loadCloudManifest(): Promise<CloudManifest> {
       if (cache && cache.manifest.run !== manifest.run) {
         jsonCache.clear();
         imageCache.clear();
+        pinnedImageUrls.clear();
       }
       cache = { at: Date.now(), manifest };
       return manifest;
@@ -427,6 +429,10 @@ export function getCachedGlobalGridImage(
   return existing;
 }
 
+export function pinGlobalGridImage(manifest: CloudManifest, fileName: string): void {
+  pinnedImageUrls.add(globalFileUrl(manifest, fileName));
+}
+
 export function loadGlobalGridImage(
   manifest: CloudManifest,
   fileName: string
@@ -461,8 +467,12 @@ export function loadGlobalGridImage(
       .then((image) => {
         imageCache.set(url, image);
         if (imageCache.size > MAX_CACHED_IMAGES) {
-          const oldest = imageCache.keys().next().value as string | undefined;
-          if (oldest) imageCache.delete(oldest);
+          for (const candidate of imageCache.keys()) {
+            if (!pinnedImageUrls.has(candidate)) {
+              imageCache.delete(candidate);
+              break;
+            }
+          }
         }
         return image;
       })
