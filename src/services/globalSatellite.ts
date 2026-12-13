@@ -92,53 +92,65 @@ const EUM_PROBE_BBOX_MTG = "3450904,3248974,4341460,4300621";
 /** Indian Ocean / Gulf 64x64 probe bbox in EPSG:3857 (lon 42..50E, lat 20..28N) for Meteosat-9 IODC. */
 const EUM_PROBE_BBOX_IODC = "4675418,2273030,5565974,3248974";
 
+const META_TIMEOUT_MS = 5500;
+const TILE_TIMEOUT_MS = 7000;
+
+/** Fetch with a hard per-attempt timeout that still respects any parent MapLibre AbortSignal. */
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<Response> {
+  if (parentSignal?.aborted) throw new DOMException("Aborted", "AbortError");
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => ctrl.abort();
+  parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } catch (err) {
+    if (timedOut && !parentSignal?.aborted) {
+      throw new Error("REQUEST_TIMEOUT");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
 async function probeEumetsatTileComplete(layer: string, time: string, isIodc = false): Promise<boolean> {
   try {
     const bbox = isIodc ? EUM_PROBE_BBOX_IODC : EUM_PROBE_BBOX_MTG;
     const url =
       `https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
-      `&format=image/png&transparent=true&width=64&height=64&srs=EPSG:3857&bbox=${bbox}&time=${encodeURIComponent(time)}`;
-    const response = await fetch(url);
+      `&format=image/jpeg&width=64&height=64&srs=EPSG:3857&bbox=${bbox}&time=${encodeURIComponent(time)}`;
+    const response = await fetchWithTimeout(url, META_TIMEOUT_MS);
     if (!response.ok) return false;
     const ct = response.headers.get("content-type") ?? "";
     if (!ct.startsWith("image/")) return false;
     const blob = await response.blob();
-    if (blob.size < 400) return false;
+    if (blob.size < 500) return false;
     if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas === "undefined") {
       return true;
     }
     const bitmap = await createImageBitmap(blob);
-    const canvas = new OffscreenCanvas(32, 32);
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) {
-      bitmap.close();
-      return true;
-    }
-    ctx.drawImage(bitmap, 0, 0, 32, 32);
+    const ok = isBitmapSubstantial(bitmap);
     bitmap.close();
-    const data = ctx.getImageData(0, 0, 32, 32).data;
-    let opaque = 0;
-    let nonGray = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] > 200) {
-        opaque += 1;
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        if (Math.abs(r - g) > 4 || Math.abs(g - b) > 4 || r > 22 || r < 235) {
-          nonGray += 1;
-        }
-      }
-    }
-    return opaque >= 32 * 32 * 0.75 && nonGray >= 32 * 32 * 0.35;
+    return ok;
   } catch {
     return false;
   }
 }
 
 async function eumetsatDimension(workspace: string, layer: string): Promise<{ latest: string; stepMin: number }> {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `https://view.eumetsat.int/geoserver/${workspace}/${layer}/ows?service=WMS&version=1.3.0&request=GetCapabilities`,
+    META_TIMEOUT_MS,
   );
   if (!response.ok) throw new Error(`EUM_${response.status}`);
   const text = await response.text();
@@ -177,68 +189,44 @@ async function gibsTime(layer: string) {
   const end = new Date();
   const start = new Date(end.getTime() - 12 * 3600000);
   const iso = (date: Date) => `${date.toISOString().slice(0, 19)}Z`;
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/wmts.cgi?SERVICE=WMTS&REQUEST=DescribeDomains&VERSION=1.0.0" +
       `&LAYER=${layer}&TILEMATRIXSET=GoogleMapsCompatible_Level7&TIME=${iso(start)}/${iso(end)}`,
+    META_TIMEOUT_MS,
   );
   if (!response.ok) throw new Error(`GIBS_${response.status}`);
   const domain =
     (await response.text()).match(/<Domain>([^<]+)<\/Domain>/)?.[1] ?? "";
-  // The domain is a list of intervals "start/end/PT10M" (seen 1 Dec 2026:
-  // "03:50Z/15:10Z/PT10M"), not a list of frames, so expand it. Taking the newest-but-one
-  // *endpoint* would have picked 03:50Z, a frame 11 hours old.
   const times: string[] = [];
   for (const part of domain.split(",")) {
     const [first, last, period] = part.trim().split("/");
     if (!first) continue;
     const minutes = Number(period?.match(/PT(\d+)M/)?.[1] ?? 10) || 10;
-    const end = Date.parse(last ?? first);
-    let at = Math.max(Date.parse(first), end - 6 * minutes * 60000);
-    for (; at <= end; at += minutes * 60000) times.push(iso(new Date(at)));
+    const endMs = Date.parse(last ?? first);
+    let at = Math.max(Date.parse(first), endMs - 6 * minutes * 60000);
+    for (; at <= endMs; at += minutes * 60000) times.push(iso(new Date(at)));
   }
   if (!times.length) throw new Error("GIBS_TIME");
-  // GIBS lists a new frame before every tile of it is published (seen live 1 Dec 2026:
-  // GOES-West 14:30Z, 15:00Z and 15:10Z tiles returned 404 for over half an hour); a missing
-  // tile left a plain-map rectangle over the NE Pacific/Alaska. Use the newest frame whose
-  // probe tiles on the satellite's disc (zoom 2, both mid-latitude rows) all exist; older
-  // frames stay as per-tile fallbacks.
-  // Frames where a map tile turned out missing are skipped too (see markIncomplete).
   const all = [...new Set(times)].sort().reverse();
   const complete = all.filter((t) => !incompleteFrames[layer]?.has(t));
-  const recent = (complete.length ? complete : all).slice(0, 8);
+  const recent = (complete.length ? complete : all).slice(0, 5);
   const isEast = layer.startsWith("GOES-East");
-  // Probe the full zoom-3 interior core via lightweight HEAD requests first (12 tiles),
-  // then verify two central tiles for NASA GIBS cyan-stripe corruption. This catches
-  // half-published frames (where individual zoom-3 tiles still 404) before rendering.
-  const coreCols = isEast ? [1, 2, 3] : [0, 1, 7];
-  const coreRows = [2, 3, 4, 5];
-  const cyanProbes: Array<[number, number]> = isEast
-    ? [
-        [2, 3],
-        [1, 4],
-      ]
-    : [
-        [0, 3],
-        [1, 4],
-      ];
+  // Fast 4-tile core HEAD + 1 pixel probe so cold-start satellite metadata resolves in < 1.5s.
+  const coreProbes: Array<[number, number]> = isEast
+    ? [[2, 3], [2, 4], [1, 3], [3, 4]]
+    : [[0, 3], [1, 4], [0, 4], [7, 3]];
+  const cyanProbe: [number, number] = isEast ? [2, 3] : [0, 3];
   for (let i = 0; i < recent.length; i += 1) {
     const time = recent[i];
     const headOk = await Promise.all(
-      coreCols.flatMap((px) =>
-        coreRows.map((py) =>
-          fetch(gibsTileUrl(layer, time, 3, px, py), { method: "HEAD" })
-            .then((r) => r.ok)
-            .catch(() => false),
-        ),
+      coreProbes.map(([px, py]) =>
+        fetchWithTimeout(gibsTileUrl(layer, time, 3, px, py), 3500)
+          .then((r) => r.ok)
+          .catch(() => false),
       ),
     );
     if (!headOk.every(Boolean)) continue;
-    const pixelOk = await Promise.all(
-      cyanProbes.map(([px, py]) =>
-        probeTileOk(gibsTileUrl(layer, time, 3, px, py)),
-      ),
-    );
-    if (pixelOk.every(Boolean)) {
+    if (await probeTileOk(gibsTileUrl(layer, time, 3, cyanProbe[0], cyanProbe[1]))) {
       gibsFallbacks[layer] = recent.slice(i + 1);
       syncWorkerFallbacks();
       return time;
@@ -256,7 +244,7 @@ async function gibsTime(layer: string) {
  */
 async function probeTileOk(url: string) {
   try {
-    const response = await fetch(url);
+    const response = await fetchWithTimeout(url, 4000);
     if (!response.ok) return false;
     const bitmap = await createImageBitmap(await response.blob());
     const size = 128;
@@ -335,8 +323,9 @@ function recentFallbackTimes(time: string, stepMin: number, count = 4): string[]
 }
 
 async function himawariTime() {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     "https://www.jma.go.jp/bosai/himawari/data/satimg/targetTimes_fd.json",
+    META_TIMEOUT_MS,
   );
   if (!response.ok) throw new Error(`JMA_${response.status}`);
   const list = (await response.json()) as Array<{
@@ -413,6 +402,11 @@ export async function latestSatelliteHistory(
   const latest = await latestSatelliteTimes(mtgTime);
   const frames: SatTimes[] = [];
   for (let i = count - 1; i >= 0; i -= 1) {
+    if (i === 0) {
+      // Preserve the exact latest object verbatim so tile URLs never churn on cold load.
+      frames.push({ ...latest });
+      continue;
+    }
     const delta = i * stepMinutes;
     frames.push({
       mtg: latest.mtg ? shiftIsoMinutes(latest.mtg, delta, 10) : undefined,
@@ -551,9 +545,9 @@ const active: Record<string, number> = {};
 const waiting: Record<string, (() => void)[]> = {};
 const slot = async (host: string) => {
   active[host] = active[host] ?? 0;
-  // Cap EUMETSAT GeoServer to 2 concurrent requests per worker (4 workers × 2 = 8 total max)
-  // so channel switches never trigger HTTP 503/empty tile drops.
-  const limit = host === "view.eumetsat.int" ? 2 : 6;
+  // 256×256 JPEG tiles (~10 KB, 200-400 ms) allow 4 concurrent slots per worker (8 total across
+  // 2 workers) so a full Levant viewport finishes in < 1.5 s without stalling in a queue.
+  const limit = host === "view.eumetsat.int" ? 4 : 6;
   if (active[host] >= limit)
     await new Promise<void>((resolve) => (waiting[host] ??= []).push(resolve));
   active[host] += 1;
@@ -568,13 +562,13 @@ const loadImage = async (
   signal: AbortSignal,
 ): Promise<ImageBitmap | null> => {
   const host = new URL(url).host;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt)
-      await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 250 : 600));
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     await slot(host);
     try {
-      const response = await fetch(url, { signal });
+      const response = await fetchWithTimeout(url, TILE_TIMEOUT_MS, signal);
       if (response.status === 404) return null;
       if (!response.ok) continue;
       const ct = response.headers.get("content-type") ?? "";
@@ -591,7 +585,10 @@ const loadImage = async (
   throw new Error("satellite image unavailable");
 };
 
-/** Rejects blank/half-ingested transparent WMS PNGs so `loadFirst` seamlessly falls back to the prior scan. */
+/**
+ * Rejects blank/half-ingested transparent PNGs AND flat solid-white / solid-black / uniform-gray
+ * JPEG blanks so `loadFirst` seamlessly falls back or retries instead of rendering a blank cutout.
+ */
 function isBitmapSubstantial(bitmap: ImageBitmap): boolean {
   try {
     const dim = 16;
@@ -600,11 +597,28 @@ function isBitmapSubstantial(bitmap: ImageBitmap): boolean {
     if (!ctx) return true;
     ctx.drawImage(bitmap, 0, 0, dim, dim);
     const px = ctx.getImageData(0, 0, dim, dim).data;
+    const total = dim * dim;
     let opaque = 0;
-    for (let i = 3; i < px.length; i += 4) {
-      if (px[i] > 20) opaque += 1;
+    let pureWhite = 0;
+    let pureBlack = 0;
+    let minLum = 255;
+    let maxLum = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] <= 20) continue;
+      opaque += 1;
+      const r = px[i];
+      const g = px[i + 1];
+      const b = px[i + 2];
+      if (r >= 250 && g >= 250 && b >= 250) pureWhite += 1;
+      if (r <= 4 && g <= 4 && b <= 4) pureBlack += 1;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum < minLum) minLum = lum;
+      if (lum > maxLum) maxLum = lum;
     }
-    return opaque >= dim * dim * 0.25;
+    if (opaque < total * 0.25) return false;
+    if (pureWhite >= opaque * 0.96 || pureBlack >= opaque * 0.96) return false;
+    if (maxLum - minLum <= 2 && (minLum <= 6 || maxLum >= 248)) return false;
+    return true;
   } catch {
     return true;
   }
@@ -639,6 +653,11 @@ const loadFirst = async (
   return null;
 };
 
+/**
+ * Uses `image/jpeg` for all opaque full-disc EUMETSAT layers: ~10 KB & 200-400 ms per 256px tile
+ * instead of ~530 KB & 10-17 s for 512px PNG. Outside-disc pixels are cleanly masked to alpha=0
+ * by our per-pixel `limbAlpha(angle)` fade at 74-78°.
+ */
 const eumetsatUrl = (
   layer: string,
   bbox: number[],
@@ -646,7 +665,7 @@ const eumetsatUrl = (
   time: string,
 ) =>
   `https://view.eumetsat.int/geoserver/ows?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
-  `&format=image/png&transparent=true&width=${size}&height=${size}&srs=EPSG:3857&bbox=${bbox.join(",")}&time=${time}`;
+  `&format=image/jpeg&width=${size}&height=${size}&srs=EPSG:3857&bbox=${bbox.join(",")}&time=${encodeURIComponent(time)}`;
 
 /**
  * Mosaics 256-px web-mercator XYZ tiles (JMA zoom 3–5, NASA GIBS zoom 0–7) into one canvas
@@ -880,7 +899,7 @@ export async function renderSatelliteTile(
   const cloudsMode = query.get("mode") === "clouds";
   const chParam = query.get("ch");
   const channel: SatChannel = chParam === "ir" || chParam === "wv" ? chParam : "geocolour";
-  const size = 512;
+  const size = 256;
   const n = 2 ** z;
   const tileSpan = (2 * HALF) / n;
   const bbox = [
@@ -896,15 +915,16 @@ export async function renderSatelliteTile(
   const latN = latOf(0);
   const latS = latOf(size);
 
-  const baseWanted = satellitesInBox(
+  const boxSats = satellitesInBox(
     lonW,
     Math.max(-85, latS),
     lonE,
     Math.min(85, latN),
-  ).filter((key) => times[key]);
+  );
+  const baseWanted = boxSats.filter((key) => times[key]);
   // For Water Vapor (Air Mass), ONLY expand overlapping geostationary neighbors on GOES-West/East
   // tiles (to patch NASA GIBS transparent tropical-green dropouts). Over Europe/Levant/Africa,
-  // `msg_fes:rgb_airmass` is 100% opaque — avoiding redundant IODC fetches prevents EUMETSAT throttling!
+  // ONLY the owning satellite (`mtg`) is requested — overlapping `iodc` is fetched lazily ONLY if `mtg` fails.
   const needsGoesNeighborPatch =
     channel === "wv" && (baseWanted.includes("goesWest") || baseWanted.includes("goesEast"));
   const wanted: SatKey[] = needsGoesNeighborPatch
@@ -919,12 +939,16 @@ export async function renderSatelliteTile(
         const minAng = Math.acos(Math.max(-1, Math.min(1, Math.cos(latDist * DEG) * Math.cos(lonDist * DEG)))) / DEG;
         return minAng < LIMB_ZERO;
       })
-    : baseWanted;
+    : [...baseWanted];
   const out = new OffscreenCanvas(size, size);
   const outContext = out.getContext("2d");
   if (!outContext) throw new Error("CANVAS");
-  if (!wanted.length) {
+  if (!boxSats.length) {
+    // Strictly outside geostationary Earth-disc coverage (~above 76° latitude): transparent tile is expected.
     return await (await out.convertToBlob({ type: "image/png" })).arrayBuffer();
+  }
+  if (!wanted.length) {
+    throw new Error("SAT_NO_TIMES_FOR_TILE");
   }
 
   const sources: Partial<
@@ -933,117 +957,155 @@ export async function renderSatelliteTile(
       { day: Uint8ClampedArray | null; night?: Uint8ClampedArray | null }
     >
   > = {};
-  await Promise.all(
-    wanted.map(async (key) => {
-      const time = times[key] as string;
-      try {
-        if (channel === "ir") {
-          if (key === "mtg") {
-            const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t));
-            sources.mtg = { day: pixels(await loadFirst(urls, signal), size) };
-          } else if (key === "iodc") {
-            const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:ir108", bbox, size, t));
-            sources.iodc = { day: pixels(await loadFirst(urls, signal), size) };
-          } else if (key === "himawari") {
-            // NASA GIBS Himawari Band13 Clean IR matches GOES calibration seamlessly; fall back to JMA if needed.
-            let irPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "ir"), size);
-            if (!irPx) {
-              irPx = pixels(await himawariCanvas("B13/TBB", z, x, y, size, time, signal), size);
-            }
-            sources.himawari = { day: irPx };
-          } else {
-            sources[key] = {
-              day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir"), size),
-            };
-          }
-        } else if (channel === "wv") {
-          // WMO Standard Air Mass Water-Vapor RGB across ALL 5 geostationary satellites worldwide!
-          // Uses verified `mtgWv` (`msg_fes:rgb_airmass`) timestamp first, with automatic substantial-pixel
-          // check + `msg_iodc:rgb_airmass` backup so Levant/Jordan tiles NEVER have a blank horizontal cut!
-          if (key === "mtg") {
-            const wvBase = times.mtgWv ?? shiftIsoMinutes(time, 15, 15);
-            const fesUrls = recentFallbackTimes(wvBase, 15, 4).map((t) => eumetsatUrl("msg_fes:rgb_airmass", bbox, size, t));
-            const iodcBackup = times.iodc
-              ? recentFallbackTimes(times.iodc, 15, 2).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t))
-              : [];
-            sources.mtg = {
-              day: pixels(await loadFirst([...fesUrls, ...iodcBackup], signal, undefined, true), size),
-            };
-          } else if (key === "iodc") {
-            const urls = recentFallbackTimes(time, 15, 4).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t));
-            sources.iodc = {
-              day: pixels(await loadFirst(urls, signal, undefined, true), size),
-            };
-          } else if (key === "himawari") {
-            let wvPx = pixels(await himawariCanvas("ARM/ETC", z, x, y, size, time, signal), size);
-            if (!wvPx) {
-              wvPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size);
-            }
-            sources.himawari = { day: wvPx };
-          } else {
-            const [am, ir] = await Promise.all([
-              gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"),
-              gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir").catch(() => null),
-            ]);
-            sources[key] = {
-              day: pixels(am, size),
-              night: pixels(ir, size),
-            };
-          }
-        } else if (key === "mtg") {
-          // Clouds mode also needs IR 10.5 µm: at night GeoColour misses thin/mid cloud.
-          // Always fall back across recent 10-min scans if a brand-new scan is missing a tile.
-          const dayUrls = recentFallbackTimes(time, 10, 3).map((t) =>
-            eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, t),
-          );
-          const irUrls = recentFallbackTimes(time, 10, 3).map((t) =>
-            eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t),
-          );
-          const [day, ir] = await Promise.all([
-            loadFirst(dayUrls, signal),
-            cloudsMode
-              ? loadFirst(irUrls, signal).catch((error) => {
-                  if ((error as Error)?.name === "AbortError") throw error;
-                  return null;
-                })
-              : Promise.resolve(null),
-          ]);
-          sources.mtg = { day: pixels(day, size), night: pixels(ir, size) };
+
+  const fetchOneSatellite = async (key: SatKey) => {
+    const time = times[key] as string;
+    if (!time) return;
+    try {
+      if (channel === "ir") {
+        if (key === "mtg") {
+          const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t));
+          sources.mtg = { day: pixels(await loadFirst(urls, signal, undefined, true), size) };
         } else if (key === "iodc") {
-          const dayUrls = recentFallbackTimes(time, 15, 3).map((t) =>
-            eumetsatUrl("msg_iodc:rgb_naturalenhncd", bbox, size, t),
-          );
-          const nightUrls = recentFallbackTimes(time, 15, 3).map((t) =>
-            eumetsatUrl("msg_iodc:ir108", bbox, size, t),
-          );
-          const [day, night] = await Promise.all([
-            loadFirst(dayUrls, signal),
-            loadFirst(nightUrls, signal),
-          ]);
-          sources.iodc = { day: pixels(day, size), night: pixels(night, size) };
+          const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl("msg_iodc:ir108", bbox, size, t));
+          sources.iodc = { day: pixels(await loadFirst(urls, signal, undefined, true), size) };
         } else if (key === "himawari") {
-          const [day, night] = await Promise.all([
-            himawariCanvas("REP/ETC", z, x, y, size, time, signal),
-            himawariCanvas("B13/TBB", z, x, y, size, time, signal),
-          ]);
-          sources.himawari = {
-            day: pixels(day, size),
-            night: pixels(night, size),
-          };
+          let irPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "ir"), size);
+          if (!irPx) {
+            irPx = pixels(await himawariCanvas("B13/TBB", z, x, y, size, time, signal), size);
+          }
+          sources.himawari = { day: irPx };
         } else {
           sources[key] = {
-            day: pixels(
-              await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "geocolour"),
-              size,
-            ),
+            day: pixels(await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir"), size),
           };
         }
-      } catch (error) {
-        // A satellite that stays unreachable is left out; its neighbours fill in where they can.
-        if ((error as Error)?.name === "AbortError") throw error;
+      } else if (channel === "wv") {
+        if (key === "mtg") {
+          const wvBase = times.mtgWv ?? shiftIsoMinutes(time, 15, 15);
+          const fesUrls = recentFallbackTimes(wvBase, 15, 4).map((t) => eumetsatUrl("msg_fes:rgb_airmass", bbox, size, t));
+          sources.mtg = {
+            day: pixels(await loadFirst(fesUrls, signal, undefined, true), size),
+          };
+        } else if (key === "iodc") {
+          const urls = recentFallbackTimes(time, 15, 4).map((t) => eumetsatUrl("msg_iodc:rgb_airmass", bbox, size, t));
+          sources.iodc = {
+            day: pixels(await loadFirst(urls, signal, undefined, true), size),
+          };
+        } else if (key === "himawari") {
+          let wvPx = pixels(await himawariCanvas("ARM/ETC", z, x, y, size, time, signal), size);
+          if (!wvPx) {
+            wvPx = pixels(await gibsCanvas("himawari", z, x, y, size, time, signal, onIncomplete, "wv"), size);
+          }
+          sources.himawari = { day: wvPx };
+        } else {
+          const [am, ir] = await Promise.all([
+            gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "wv"),
+            gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "ir").catch(() => null),
+          ]);
+          sources[key] = {
+            day: pixels(am, size),
+            night: pixels(ir, size),
+          };
+        }
+      } else if (key === "mtg") {
+        // Clouds mode also needs IR 10.5 µm: at night GeoColour misses thin/mid cloud.
+        const dayUrls = recentFallbackTimes(time, 10, 3).map((t) =>
+          eumetsatUrl("mtg_fd:rgb_geocolour", bbox, size, t),
+        );
+        const irUrls = recentFallbackTimes(time, 10, 3).map((t) =>
+          eumetsatUrl("mtg_fd:ir105_hrfi", bbox, size, t),
+        );
+        const [day, ir] = await Promise.all([
+          loadFirst(dayUrls, signal, undefined, true),
+          cloudsMode
+            ? loadFirst(irUrls, signal, undefined, true).catch((error) => {
+                if ((error as Error)?.name === "AbortError") throw error;
+                return null;
+              })
+            : Promise.resolve(null),
+        ]);
+        sources.mtg = { day: pixels(day, size), night: pixels(ir, size) };
+      } else if (key === "iodc") {
+        // Avoid fetching both day + night EUMETSAT layers when the entire tile is strictly day or strictly night.
+        const dt = new Date(time);
+        const corners = [
+          sunElevation(latN, lonW, dt),
+          sunElevation(latN, lonE, dt),
+          sunElevation(latS, lonW, dt),
+          sunElevation(latS, lonE, dt),
+        ];
+        const needDay = Math.max(...corners) > -4;
+        const needNight = cloudsMode || Math.min(...corners) < 10;
+        const dayUrls = recentFallbackTimes(time, 15, 3).map((t) =>
+          eumetsatUrl("msg_iodc:rgb_naturalenhncd", bbox, size, t),
+        );
+        const nightUrls = recentFallbackTimes(time, 15, 3).map((t) =>
+          eumetsatUrl("msg_iodc:ir108", bbox, size, t),
+        );
+        const [day, night] = await Promise.all([
+          needDay ? loadFirst(dayUrls, signal, undefined, true) : Promise.resolve(null),
+          needNight ? loadFirst(nightUrls, signal, undefined, true) : Promise.resolve(null),
+        ]);
+        sources.iodc = { day: pixels(day, size), night: pixels(night, size) };
+      } else if (key === "himawari") {
+        const [day, night] = await Promise.all([
+          himawariCanvas("REP/ETC", z, x, y, size, time, signal),
+          himawariCanvas("B13/TBB", z, x, y, size, time, signal),
+        ]);
+        sources.himawari = {
+          day: pixels(day, size),
+          night: pixels(night, size),
+        };
+      } else {
+        sources[key] = {
+          day: pixels(
+            await gibsCanvas(key, z, x, y, size, time, signal, onIncomplete, "geocolour"),
+            size,
+          ),
+        };
       }
-    }),
-  );
+    } catch (error) {
+      if ((error as Error)?.name === "AbortError") throw error;
+    }
+  };
+
+  await Promise.all(wanted.map((key) => fetchOneSatellite(key)));
+
+  const hasSourceData = (key: SatKey) => !!(sources[key]?.day || sources[key]?.night);
+  const tileCoversByBackup = (candidate: SatKey) => {
+    const satLon = SATELLITES[candidate].lon;
+    const maxCornerAng = Math.max(
+      viewAngle(Math.cos(Math.min(85, Math.abs(latN)) * DEG), lonW, satLon),
+      viewAngle(Math.cos(Math.min(85, Math.abs(latN)) * DEG), lonE, satLon),
+      viewAngle(Math.cos(Math.min(85, Math.abs(latS)) * DEG), lonW, satLon),
+      viewAngle(Math.cos(Math.min(85, Math.abs(latS)) * DEG), lonE, satLon),
+    );
+    return maxCornerAng < LIMB_ZERO;
+  };
+
+  // Lazy overlapping fallback: ONLY request an overlapping satellite if the owning satellite failed!
+  const missingOwners = baseWanted.filter((key) => !hasSourceData(key));
+  const coveredByBackup = new Set<SatKey>();
+  for (const failedOwner of missingOwners) {
+    const backup = ORDER.find(
+      (cand) => cand !== failedOwner && !wanted.includes(cand) && !!times[cand] && tileCoversByBackup(cand),
+    );
+    if (backup) {
+      wanted.push(backup);
+      await fetchOneSatellite(backup);
+      if (hasSourceData(backup)) {
+        coveredByBackup.add(failedOwner);
+      }
+    }
+  }
+
+  // Strict incomplete-tile guard: NEVER return a cropped/half-empty tile to MapLibre!
+  // If any required owning satellite failed and no full-tile overlapping backup replaced it, throw so MapLibre retries.
+  const stillMissing = baseWanted.filter((key) => !hasSourceData(key) && !coveredByBackup.has(key));
+  if (stillMissing.length > 0) {
+    throw new Error(`SAT_TILE_INCOMPLETE:${stillMissing.join(",")}`);
+  }
 
   const image = outContext.createImageData(size, size);
   const data = image.data;
@@ -1107,9 +1169,7 @@ export async function renderSatelliteTile(
   }
   const weights = new Float32Array(ORDER.length);
   const angles = new Float32Array(ORDER.length);
-  const available = ORDER.map((key) => !!sources[key]?.day);
-  // Never return an empty transparent PNG when every wanted satellite failed to download;
-  // throwing lets MapLibre retry rather than permanently caching a sharp missing-tile cut!
+  const available = ORDER.map((key) => !!(sources[key]?.day || sources[key]?.night));
   if (wanted.length > 0 && available.every((ok) => !ok)) {
     throw new Error("SAT_TILE_ALL_SOURCES_FAILED");
   }
@@ -1150,13 +1210,14 @@ export async function renderSatelliteTile(
         const weight = weights[index[key]];
         if (weight <= 0.001) continue;
         const source = sources[key];
-        if (!source?.day) continue;
+        if (!source || (!source.day && !source.night)) continue;
         let pr: number;
         let pg: number;
         let pb: number;
         let pa: number;
         if (channel === "ir") {
           const day = source.day;
+          if (!day) continue;
           pa = day[o + 3];
           if (pa === 0) continue;
           const lum = 0.299 * day[o] + 0.587 * day[o + 1] + 0.114 * day[o + 2];
@@ -1164,6 +1225,7 @@ export async function renderSatelliteTile(
           [pr, pg, pb] = colorizeIrPixel(lum);
         } else if (channel === "wv") {
           const day = source.day;
+          if (!day) continue;
           pa = day[o + 3];
           if (pa === 0) continue;
           if (key === "himawari" && day[o] + day[o + 1] + day[o + 2] <= 6) continue;
@@ -1180,6 +1242,7 @@ export async function renderSatelliteTile(
           const day = source.day;
           const night = source.night;
           const dayValid =
+            !!day &&
             day[o + 3] > 0 &&
             (key !== "himawari" ||
               day[o] + day[o + 1] + day[o + 2] > 6 ||
@@ -1197,12 +1260,13 @@ export async function renderSatelliteTile(
           const ng = NIGHT_BG[1] + (NIGHT_CLOUD[1] - NIGHT_BG[1]) * cloud;
           const nb = NIGHT_BG[2] + (NIGHT_CLOUD[2] - NIGHT_BG[2]) * cloud;
           const dw = !irValid ? 1 : !dayValid ? 0 : dayWeight;
-          pr = day[o] * dw + nr * (1 - dw);
-          pg = day[o + 1] * dw + ng * (1 - dw);
-          pb = day[o + 2] * dw + nb * (1 - dw);
+          pr = (day ? day[o] : 0) * dw + nr * (1 - dw);
+          pg = (day ? day[o + 1] : 0) * dw + ng * (1 - dw);
+          pb = (day ? day[o + 2] : 0) * dw + nb * (1 - dw);
           pa = 255;
         } else {
           const day = source.day;
+          if (!day) continue;
           pa = day[o + 3];
           if (pa === 0) continue;
           pr = day[o];
@@ -1368,7 +1432,7 @@ export async function renderMultiSatProductTile(
     if (val) times[key] = val;
   });
 
-  const size = 512;
+  const size = 256;
   const n = 2 ** z;
   const tileSpan = (2 * HALF) / n;
   const bbox = [
@@ -1384,45 +1448,71 @@ export async function renderMultiSatProductTile(
   const latN = latOf(0);
   const latS = latOf(size);
 
-  // Only fetch satellites whose disc actually intersects this tile.
-  const wanted = allowedKeys.filter((key) => {
-    if (!times[key]) return false;
-    const satLon = SATELLITES[key].lon;
-    const tileCenterLon = (lonW + lonE) / 2;
-    const halfSpan = (lonE - lonW) / 2;
-    const lonDist = Math.max(0, Math.abs(wrap(tileCenterLon - satLon)) - halfSpan);
-    const latDist = latS <= 0 && latN >= 0 ? 0 : Math.min(Math.abs(latS), Math.abs(latN));
-    const minAng = Math.acos(Math.max(-1, Math.min(1, Math.cos(latDist * DEG) * Math.cos(lonDist * DEG)))) / DEG;
-    return minAng < 78;
-  });
-  if (!wanted.length) return emptyTileBuffer();
+  // Request ONLY the owning satellite(s) for this tile's longitude band (no redundant overlapping
+  // Meteosat-9 fetches over Jordan/Levant unless Meteosat-12 actually fails).
+  const boxOwners = satellitesInBox(
+    lonW,
+    Math.max(-85, latS),
+    lonE,
+    Math.min(85, latN),
+  ).filter((key) => allowedKeys.includes(key));
+  const wanted = boxOwners.filter((key) => !!times[key]);
+  if (!boxOwners.length) return emptyTileBuffer();
+  if (!wanted.length) throw new Error("SAT_PRODUCT_NO_TIMES");
 
   const sources: Partial<Record<SatKey, Uint8ClampedArray | null>> = {};
-  await Promise.all(
-    wanted.map(async (key) => {
-      const time = times[key] as string;
-      try {
-        if (key === "mtg") {
-          const ly = product === "dust" ? "mtg_fd:rgb_dust" : "mtg_fd:rgb_fog";
-          const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
-          sources.mtg = pixels(await loadFirst(urls, signal), size);
-        } else if (key === "iodc") {
-          const ly = product === "dust" ? "msg_iodc:rgb_dust" : "msg_iodc:rgb_fog";
-          const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
-          sources.iodc = pixels(await loadFirst(urls, signal), size);
-        } else if (product === "dust" && key === "himawari") {
-          sources.himawari = pixels(await himawariCanvas("DST/ETC", z, x, y, size, time, signal), size);
-        } else if (product === "dust" && (key === "goesEast" || key === "goesWest")) {
-          sources[key] = pixels(await gibsCanvas(key, z, x, y, size, time, signal, undefined, "dust"), size);
-        }
-      } catch (error) {
-        if ((error as Error)?.name === "AbortError") throw error;
+  const fetchProductSat = async (key: SatKey) => {
+    const time = times[key] as string;
+    if (!time) return;
+    try {
+      if (key === "mtg") {
+        const ly = product === "dust" ? "mtg_fd:rgb_dust" : "mtg_fd:rgb_fog";
+        const urls = recentFallbackTimes(time, 10, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
+        sources.mtg = pixels(await loadFirst(urls, signal, undefined, true), size);
+      } else if (key === "iodc") {
+        const ly = product === "dust" ? "msg_iodc:rgb_dust" : "msg_iodc:rgb_fog";
+        const urls = recentFallbackTimes(time, 15, 3).map((t) => eumetsatUrl(ly, bbox, size, t));
+        sources.iodc = pixels(await loadFirst(urls, signal, undefined, true), size);
+      } else if (product === "dust" && key === "himawari") {
+        sources.himawari = pixels(await himawariCanvas("DST/ETC", z, x, y, size, time, signal), size);
+      } else if (product === "dust" && (key === "goesEast" || key === "goesWest")) {
+        sources[key] = pixels(await gibsCanvas(key, z, x, y, size, time, signal, undefined, "dust"), size);
       }
-    }),
-  );
+    } catch (error) {
+      if ((error as Error)?.name === "AbortError") throw error;
+    }
+  };
 
-  const loaded = wanted.filter((k) => !!sources[k]);
-  if (!loaded.length) return emptyTileBuffer();
+  await Promise.all(wanted.map((key) => fetchProductSat(key)));
+
+  // Lazy overlapping fallback ONLY if an owning satellite failed.
+  const activeKeys = [...wanted];
+  const coveredBackup = new Set<SatKey>();
+  for (const missing of wanted.filter((k) => !sources[k])) {
+    const backup = allowedKeys.find((cand) => {
+      if (cand === missing || activeKeys.includes(cand) || !times[cand]) return false;
+      const satLon = SATELLITES[cand].lon;
+      const maxAng = Math.max(
+        viewAngle(Math.cos(Math.min(85, Math.abs(latN)) * DEG), lonW, satLon),
+        viewAngle(Math.cos(Math.min(85, Math.abs(latN)) * DEG), lonE, satLon),
+        viewAngle(Math.cos(Math.min(85, Math.abs(latS)) * DEG), lonW, satLon),
+        viewAngle(Math.cos(Math.min(85, Math.abs(latS)) * DEG), lonE, satLon),
+      );
+      return maxAng < 76;
+    });
+    if (backup) {
+      activeKeys.push(backup);
+      await fetchProductSat(backup);
+      if (sources[backup]) coveredBackup.add(missing);
+    }
+  }
+
+  const stillMissing = wanted.filter((k) => !sources[k] && !coveredBackup.has(k));
+  if (stillMissing.length > 0) {
+    throw new Error(`SAT_PRODUCT_TILE_INCOMPLETE:${stillMissing.join(",")}`);
+  }
+  const loaded = activeKeys.filter((k) => !!sources[k]);
+  if (!loaded.length) throw new Error("SAT_PRODUCT_TILE_FAILED");
 
   const out = new OffscreenCanvas(size, size);
   const outCtx = out.getContext("2d");

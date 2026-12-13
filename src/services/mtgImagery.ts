@@ -21,18 +21,28 @@ function shiftMtgIso(iso: string, deltaMin: number, stepMin: number): string {
   return `${new Date(snapped).toISOString().slice(0, 19)}Z`;
 }
 
+async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function probeMtgFrameReady(layer: MtgLayer, time: string): Promise<boolean> {
   if (layer === 'mtg_fd:li_afa') return true;
   try {
     const url =
       `${OWS}?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
-      `&format=image/png&transparent=true&width=64&height=64&srs=EPSG:3857&bbox=${LEVANT_PROBE_BBOX}&time=${encodeURIComponent(time)}`;
-    const resp = await fetch(url);
+      `&format=image/jpeg&width=64&height=64&srs=EPSG:3857&bbox=${LEVANT_PROBE_BBOX}&time=${encodeURIComponent(time)}`;
+    const resp = await fetchWithTimeout(url, 5500);
     if (!resp.ok) return false;
     const ct = resp.headers.get('content-type') ?? '';
     if (!ct.startsWith('image/')) return false;
     const blob = await resp.blob();
-    return blob.size >= 400;
+    return blob.size >= 500;
   } catch {
     return false;
   }
@@ -43,8 +53,9 @@ export async function latestMtgTime(layer: MtgLayer): Promise<string> {
   const cached = timeCache.get(layer);
   if (cached && Date.now() - cached.at < TIME_TTL) return cached.time;
   const [workspace, name] = layer.split(':');
-  const response = await fetch(
-    `https://view.eumetsat.int/geoserver/${workspace}/${name}/ows?service=WMS&version=1.3.0&request=GetCapabilities`
+  const response = await fetchWithTimeout(
+    `https://view.eumetsat.int/geoserver/${workspace}/${name}/ows?service=WMS&version=1.3.0&request=GetCapabilities`,
+    6000
   );
   if (!response.ok) throw new Error(`MTG_CAPABILITIES_${response.status}`);
   const text = await response.text();

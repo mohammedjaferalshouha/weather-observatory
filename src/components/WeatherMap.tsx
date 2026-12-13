@@ -75,7 +75,6 @@ import {
   manifestForecastHours,
   prefetchGlobalGridImage,
   resolvePressureFile,
-  satWorldUrl,
   type CloudManifest,
   type GlobalModelKey,
   type GlobalPressureFrame,
@@ -712,7 +711,24 @@ export default function WeatherMap({
   const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
-  const prevSatChannelRef = useRef<SatChannel>('geocolour');
+  const satActiveInfoRef = useRef<{
+    url: string;
+    channel: SatChannel;
+    loaded: boolean;
+    sawTile: boolean;
+    errorCount: number;
+    retryCount: number;
+    targetOpacity: number;
+  }>({
+    url: '',
+    channel: 'geocolour',
+    loaded: false,
+    sawTile: false,
+    errorCount: 0,
+    retryCount: 0,
+    targetOpacity: 0.82
+  });
+  const satRetryTimerRef = useRef<number | null>(null);
   const monotonicLiveSatTimeRef = useRef<Partial<Record<SatChannel, string>>>({});
   const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
@@ -735,7 +751,8 @@ export default function WeatherMap({
   const [satLoopMode, setSatLoopMode] = useState(false);
   const [polarSatelliteEnabled, setPolarSatelliteEnabled] = useState(false);
   const [polarDate, setPolarDate] = useState('');
-  const [satLiveDetailZoom, setSatLiveDetailZoom] = useState(false);
+  const [satTilesLoading, setSatTilesLoading] = useState(false);
+  const [satTileFailed, setSatTileFailed] = useState(false);
   const [regionalPressureZoom, setRegionalPressureZoom] = useState(true);
   const [observedDustEnabled, setObservedDustEnabled] = useState(false);
   const [observedFogEnabled, setObservedFogEnabled] = useState(false);
@@ -1539,9 +1556,7 @@ export default function WeatherMap({
           const syncZoomStates = () => {
             if (!map) return;
             const z = map.getZoom();
-            const live = z >= 3;
             const reg = z >= 3.2;
-            setSatLiveDetailZoom((prev) => (prev === live ? prev : live));
             setRegionalPressureZoom((prev) => (prev === reg ? prev : reg));
             setViewportNonce((n) => n + 1);
           };
@@ -1905,9 +1920,6 @@ export default function WeatherMap({
       const isLoading = ['weather-field-source', 'weather-grid-source']
         .some((id) => {
           if (!m.getSource(id)) return false;
-          if (id === 'weather-field-source' && tileRaster?.observedClouds && m.getSource('weather-clouds-world-source') && m.getZoom() < 3) {
-            return false;
-          }
           return !m.isSourceLoaded(id);
         });
       setFieldLoading((prev) => (prev === isLoading ? prev : isLoading));
@@ -1938,23 +1950,7 @@ export default function WeatherMap({
     return () => window.clearTimeout(timer);
   }, [fieldLoading, shaderFieldLoading]);
 
-  // Pre-composited sat_world.webp / sat_clouds_world.webp is ONLY safe underneath live tiles
-  // when it is fresh (< 45 min old and within 30 min of live MTG). Using a stale night-time
-  // sat_world under live day-time tiles caused a sharp horizontal day/night cut & gray cutouts!
-  const satWorldFresh = useMemo(() => {
-    const sw = cloudManifest?.satWorld;
-    if (!sw?.updatedAt) return false;
-    const swMs = Date.parse(sw.times?.mtg ?? sw.updatedAt);
-    if (!Number.isFinite(swMs)) return false;
-    if (Date.now() - swMs > 45 * 60 * 1000) return false;
-    const liveMtgMs = satTimes.mtg ? Date.parse(satTimes.mtg) : NaN;
-    if (Number.isFinite(liveMtgMs) && Math.abs(liveMtgMs - swMs) > 30 * 60 * 1000) return false;
-    return true;
-  }, [cloudManifest?.satWorld, satTimes.mtg]);
-
-  // Non-shader field layers: DWD tiles / hybrid observed clouds / fallback static global images.
-  const satWorldPicUrl = satWorldFresh ? satWorldUrl(cloudManifest, 'picture') : '';
-  const satWorldCloudsUrl = satWorldFresh ? satWorldUrl(cloudManifest, 'clouds') : '';
+  // Live observed satellite clouds tile URL (never mixed with stale static sat_world under live tiles).
   const observedCloudsTileUrl = tileRaster?.observedClouds && Object.keys(satTimes).length
     ? satelliteTileUrl(satTimes, 'clouds', 'geocolour')
     : '';
@@ -1964,15 +1960,8 @@ export default function WeatherMap({
     if (!map || !mapReady) return;
     const sourceId = 'weather-field-source';
     const layerId = 'weather-field-layer';
-    const worldSourceId = 'weather-clouds-world-source';
-    const worldLayerId = 'weather-clouds-world-layer';
     const raster = tileRaster;
-    const clearWorldClouds = () => {
-      if (map.getLayer(worldLayerId)) map.removeLayer(worldLayerId);
-      if (map.getSource(worldSourceId)) map.removeSource(worldSourceId);
-    };
     if (!raster || useShaderField) {
-      clearWorldClouds();
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
       return;
@@ -1985,38 +1974,14 @@ export default function WeatherMap({
       : raster.opacity;
 
     if (raster.observedClouds) {
-      const hasWorldBase = !!satWorldCloudsUrl && !!cloudManifest;
-      if (hasWorldBase && cloudManifest) {
-        const worldCoords = cloudImageCoordinates(cloudManifest);
-        const existingWorld = map.getSource(worldSourceId) as unknown as {
-          updateImage?: (opts: { url: string; coordinates: typeof worldCoords }) => void;
-        } | undefined;
-        if (existingWorld && map.getLayer(worldLayerId) && typeof existingWorld.updateImage === 'function') {
-          existingWorld.updateImage({ url: satWorldCloudsUrl, coordinates: worldCoords });
-          map.setPaintProperty(worldLayerId, 'raster-opacity', opacity);
-        } else {
-          clearWorldClouds();
-          map.addSource(worldSourceId, { type: 'image', url: satWorldCloudsUrl, coordinates: worldCoords });
-          map.addLayer({
-            id: worldLayerId,
-            type: 'raster',
-            source: worldSourceId,
-            paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-          }, map.getLayer(layerId) ? layerId : beforeFieldLayer);
-        }
-      } else {
-        clearWorldClouds();
-      }
       const existing = map.getSource(sourceId) as RasterTileSource | undefined;
       const existingTiles = (existing as unknown as { tiles?: unknown } | undefined)?.tiles;
       const firstTile = Array.isArray(existingTiles) && typeof existingTiles[0] === 'string' ? existingTiles[0] : '';
-      const liveMinZoom = hasWorldBase ? 3 : 0;
       if (observedCloudsTileUrl && existing && map.getLayer(layerId)
         && firstTile.startsWith('satmosaic://') && typeof existing.setTiles === 'function') {
         if (firstTile !== observedCloudsTileUrl) existing.setTiles([observedCloudsTileUrl]);
         map.setPaintProperty(layerId, 'raster-opacity', opacity);
-        map.setLayerZoomRange(layerId, liveMinZoom, 24);
-        if (map.getLayer(worldLayerId)) map.moveLayer(worldLayerId, layerId);
+        map.setLayerZoomRange(layerId, 0, 24);
         return;
       }
       if (map.getLayer(layerId)) map.removeLayer(layerId);
@@ -2034,14 +1999,12 @@ export default function WeatherMap({
         id: layerId,
         type: 'raster',
         source: sourceId,
-        minzoom: liveMinZoom,
+        minzoom: 0,
         paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
       }, beforeFieldLayer);
-      if (map.getLayer(worldLayerId)) map.moveLayer(worldLayerId, layerId);
       return;
     }
 
-    clearWorldClouds();
     const existing = map.getSource(sourceId) as RasterTileSource | undefined;
     if (raster.imageUrl && raster.imageCoordinates) {
       const imageUpdater = existing as unknown as {
@@ -2081,7 +2044,7 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, beforeFieldLayer);
-  }, [cloudManifest, field, tileRaster, mapReady, observedCloudsTileUrl, satWorldCloudsUrl, satelliteEnabled, useShaderField]);
+  }, [field, tileRaster, mapReady, observedCloudsTileUrl, satelliteEnabled, useShaderField]);
 
   // Smooth GPU bicubic shader for all global multi-model fields (ECMWF / Blend / GFS / ICON / GEFS).
   useEffect(() => {
@@ -2358,7 +2321,7 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map));
-    ['polar-satellite-layer', 'satellite-world-layer', 'satellite-under-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'].forEach((id) => {
+    ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'].forEach((id) => {
       if (map.getLayer(id)) map.moveLayer(id, layerId);
     });
   }, [gridField, mapReady, outsideRaster, satelliteEnabled]);
@@ -2832,28 +2795,30 @@ export default function WeatherMap({
     return () => { map.off('moveend', update); };
   }, [mapReady, needsSatTimes, projection]);
 
-  // Fetch latest 5-satellite times + 6-frame 2-hour animation history.
+  // Fetch latest 5-satellite times + 7-frame 2-hour animation history once cleanly (no churn on mtgTimes).
   useEffect(() => {
     if (!needsSatTimes) return;
     let cancelled = false;
     const check = () => {
       if (document.visibilityState === 'hidden') return;
-      latestSatelliteTimes(mtgTimes.geo).then((times) => {
-        if (cancelled) return;
-        setSatTimes((previous) => (JSON.stringify(previous) === JSON.stringify(times) ? previous : times));
-      }).catch(() => undefined);
-      if (satelliteEnabled) {
-        latestSatelliteHistory(mtgTimes.geo, 7, 20).then((frames) => {
-          if (cancelled || !frames.length) return;
-          setSatHistory((prev) => (JSON.stringify(prev) === JSON.stringify(frames) ? prev : frames));
-        }).catch(() => undefined);
-      }
+      latestSatelliteTimes()
+        .then((times) => {
+          if (cancelled) return;
+          setSatTimes((previous) => (JSON.stringify(previous) === JSON.stringify(times) ? previous : times));
+          if (satelliteEnabled) {
+            return latestSatelliteHistory(times.mtg, 7, 20).then((frames) => {
+              if (cancelled || !frames.length) return;
+              setSatHistory((prev) => (JSON.stringify(prev) === JSON.stringify(frames) ? prev : frames));
+            });
+          }
+        })
+        .catch(() => undefined);
     };
     check();
     const timer = window.setInterval(check, 120000);
     const stopListening = onSatelliteFrameIncomplete(check);
     return () => { cancelled = true; window.clearInterval(timer); stopListening(); };
-  }, [mtgTimes.geo, needsSatTimes, satelliteEnabled]);
+  }, [needsSatTimes, satelliteEnabled]);
 
   // Fetch RainViewer past frames (last 8) + 6 client-side optical-flow advection nowcast frames (+10..+60 min).
   useEffect(() => {
@@ -2961,8 +2926,7 @@ export default function WeatherMap({
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const beforeFieldAnchor = () => (
-      map.getLayer('weather-clouds-world-layer') ? 'weather-clouds-world-layer'
-      : map.getLayer('weather-field-layer') ? 'weather-field-layer'
+      map.getLayer('weather-field-layer') ? 'weather-field-layer'
       : map.getLayer('weather-outside-layer') ? 'weather-outside-layer'
       : map.getLayer('weather-grid-layer') ? 'weather-grid-layer'
       : map.getLayer('weather-field-shader') ? 'weather-field-shader'
@@ -3023,56 +2987,135 @@ export default function WeatherMap({
       true
     );
 
-    // 2. Geostationary 5-satellite picture (GeoColour / Enhanced IR / Water Vapor + 2-hour animation loop).
-    // Only use pre-composited global mosaic underneath when showing latest GeoColour; keep full target
-    // opacity on the world mosaic so lagging WMS tiles NEVER create a visible rectangular cutoff!
+    // 2. Geostationary 5-satellite picture (GeoColour / Enhanced IR / Water Vapor + 2-hour loop).
+    // Atomic double-buffering: keep the last completed frame of the SAME channel on `satellite-prev-layer`
+    // while the new frame loads invisibly (`raster-opacity: 0.001`), then reveal all tiles atomically
+    // once 100% loaded — zero partial blank rectangles and ZERO stale `sat_world` underneath live tiles!
     const sat = satelliteRaster(activeLoopSatTimes, satChannel);
     const satTargetOpacity = fieldRaster ? Math.min(sat.opacity, fullCover ? 0.42 : 0.62) : sat.opacity;
-    const useSatWorldBase = satelliteEnabled && satChannel === 'geocolour' && isLatestSatFrame && !!satWorldPicUrl && !!cloudManifest;
+    const prevSourceId = 'satellite-prev-source';
+    const prevLayerId = 'satellite-prev-layer';
+    const satSourceId = 'satellite-source';
+    const satLayerId = 'satellite-layer';
+    const clearSatPrev = () => {
+      if (map.getLayer(prevLayerId)) map.removeLayer(prevLayerId);
+      if (map.getSource(prevSourceId)) map.removeSource(prevSourceId);
+    };
+    const clearSatMain = () => {
+      if (map.getLayer(satLayerId)) map.removeLayer(satLayerId);
+      if (map.getSource(satSourceId)) map.removeSource(satSourceId);
+    };
 
-    const worldSourceId = 'satellite-world-source';
-    const worldLayerId = 'satellite-world-layer';
-    if (useSatWorldBase && cloudManifest) {
-      const worldCoords = cloudImageCoordinates(cloudManifest);
-      const existingWorld = map.getSource(worldSourceId) as unknown as {
-        updateImage?: (opts: { url: string; coordinates: typeof worldCoords }) => void;
-      } | undefined;
-      if (existingWorld && map.getLayer(worldLayerId) && typeof existingWorld.updateImage === 'function') {
-        existingWorld.updateImage({ url: satWorldPicUrl, coordinates: worldCoords });
-        map.setPaintProperty(worldLayerId, 'raster-opacity', satTargetOpacity);
-      } else {
-        if (map.getLayer(worldLayerId)) map.removeLayer(worldLayerId);
-        if (map.getSource(worldSourceId)) map.removeSource(worldSourceId);
-        map.addSource(worldSourceId, { type: 'image', url: satWorldPicUrl, coordinates: worldCoords });
-        map.addLayer({
-          id: worldLayerId,
-          type: 'raster',
-          source: worldSourceId,
-          paint: { 'raster-opacity': satTargetOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-        }, beforeFieldAnchor());
+    if (!satelliteEnabled) {
+      if (satRetryTimerRef.current) {
+        window.clearTimeout(satRetryTimerRef.current);
+        satRetryTimerRef.current = null;
       }
-      const anchor = beforeFieldAnchor();
-      if (anchor && anchor !== worldLayerId) map.moveLayer(worldLayerId, anchor);
+      clearSatMain();
+      clearSatPrev();
+      satActiveInfoRef.current = {
+        url: '',
+        channel: satChannel,
+        loaded: false,
+        sawTile: false,
+        errorCount: 0,
+        retryCount: 0,
+        targetOpacity: satTargetOpacity
+      };
+      setSatTilesLoading(false);
+      setSatTileFailed(false);
+    } else if (!sat.tileUrl) {
+      clearSatMain();
+      clearSatPrev();
+      satActiveInfoRef.current = {
+        url: '',
+        channel: satChannel,
+        loaded: false,
+        sawTile: false,
+        errorCount: 0,
+        retryCount: 0,
+        targetOpacity: satTargetOpacity
+      };
+      setSatTilesLoading(true);
+      setSatTileFailed(false);
     } else {
-      if (map.getLayer(worldLayerId)) map.removeLayer(worldLayerId);
-      if (map.getSource(worldSourceId)) map.removeSource(worldSourceId);
+      const prevInfo = satActiveInfoRef.current;
+      const beforeSat = beforeFieldAnchor();
+      if (prevInfo.url === sat.tileUrl && map.getSource(satSourceId) && map.getLayer(satLayerId)) {
+        prevInfo.targetOpacity = satTargetOpacity;
+        if (prevInfo.loaded) {
+          map.setPaintProperty(satLayerId, 'raster-opacity', satTargetOpacity);
+        } else if (map.getLayer(prevLayerId)) {
+          map.setPaintProperty(prevLayerId, 'raster-opacity', satTargetOpacity);
+        }
+      } else {
+        if (satRetryTimerRef.current) {
+          window.clearTimeout(satRetryTimerRef.current);
+          satRetryTimerRef.current = null;
+        }
+        // Preserve the last completed frame ONLY when staying on the same spectral channel.
+        const canKeepPrev = prevInfo.loaded && prevInfo.channel === satChannel && !!prevInfo.url;
+        if (canKeepPrev) {
+          const existingPrev = map.getSource(prevSourceId) as RasterTileSource | undefined;
+          const prevTiles = (existingPrev as unknown as { tiles?: string[] } | undefined)?.tiles?.[0];
+          if (existingPrev && map.getLayer(prevLayerId) && typeof existingPrev.setTiles === 'function') {
+            if (prevTiles !== prevInfo.url) existingPrev.setTiles([prevInfo.url]);
+            map.setPaintProperty(prevLayerId, 'raster-opacity', satTargetOpacity);
+          } else {
+            clearSatPrev();
+            map.addSource(prevSourceId, {
+              type: 'raster',
+              tiles: [prevInfo.url],
+              tileSize: sat.tileSize,
+              maxzoom: sat.maxZoom,
+              bounds: webMercatorBounds,
+              attribution: sat.attribution
+            });
+            map.addLayer({
+              id: prevLayerId,
+              type: 'raster',
+              source: prevSourceId,
+              paint: { 'raster-opacity': satTargetOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
+            }, beforeSat);
+          }
+        } else {
+          clearSatPrev();
+        }
+
+        clearSatMain();
+        map.addSource(satSourceId, {
+          type: 'raster',
+          tiles: [sat.tileUrl],
+          tileSize: sat.tileSize,
+          maxzoom: sat.maxZoom,
+          bounds: webMercatorBounds,
+          attribution: sat.attribution
+        });
+        map.addLayer({
+          id: satLayerId,
+          type: 'raster',
+          source: satSourceId,
+          paint: {
+            // Invisible (0.001) until ALL viewport tiles finish so half-loaded rectangles NEVER flash.
+            'raster-opacity': 0.001,
+            'raster-fade-duration': 0,
+            'raster-resampling': 'linear'
+          }
+        }, beforeSat);
+
+        satActiveInfoRef.current = {
+          url: sat.tileUrl,
+          channel: satChannel,
+          loaded: false,
+          sawTile: false,
+          errorCount: 0,
+          retryCount: 0,
+          targetOpacity: satTargetOpacity
+        };
+        setSatTilesLoading(true);
+        setSatTileFailed(false);
+      }
     }
-
-    // Force fresh tile source whenever spectral channel switches (GeoColour <-> IR <-> WV)
-    // so tiles from the previous channel NEVER stay mixed on screen during transition!
-    const channelChanged = prevSatChannelRef.current !== satChannel;
-    prevSatChannelRef.current = satChannel;
-
-    configureRaster(
-      satelliteEnabled,
-      'satellite-source',
-      'satellite-layer',
-      sat,
-      true,
-      useSatWorldBase ? 3 : 0,
-      satTargetOpacity,
-      channelChanged
-    );
 
     // 3. Observed Meteosat-12 Dust RGB (can combine with radar — opacity steps back to 0.45 when radar is on!).
     configureRaster(
@@ -3096,7 +3139,7 @@ export default function WeatherMap({
       radarEnabled ? 0.45 : undefined
     );
 
-    const orderedUnder = ['polar-satellite-layer', 'satellite-world-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'];
+    const orderedUnder = ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'];
     const fieldTop = beforeFieldAnchor();
     orderedUnder.forEach((id) => {
       if (map.getLayer(id) && fieldTop && id !== fieldTop) {
@@ -3105,12 +3148,10 @@ export default function WeatherMap({
     });
   }, [
     activeLoopSatTimes,
-    cloudManifest,
     currentObservedDustRaster,
     currentObservedFogRaster,
     field,
     fieldRaster,
-    isLatestSatFrame,
     mapReady,
     observedDustEnabled,
     observedFogEnabled,
@@ -3118,9 +3159,108 @@ export default function WeatherMap({
     polarSatelliteEnabled,
     radarEnabled,
     satChannel,
-    satWorldPicUrl,
     satelliteEnabled
   ]);
+
+  // Atomic satellite readiness & retry observer: reveals `satellite-layer` only once ALL viewport tiles
+  // succeed (zero cropped tiles), keeps loading visible while zooming/loading, and retries failed tiles.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !satelliteEnabled) return;
+    const satSourceId = 'satellite-source';
+    const satLayerId = 'satellite-layer';
+    const prevSourceId = 'satellite-prev-source';
+    const prevLayerId = 'satellite-prev-layer';
+
+    const evaluateSatelliteLoad = (ev?: { sourceId?: string; tile?: unknown }) => {
+      const m = mapRef.current;
+      const info = satActiveInfoRef.current;
+      if (!m || !info.url || !m.getSource(satSourceId) || !m.getLayer(satLayerId)) return;
+      if (ev?.sourceId === satSourceId && ev.tile) {
+        info.sawTile = true;
+      }
+      const loadedNow = m.isSourceLoaded(satSourceId);
+      if (!loadedNow) {
+        setSatTilesLoading(true);
+        return;
+      }
+      if (!info.loaded) {
+        if (!info.sawTile) return;
+        if (info.errorCount > 0) {
+          // Do NOT reveal an incomplete cropped frame; retry missing tiles cleanly (cached tiles return in 1ms).
+          if (info.retryCount < 2) {
+            info.retryCount += 1;
+            info.errorCount = 0;
+            info.sawTile = false;
+            setSatTilesLoading(true);
+            if (satRetryTimerRef.current) window.clearTimeout(satRetryTimerRef.current);
+            satRetryTimerRef.current = window.setTimeout(() => {
+              const cur = mapRef.current;
+              const src = cur?.getSource(satSourceId) as RasterTileSource | undefined;
+              if (cur && src && satActiveInfoRef.current.url === info.url && typeof src.setTiles === 'function') {
+                src.setTiles([info.url]);
+              }
+            }, 900);
+          } else {
+            setSatTilesLoading(false);
+            setSatTileFailed(true);
+          }
+          return;
+        }
+        info.loaded = true;
+        m.setPaintProperty(satLayerId, 'raster-opacity', info.targetOpacity);
+        if (m.getLayer(prevLayerId)) m.removeLayer(prevLayerId);
+        if (m.getSource(prevSourceId)) m.removeSource(prevSourceId);
+        setSatTilesLoading(false);
+        setSatTileFailed(false);
+      } else {
+        setSatTilesLoading(false);
+      }
+    };
+
+    const onSourceData = (ev: { sourceId?: string; tile?: unknown }) => {
+      if (ev.sourceId !== satSourceId) return;
+      evaluateSatelliteLoad(ev);
+    };
+    const onIdle = () => {
+      const info = satActiveInfoRef.current;
+      if (!info.loaded && info.url && map.getSource(satSourceId) && map.isSourceLoaded(satSourceId)) {
+        // On rare polar-only viewports where no tile event fired yet, allow reveal if errorCount === 0.
+        if (info.errorCount === 0) info.sawTile = true;
+      }
+      evaluateSatelliteLoad();
+    };
+    const onZoomOrMove = () => {
+      const m = mapRef.current;
+      if (m && m.getSource(satSourceId) && !m.isSourceLoaded(satSourceId)) {
+        setSatTilesLoading(true);
+      }
+    };
+    const onTileError = (ev: { sourceId?: string; error?: { name?: string; message?: string } }) => {
+      if (ev.sourceId !== satSourceId) return;
+      const aborted = ev.error?.name === 'AbortError' || /abort/i.test(ev.error?.message ?? '');
+      if (aborted) return;
+      satActiveInfoRef.current.errorCount += 1;
+      satActiveInfoRef.current.sawTile = true;
+    };
+
+    map.on('sourcedata', onSourceData);
+    map.on('idle', onIdle);
+    map.on('zoomstart', onZoomOrMove);
+    map.on('movestart', onZoomOrMove);
+    map.on('error', onTileError);
+    return () => {
+      if (satRetryTimerRef.current) {
+        window.clearTimeout(satRetryTimerRef.current);
+        satRetryTimerRef.current = null;
+      }
+      map.off('sourcedata', onSourceData);
+      map.off('idle', onIdle);
+      map.off('zoomstart', onZoomOrMove);
+      map.off('movestart', onZoomOrMove);
+      map.off('error', onTileError);
+    };
+  }, [mapReady, satelliteEnabled]);
 
   // Lightning (Now = live MTG-LI flashes; Forecast = multi-model CAPE shader).
   useEffect(() => {
@@ -3551,11 +3691,7 @@ export default function WeatherMap({
       ? `up to ${maxForecastDays} days (+${maxForecastHour} h)`
       : `up to ${maxForecastDays}d ${maxRemHours}h (+${maxForecastHour} h)`;
 
-  const usingSatWorldBase = satWorldFresh && !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
-    && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
-  const rawActiveSatTimes: SatTimes = usingSatWorldBase
-    ? (cloudManifest?.satWorld?.times ?? activeLoopSatTimes)
-    : (Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : (satWorldFresh ? (cloudManifest?.satWorld?.times ?? satTimes) : satTimes));
+  const rawActiveSatTimes: SatTimes = Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : satTimes;
   const activeSatTimes: SatTimes = satChannel === 'wv' && rawActiveSatTimes.mtgWv
     ? { ...rawActiveSatTimes, mtg: rawActiveSatTimes.mtgWv }
     : rawActiveSatTimes;
@@ -4246,14 +4382,22 @@ export default function WeatherMap({
     && (!globalPressureData || globalPressureData.key !== expectedMslKey);
 
   const layerLoadingActive = (
-    fieldLoading
-    || shaderFieldLoading
-    || waitingForGlobalManifest
-    || globalPressurePending
-    || (!!tileRaster?.observedClouds && !observedCloudsTileUrl && !satWorldCloudsUrl)
-  ) && field !== 'none';
+    ((
+      fieldLoading
+      || shaderFieldLoading
+      || waitingForGlobalManifest
+      || globalPressurePending
+      || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)
+    ) && field !== 'none')
+    || (satelliteEnabled && satTilesLoading)
+  );
 
   const noDataBannerText = (() => {
+    if (satelliteEnabled && satTileFailed && !satTilesLoading && field === 'none') {
+      return language === 'ar'
+        ? 'تعذر اكتمال صورة القمر الصناعي لهذا الوقت — حاول التحديث أو اختر إطاراً سابقاً'
+        : 'Satellite imagery could not be completed for this time — try again or pick a prior frame';
+    }
     if (field === 'none' || waitingForGlobalManifest || layerLoadingActive) return '';
     if (field === 'dust' && !hasGlobalDust) {
       return language === 'ar'
