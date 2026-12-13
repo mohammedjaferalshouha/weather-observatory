@@ -1,4 +1,4 @@
-import { mapStepTime } from './dwdRuns';
+import { mapNowHour, mapStepTime } from './dwdRuns';
 import { fetchModelRunTimes } from './weatherService';
 /**
  * Cached Open-Meteo multi-point grids over the Middle East, one per forecast model.
@@ -154,10 +154,10 @@ export async function loadRegionalGrid(signal?: AbortSignal): Promise<RegionalGr
  * and the DWD map show the same hour. Fractional steps (smooth pressure animation) keep the
  * nearest whole hour. A missing hour falls to the nearest hour the grid has (never hour 0).
  */
-export function gridIndexForHour(grid: RegionalGrid, forecastHour: number) {
+export function gridIndexForHour(grid: RegionalGrid, forecastHour: number, now = Date.now()) {
   const target = Number.isInteger(forecastHour)
-    ? mapStepTime(forecastHour)
-    : Math.round((Date.now() + forecastHour * 3600000) / 3600000) * 3600000;
+    ? mapStepTime(forecastHour, now)
+    : Math.round((mapNowHour(now) + forecastHour * 3600000) / 3600000) * 3600000;
   let best = 0;
   let gap = Infinity;
   grid.times.forEach((time, index) => {
@@ -180,8 +180,8 @@ export const cachedGridExpiry = () => {
 };
 
 /** Valid time (ISO) of the grid hour drawn for this step. */
-export function gridValidTime(grid: RegionalGrid, forecastHour: number) {
-  const time = grid.times[gridIndexForHour(grid, forecastHour)];
+export function gridValidTime(grid: RegionalGrid, forecastHour: number, now = Date.now()) {
+  const time = grid.times[gridIndexForHour(grid, forecastHour, now)];
   return time ? `${time}:00Z` : undefined;
 }
 
@@ -199,12 +199,13 @@ export function gridHasField(grid: RegionalGrid, variable: GridVariable, t: numb
  * 6-hour rain window, same rule as the DWD map and the point reading: the window ends at
  * the next 00/06/12/18 UTC at or after now + step. Returns the summed field and the window.
  */
-export function rainWindow(grid: RegionalGrid, forecastHour: number) {
+export function rainWindow(grid: RegionalGrid, forecastHour: number, now = Date.now()) {
   const sixHours = 6 * 3600000;
-  // At "Now" (<= 0h) never round forward into the future: end at the latest completed whole hour.
+  const baseMs = mapNowHour(now);
+  // At "Now" (<= 0h) never round forward into the future: end at the unified completed whole hour.
   const endMs = forecastHour <= 0
-    ? Math.floor(Date.now() / 3600000) * 3600000
-    : Math.ceil((Date.now() + forecastHour * 3600000) / sixHours) * sixHours;
+    ? baseMs
+    : Math.ceil((baseMs + forecastHour * 3600000) / sixHours) * sixHours;
   const end = new Date(endMs);
   const endIndex = gridIndexForTime(grid, end.toISOString());
   if (endIndex < 5) return null;

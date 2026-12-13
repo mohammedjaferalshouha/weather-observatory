@@ -68,12 +68,12 @@ const isModel = (source: ForecastSource): source is GridModelKey =>
   source === 'ecmwf' || source === 'gfs' || source === 'icon' || source === 'gem' || source === 'jma';
 
 /** True when the grid of a model has this field at this step (rain: the whole 6-hour window). */
-export function gridProvides(grid: RegionalGrid, field: GridField, forecastHour: number) {
+export function gridProvides(grid: RegionalGrid, field: GridField, forecastHour: number, now = Date.now()) {
   if (field === 'precipitation') {
-    const window = rainWindow(grid, forecastHour);
+    const window = rainWindow(grid, forecastHour, now);
     return !!window && window.complete;
   }
-  const t = gridIndexForHour(grid, forecastHour);
+  const t = gridIndexForHour(grid, forecastHour, now);
   if (field === 'wind') return gridHasField(grid, 'wind_speed_10m', t) && gridHasField(grid, 'wind_direction_10m', t);
   if (field === 'cape') {
     // CAPE = 0 everywhere is how a model without CAPE can also look; require some signal or a real series.
@@ -97,7 +97,7 @@ const dwdFirst = (field: GridField) => dwdCapable(field) && field !== 'humidity'
  * Plan for one map field. `grids` holds the grids loaded so far; when a needed grid is
  * missing the plan is `loading` with the model to load.
  */
-export function planField(field: GridField, forecastHour: number, source: ForecastSource, grids: GridState): FieldPlan {
+export function planField(field: GridField, forecastHour: number, source: ForecastSource, grids: GridState, now = Date.now()): FieldPlan {
   const selected = isModel(source) ? source : null;
   const blendNotice = (drawn: Notice): Notice => ({
     ar: `التجميع يخص توقع الموقع فقط؛ ${fieldName[field].ar} على الخريطة من ${drawn.ar}`,
@@ -109,16 +109,16 @@ export function planField(field: GridField, forecastHour: number, source: Foreca
     if (dwdFirst(field)) {
       return { type: 'dwd', variant: 'default', notice: blendNotice({ ar: 'الأرصاد الألمانية (الأدق على الخريطة)', en: 'DWD (the most detailed map)' }) };
     }
-    return planGrid(field, forecastHour, 'ecmwf', grids, blendNotice({ ar: 'النموذج الأوروبي ECMWF', en: 'the European ECMWF model' }));
+    return planGrid(field, forecastHour, 'ecmwf', grids, blendNotice({ ar: 'النموذج الأوروبي ECMWF', en: 'the European ECMWF model' }), now);
   }
 
   // ICON: DWD's own ICON tiles where DWD has them.
   if (selected === 'icon' && dwdFirst(field)) return { type: 'dwd', variant: 'icon' };
 
-  return planGrid(field, forecastHour, selected, grids);
+  return planGrid(field, forecastHour, selected, grids, undefined, now);
 }
 
-function planGrid(field: GridField, forecastHour: number, model: GridModelKey, grids: GridState, notice?: Notice): FieldPlan {
+function planGrid(field: GridField, forecastHour: number, model: GridModelKey, grids: GridState, notice?: Notice, now = Date.now()): FieldPlan {
   const state = grids[model];
   const fallbackNotice = (to: Notice, reason: 'field' | 'load'): Notice => reason === 'load'
     ? {
@@ -130,9 +130,9 @@ function planGrid(field: GridField, forecastHour: number, model: GridModelKey, g
       en: `${capitalise(modelName(model, 'en'))} doesn't provide ${fieldName[field].en} on the map for this time — showing ${to.en} instead`
     };
   if (state === undefined) return { type: 'loading', model, notice };
-  const provides = state !== 'error' && gridProvides(state, field, forecastHour);
+  const provides = state !== 'error' && gridProvides(state, field, forecastHour, now);
   if (state !== 'error' && provides) {
-    return { type: 'grid', model, grid: state, t: gridIndexForHour(state, forecastHour), notice };
+    return { type: 'grid', model, grid: state, t: gridIndexForHour(state, forecastHour, now), notice };
   }
   const reason = state === 'error' ? 'load' : 'field';
   // 1st alternative: ECMWF grid (best match with the satellite in our check).
@@ -140,8 +140,8 @@ function planGrid(field: GridField, forecastHour: number, model: GridModelKey, g
     const ecmwf = grids.ecmwf;
     const ecmwfNotice = fallbackNotice({ ar: 'النموذج الأوروبي ECMWF', en: 'the European ECMWF model' }, reason);
     if (ecmwf === undefined) return { type: 'loading', model: 'ecmwf', notice: ecmwfNotice };
-    if (ecmwf !== 'error' && gridProvides(ecmwf, field, forecastHour)) {
-      return { type: 'grid', model: 'ecmwf', grid: ecmwf, t: gridIndexForHour(ecmwf, forecastHour), notice: ecmwfNotice };
+    if (ecmwf !== 'error' && gridProvides(ecmwf, field, forecastHour, now)) {
+      return { type: 'grid', model: 'ecmwf', grid: ecmwf, t: gridIndexForHour(ecmwf, forecastHour, now), notice: ecmwfNotice };
     }
   }
   // 2nd alternative: DWD tiles (temperature, rain, wind, humidity, and AICON isobars for pressure).

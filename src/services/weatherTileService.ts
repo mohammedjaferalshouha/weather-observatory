@@ -289,30 +289,32 @@ export const radarLegend: MapLegend = {
   )
 };
 
-const dwdTiming = (layer: string, hours: number) => ({
-  runTime: dwdReferenceTime(layer),
-  validTime: forecastValidTime(hours, layer)
+const dwdTiming = (layer: string, hours: number, now = Date.now()) => ({
+  runTime: dwdReferenceTime(layer, now),
+  validTime: forecastValidTime(hours, layer, now)
 });
 
 const dwdTile = (
   layer: string,
   style: string,
   hours: number,
-  extra = ''
+  extra = '',
+  now = Date.now()
 ) =>
   `${dwdBase}?service=WMS&version=1.1.1&request=GetMap`
   + `&layers=dwd:${layer}&styles=${style}`
   + '&format=image/png&transparent=true&width=512&height=512'
   + '&interpolations=bilinear'
   + '&srs=EPSG:3857&bbox={bbox-epsg-3857}'
-  + `&time=${forecastValidTime(hours, layer)}`
-  + `&dim_reference_time=${dwdReferenceTime(layer)}${extra}`;
+  + `&time=${forecastValidTime(hours, layer, now)}`
+  + `&dim_reference_time=${dwdReferenceTime(layer, now)}${extra}`;
 
 export function weatherRasterForField(
   field: Exclude<WeatherMapField, 'none'>,
   forecastHour: number,
   dustImageTime?: string,
-  variant: 'default' | 'icon' = 'default'
+  variant: 'default' | 'icon' = 'default',
+  now = Date.now()
 ): WeatherRasterLayer {
   const commonDwd = {
     attribution: 'DWD Open Data · AICON/ICON',
@@ -326,31 +328,32 @@ export function weatherRasterForField(
     return {
       ...commonDwd,
       attribution: 'DWD Open Data · ICON',
-      ...dwdTiming('Icon_reg025_fd_sl_T2M', forecastHour),
+      ...dwdTiming('Icon_reg025_fd_sl_T2M', forecastHour, now),
       labelAr: 'الأرصاد الألمانية · نموذج ICON · حرارة على ارتفاع 2 م',
       labelEn: 'DWD · ICON model · 2 m temperature',
       legend: temperatureLegend,
       timeKind: 'instant',
-      tileUrl: dwdTile('Icon_reg025_fd_sl_T2M', 'icon_reg025_fd_sl_t2m_wmc_isoarea', forecastHour)
+      tileUrl: dwdTile('Icon_reg025_fd_sl_T2M', 'icon_reg025_fd_sl_t2m_wmc_isoarea', forecastHour, '', now)
     };
   }
   if (field === 'temperature') {
     return {
       ...commonDwd,
-      ...dwdTiming('Aicon_reg025_fd_sl_T', forecastHour),
+      ...dwdTiming('Aicon_reg025_fd_sl_T', forecastHour, now),
       labelAr: 'الأرصاد الألمانية · نموذج AICON · حرارة على ارتفاع 2 م',
       labelEn: 'DWD · AICON model · 2 m temperature',
       legend: temperatureLegend,
       timeKind: 'instant',
-      tileUrl: dwdTile('Aicon_reg025_fd_sl_T', 'aicon_reg025_fd_sl_t2m_wmc_isoarea', forecastHour)
+      tileUrl: dwdTile('Aicon_reg025_fd_sl_T', 'aicon_reg025_fd_sl_t2m_wmc_isoarea', forecastHour, '', now)
     };
   }
   if (field === 'precipitation') {
+    const rainValid = forecastValidTime(forecastHour, 'Icon_reg025_fd_sl_TOTPREC06H', now);
     return {
       ...commonDwd,
       opacity: 0.74,
-      ...dwdTiming('Icon_reg025_fd_sl_TOTPREC06H', forecastHour),
-      windowStart: new Date(Date.parse(forecastValidTime(forecastHour, 'Icon_reg025_fd_sl_TOTPREC06H')) - 6 * 3600000).toISOString(),
+      ...dwdTiming('Icon_reg025_fd_sl_TOTPREC06H', forecastHour, now),
+      windowStart: new Date(Date.parse(rainValid) - 6 * 3600000).toISOString(),
       labelAr: 'الأرصاد الألمانية · نموذج ICON · مجموع المطر كل 6 ساعات',
       labelEn: 'DWD · ICON model · 6-hour rain total',
       legend: precipitationLegend,
@@ -358,7 +361,9 @@ export function weatherRasterForField(
       tileUrl: dwdTile(
         'Icon_reg025_fd_sl_TOTPREC06H',
         'icon_reg025_fd_sl_totprec06h_wmc_isoarea',
-        forecastHour
+        forecastHour,
+        '',
+        now
       )
     };
   }
@@ -368,7 +373,7 @@ export function weatherRasterForField(
     return {
       ...commonDwd,
       ...(icon ? { attribution: 'DWD Open Data · ICON' } : {}),
-      ...dwdTiming(layer, forecastHour),
+      ...dwdTiming(layer, forecastHour, now),
       timeKind: 'instant',
       labelAr: `الأرصاد الألمانية · نموذج ${icon ? 'ICON' : 'AICON'} · رياح على ارتفاع 10 م`,
       labelEn: `DWD · ${icon ? 'ICON' : 'AICON'} model · 10 m wind`,
@@ -383,8 +388,8 @@ export function weatherRasterForField(
       noteEn: 'Global model wind with animated streamlines and arrows',
       opacity: 0.9,
       tileUrl: icon
-        ? dwdTile(layer, 'icon_reg025_fd_sl_uv10m_wmc_windbarbs', forecastHour)
-        : dwdTile(layer, 'aicon_reg025_fd_sl_uv10m', forecastHour)
+        ? dwdTile(layer, 'icon_reg025_fd_sl_uv10m_wmc_windbarbs', forecastHour, '', now)
+        : dwdTile(layer, 'aicon_reg025_fd_sl_uv10m', forecastHour, '', now)
     };
   }
   if (field === 'gusts') {
@@ -474,7 +479,7 @@ export function weatherRasterForField(
   if (field === 'pressure') {
     return {
       ...commonDwd,
-      ...dwdTiming('Aicon_reg025_fd_sl_PMSL', forecastHour),
+      ...dwdTiming('Aicon_reg025_fd_sl_PMSL', forecastHour, now),
       timeKind: 'instant',
       labelAr: 'الضغط عند سطح البحر ومراكز المنخفضات والمرتفعات',
       labelEn: 'Mean sea-level pressure, highs, lows & storm tracks',
@@ -488,13 +493,13 @@ export function weatherRasterForField(
       noteAr: 'خطوط تساوي الضغط ومراكز L/H ومسارات المنخفضات',
       noteEn: 'Isobars, H/L centres and storm tracks',
       opacity: 0.95,
-      tileUrl: dwdTile('Aicon_reg025_fd_sl_PMSL', 'aicon_reg025_fd_sl_pmsl_isoline_label', forecastHour)
+      tileUrl: dwdTile('Aicon_reg025_fd_sl_PMSL', 'aicon_reg025_fd_sl_pmsl_isoline_label', forecastHour, '', now)
     };
   }
   if (field === 'humidity') {
     return {
       ...commonDwd,
-      ...dwdTiming('Icon_reg025_fd_pl_RELHUM', forecastHour),
+      ...dwdTiming('Icon_reg025_fd_pl_RELHUM', forecastHour, now),
       timeKind: 'instant',
       labelAr: 'الرطوبة النسبية على ارتفاع 2 م',
       labelEn: '2 m relative humidity',
@@ -503,7 +508,8 @@ export function weatherRasterForField(
         'Icon_reg025_fd_pl_RELHUM',
         'icon_reg025_fd_pl_relhum_wmc_isoarea_scheme',
         forecastHour,
-        '&elevation=1000'
+        '&elevation=1000',
+        now
       )
     };
   }
@@ -548,7 +554,7 @@ export function weatherRasterForField(
       labelEn: 'Hourly UV index (sun-elevation & cloud adjusted)',
       runTime: undefined,
       timeKind: 'instant',
-      validTime: forecastValidTime(forecastHour, 'UVI_Global_CL'),
+      validTime: forecastValidTime(forecastHour, 'UVI_Global_CL', now),
       legend: uvLegend,
       maxZoom: 8,
       noteAr: 'يتغيّر كل خطوة زمنية حسب ارتفاع الشمس والغيوم، ويصبح صفرًا تلقائيًا في الليل',
@@ -558,7 +564,7 @@ export function weatherRasterForField(
       tileSize: 512,
       tileUrl: `${dwdBase}?service=WMS&version=1.1.1&request=GetMap&layers=dwd:UVI_Global_CL&styles=`
         + '&format=image/png&transparent=true&width=512&height=512&srs=EPSG:3857&bbox={bbox-epsg-3857}'
-        + `&time=${forecastValidTime(forecastHour, 'UVI_Global_CL')}`
+        + `&time=${forecastValidTime(forecastHour, 'UVI_Global_CL', now)}`
     };
   }
   if (field === 'aerosol') {

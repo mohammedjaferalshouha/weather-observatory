@@ -794,8 +794,7 @@ export default function WeatherMap({
   const [globalWindVectors, setGlobalWindVectors] = useState<{ run: string; key: string; vectors: GlobalWindVector[] } | null>(null);
   const [decodedWindGrid, setDecodedWindGrid] = useState<{ key: string; grid: DecodedWindGrid; isJet: boolean } | null>(null);
   const [viewportNonce, setViewportNonce] = useState(0);
-  const [animHour, setAnimHour] = useState<number | null>(null);
-  // Live hourly wall-clock anchor so "Now" advances automatically on the hour without reloading the page.
+  // Single live hourly wall-clock anchor shared by ALL map layers (including pressure & ptype).
   const [nowHourMs, setNowHourMs] = useState(() => mapNowHour(Date.now()));
 
   useEffect(() => {
@@ -844,7 +843,6 @@ export default function WeatherMap({
             : null;
   const effectiveGlobalModel: GlobalModelKey = requestedGlobalModel ?? 'ecmwf';
 
-  const pressureHour = field === 'pressure' && animHour !== null ? animHour : forecastHour;
   const isGlobalModelSource = requestedGlobalModel !== null;
   const isSingleGlobalOnlyField =
     field === 'dust'
@@ -874,7 +872,7 @@ export default function WeatherMap({
     && forecastHour > 0;
 
   const globalFieldBracket = cloudManifest
-    ? cloudFrameBracket(cloudManifest, field === 'pressure' ? pressureHour : forecastHour, nowHourMs)
+    ? cloudFrameBracket(cloudManifest, forecastHour, nowHourMs)
     : undefined;
   const globalFieldFrame = globalFieldBracket?.frame;
 
@@ -949,8 +947,8 @@ export default function WeatherMap({
     ? field
     : null;
   const fieldPlan = useMemo<FieldPlan | null>(
-    () => gridField ? planField(gridField, gridField === 'pressure' ? pressureHour : forecastHour, forecastSource, grids) : null,
-    [forecastHour, forecastSource, gridField, grids, pressureHour]
+    () => gridField ? planField(gridField, forecastHour, forecastSource, grids, nowHourMs) : null,
+    [forecastHour, forecastSource, gridField, grids, nowHourMs]
   );
   const useGlobalFieldFallback = !useGlobalFieldDirect
     && !!globalFieldFile
@@ -968,9 +966,9 @@ export default function WeatherMap({
   const useGlobalCapeDirect = !!(resolvedCapeGrid || globalCapeFrame?.cape) && isGlobalModelSource;
   const capePlan = useMemo<FieldPlan | null>(
     () => lightningEnabled && forecastHour > 0 && !useGlobalCapeDirect && !waitingForGlobalCape
-      ? planField('cape', forecastHour, forecastSource, grids)
+      ? planField('cape', forecastHour, forecastSource, grids, nowHourMs)
       : null,
-    [forecastHour, forecastSource, grids, lightningEnabled, useGlobalCapeDirect, waitingForGlobalCape]
+    [forecastHour, forecastSource, grids, lightningEnabled, nowHourMs, useGlobalCapeDirect, waitingForGlobalCape]
   );
   const useGlobalCape = useGlobalCapeDirect
     || (!!(resolvedCapeGrid || globalCapeFrame?.cape) && (!capePlan || capePlan.type === 'unavailable'));
@@ -1277,8 +1275,8 @@ export default function WeatherMap({
         }
       }
       if (waitingForGlobalManifest) return null;
-      if (!fieldPlan) return weatherRasterForField(field, forecastHour, mtgTimes.dust);
-      if (fieldPlan.type === 'dwd') return weatherRasterForField(field, forecastHour, mtgTimes.dust, fieldPlan.variant);
+      if (!fieldPlan) return weatherRasterForField(field, forecastHour, mtgTimes.dust, 'default', nowHourMs);
+      if (fieldPlan.type === 'dwd') return weatherRasterForField(field, forecastHour, mtgTimes.dust, fieldPlan.variant, nowHourMs);
       return null;
     },
     [
@@ -1297,6 +1295,7 @@ export default function WeatherMap({
       language,
       modelRunTimes,
       mtgTimes.dust,
+      nowHourMs,
       useGlobalField,
       waitingForGlobalManifest
     ]
@@ -1307,11 +1306,11 @@ export default function WeatherMap({
     if (!gridField || !fieldPlan || (fieldPlan.type !== 'grid' && fieldPlan.type !== 'loading')) return null;
     const model = fieldPlan.model;
     const grid = fieldPlan.type === 'grid' ? fieldPlan.grid : undefined;
-    const hour = gridField === 'pressure' ? pressureHour : forecastHour;
-    const window = grid && gridField === 'precipitation' ? rainWindow(grid, hour) : null;
+    const hour = forecastHour;
+    const window = grid && gridField === 'precipitation' ? rainWindow(grid, hour, nowHourMs) : null;
     const validTime = grid && fieldPlan.type === 'grid'
       ? `${grid.times[fieldPlan.t]}:00Z`
-      : new Date(mapStepTime(Math.round(hour))).toISOString();
+      : new Date(mapStepTime(Math.round(hour), nowHourMs)).toISOString();
     const legend: MapLegend = gridField === 'pressure'
       ? {
         kind: 'pressure',
@@ -1350,14 +1349,14 @@ export default function WeatherMap({
       validTime: window ? window.windowEnd : gridField === 'precipitation' ? undefined : validTime,
       windowStart: window?.windowStart
     };
-  }, [fieldPlan, forecastHour, globalCloudBase, gridField, pressureHour]);
+  }, [fieldPlan, forecastHour, globalCloudBase, gridField, nowHourMs]);
 
   const fieldRaster = tileRaster ?? gridLayer;
   const outsideRaster = useMemo(
     () => gridLayer && (gridField === 'temperature' || gridField === 'precipitation' || gridField === 'wind')
-      ? weatherRasterForField(gridField, forecastHour, mtgTimes.dust)
+      ? weatherRasterForField(gridField, forecastHour, mtgTimes.dust, 'default', nowHourMs)
       : null,
-    [forecastHour, gridField, gridLayer, mtgTimes.dust]
+    [forecastHour, gridField, gridLayer, mtgTimes.dust, nowHourMs]
   );
 
   // Live multi-satellite observation overlays (4-sat Dust RGB, 2-sat Fog RGB).
@@ -2161,7 +2160,7 @@ export default function WeatherMap({
         });
     }
     return () => { cancelled = true; };
-  }, [cloudManifest, mapReady, observedFogEnabled, radarEnabled, shaderFailed]);
+  }, [cloudManifest, mapReady, nowHourMs, observedFogEnabled, radarEnabled, shaderFailed]);
 
   // Global forecast manifest (loaded whenever any field, radar, satellite, observed fog, or lightning is active).
   useEffect(() => {
@@ -2231,7 +2230,7 @@ export default function WeatherMap({
       }
     });
     return () => { cancelled = true; };
-  }, [cloudManifest, effectiveGlobalModel, futureHours, globalFieldFrame, needsZ500Contours, resolvedPressureFile, safeHourIndex, useGlobalPressure]);
+  }, [cloudManifest, effectiveGlobalModel, futureHours, globalFieldFrame, needsZ500Contours, nowHourMs, resolvedPressureFile, safeHourIndex, useGlobalPressure]);
 
   // Fetch global wind UV texture (for animated streamline particles + zoom-adaptive arrows).
   const activeWindUvFile = useGlobalWind && globalFieldFrame
@@ -2269,7 +2268,7 @@ export default function WeatherMap({
         .catch(() => undefined);
     }
     return () => { cancelled = true; };
-  }, [activeWindUvFile, cloudManifest, field, futureHours, globalFieldFrame, safeHourIndex, useGlobalWind]);
+  }, [activeWindUvFile, cloudManifest, field, futureHours, globalFieldFrame, nowHourMs, safeHourIndex, useGlobalWind]);
 
   // Drive animated WindParticlesOverlay (Flat + 3D Globe).
   useEffect(() => {
@@ -2600,7 +2599,7 @@ export default function WeatherMap({
     if (sampled === null && fieldPlan?.type === 'grid') {
       const g = fieldPlan.grid;
       if (field === 'precipitation') {
-        const win = rainWindow(g, forecastHour);
+        const win = rainWindow(g, forecastHour, nowHourMs);
         if (win) sampled = sampleRegionalFieldPoint(g, win.field, pendingLocation.lon, pendingLocation.lat);
       } else {
         const varMap: Partial<Record<WeatherMapField, keyof typeof g.values>> = {
@@ -3364,7 +3363,7 @@ export default function WeatherMap({
     const image = renderFieldImage(capePlan.grid, capePlan.grid.values.cape[capePlan.t], capeStops);
     if (!image) return;
     setImage(image.url, image.coordinates);
-  }, [capePlan, cloudManifest, effectiveGlobalModel, forecastHour, futureHours, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, resolvedCapeGrid, safeHourIndex, useGlobalCape, useShaderCape]);
+  }, [capePlan, cloudManifest, effectiveGlobalModel, forecastHour, futureHours, globalCapeFrame, lightningEnabled, mapReady, mtgTimes.lightning, nowHourMs, resolvedCapeGrid, safeHourIndex, useGlobalCape, useShaderCape]);
 
   // 500 hPa geopotential height contour lines (when field === 'z500').
   useEffect(() => {
@@ -3388,10 +3387,10 @@ export default function WeatherMap({
   const pressureT = !useGlobalPressure && fieldPlan?.type === 'grid' && gridField === 'pressure' ? fieldPlan.t : -1;
   const pressureTracks = useMemo<PressureTrack[]>(() => {
     if (!pressureGrid) return [];
-    const now = pressureGrid.times.findIndex((time) => time.startsWith(new Date().toISOString().slice(0, 13)));
+    const now = pressureGrid.times.findIndex((time) => time.startsWith(new Date(nowHourMs).toISOString().slice(0, 13)));
     const start = Math.max(0, now);
     return buildTracks(pressureGrid, start, start + 72);
-  }, [pressureGrid]);
+  }, [nowHourMs, pressureGrid]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -3593,14 +3592,10 @@ export default function WeatherMap({
 
   // Unified, rock-solid playback engine:
   //   - Radar mode: loops past + nowcast frames (never falls back to forecastHourIndex while loading!)
-  //   - Satellite loop mode: loops 6 frames over the past 2 hours
-  //   - Regional GEM/JMA pressure: 1-hourly animHour
-  //   - Forecast mode (all global fields incl. ECMWF/Blend/GFS/ICON pressure): advances cleanly through futureHours!
-  const regionalSmoothPressure = field === 'pressure' && !useGlobalPressure && fieldPlan?.type === 'grid' && !radarEnabled;
+  //   - Satellite loop mode: loops 7 frames over the past 2 hours
+  //   - Forecast mode (ALL fields incl. pressure & ptype): advances cleanly through the unified `futureHours`!
   const playbackBusyRef = useRef(false);
   playbackBusyRef.current = shaderFieldLoading;
-
-  useEffect(() => { setAnimHour(null); }, [field, forecastSource]);
 
   useEffect(() => {
     if (!playing) return;
@@ -3621,17 +3616,6 @@ export default function WeatherMap({
         setSatFrameIndex((index) => {
           const current = index === null ? satHistory.length - 1 : index;
           return (current + 1) % satHistory.length;
-        });
-      }, delay);
-      return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
-    }
-
-    if (regionalSmoothPressure) {
-      const delay = Math.round(320 / playSpeed);
-      playTimerRef.current = window.setInterval(() => {
-        setAnimHour((hour) => {
-          const next = (hour ?? forecastHour) + 1;
-          return next > 72 ? 0 : next;
         });
       }, delay);
       return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
@@ -3659,7 +3643,7 @@ export default function WeatherMap({
       cancelled = true;
       if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
     };
-  }, [field, forecastHour, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, regionalSmoothPressure, satHistory.length, satLoopActive]);
+  }, [field, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, satHistory.length, satLoopActive]);
 
   // Source, time & legend strings — strictly formatted in Amman time (Asia/Amman · GMT+3)
   // with full weekday + date on every forecast step and dynamic actual horizon matching data!
@@ -3963,13 +3947,32 @@ export default function WeatherMap({
       : satelliteImageText(oldestSat))
     : satelliteImageText(undefined);
 
-  const shownHour = field === 'pressure' ? pressureHour : forecastHour;
+  const shownHour = forecastHour;
   const formatStepBadge = (h: number) => {
     if (h === 0) return language === 'ar' ? 'الآن' : 'Now';
     if (h >= 48 && h % 24 === 0) return language === 'ar' ? `+${h / 24} يوم` : `+${h / 24}d`;
     return language === 'ar' ? `+${h} س` : `+${h}h`;
   };
-  const forecastTimeLabel = formatStepBadge(shownHour);
+  // Honest "Now" guard: if a discrete non-interpolated grid frame (e.g. 3-hourly pressure isobars
+  // or categorical precip type) hasn't reached the current wall-clock hour yet, label it with its
+  // actual frame time explicitly instead of falsely calling an earlier hour "Now"!
+  const fieldValidMs = fieldRaster?.validTime ? Date.parse(fieldRaster.validTime) : NaN;
+  const isNowAlignedToWallClock =
+    shownHour === 0
+    && (
+      !fieldRaster
+      || !!fieldRaster.observedClouds
+      || fieldRaster.timeKind === 'daily'
+      || !Number.isFinite(fieldValidMs)
+      || Math.abs(fieldValidMs - nowHourMs) < 30 * 60000
+    );
+  const isDiscreteFrameLaggingNow = shownHour === 0 && !isNowAlignedToWallClock && !!fieldRaster?.validTime;
+  const forecastTimeLabel = isDiscreteFrameLaggingNow
+    ? (language === 'ar' ? 'أقرب إطار متاح' : 'Latest available frame')
+    : formatStepBadge(shownHour);
+  const timelineStepPillLabel = isDiscreteFrameLaggingNow && fieldRaster?.validTime
+    ? (language === 'ar' ? `إطار ${clock(fieldRaster.validTime)}` : `Frame ${clock(fieldRaster.validTime)}`)
+    : formatStepBadge(shownHour);
 
   const rainWindowEnd = fieldRaster?.windowStart && fieldRaster.validTime
     && dayName(fieldRaster.windowStart) !== dayName(fieldRaster.validTime)
@@ -4121,9 +4124,7 @@ export default function WeatherMap({
     runText
   ].filter(Boolean).join(' · ') || undefined;
 
-  const activeStepIndex = field === 'pressure' && animHour !== null
-    ? futureHours.reduce((best, hour, index) => (hour <= animHour ? index : best), 0)
-    : safeHourIndex;
+  const activeStepIndex = safeHourIndex;
 
   // Quick day-jump anchors shown on desktop beside the 10-day slider.
   const quickJumpTargets = useMemo(() => {
@@ -4874,7 +4875,9 @@ export default function WeatherMap({
                   ? (radarTimeIso ? clock(radarTimeIso) : (language === 'ar' ? 'الرادار' : 'Radar'))
                   : satLoopActive || (fieldRaster?.observedClouds) || (!fieldRaster && (observedDustEnabled || observedFogEnabled || satelliteEnabled))
                     ? (clock(oldestSat ?? effectiveDustTime ?? effectiveFogTime) || forecastTimeLabel)
-                    : `${forecastTimeLabel} ${clock(fieldRaster?.validTime ?? nowFlooredHourIso)}`}
+                    : isDiscreteFrameLaggingNow && fieldRaster?.validTime
+                      ? `${language === 'ar' ? 'إطار' : 'Frame'} ${clock(fieldRaster.validTime)}`
+                      : `${forecastTimeLabel} ${clock(fieldRaster?.validTime ?? nowFlooredHourIso)}`}
               </span>
               <em className="collapsed-tz">{tzLabel}</em>
             </div>
@@ -4984,7 +4987,6 @@ export default function WeatherMap({
                   aria-label={language === 'ar' ? 'الخطوة السابقة' : 'Previous step'}
                   onClick={() => {
                     setPlaying(false);
-                    setAnimHour(null);
                     setForecastHourIndex((i) => Math.max(0, i - 1));
                   }}
                 >
@@ -4998,7 +5000,6 @@ export default function WeatherMap({
                   max={Math.max(0, futureHours.length - 1)}
                   value={activeStepIndex}
                   onChange={(event) => {
-                    setAnimHour(null);
                     setForecastHourIndex(Number(event.target.value));
                   }}
                   aria-label={language === 'ar' ? `شريط زمن التوقع (${horizonLabelAr})` : `Forecast timeline (${horizonLabelEn})`}
@@ -5009,14 +5010,13 @@ export default function WeatherMap({
                   aria-label={language === 'ar' ? 'الخطوة التالية' : 'Next step'}
                   onClick={() => {
                     setPlaying(false);
-                    setAnimHour(null);
                     setForecastHourIndex((i) => Math.min(futureHours.length - 1, i + 1));
                   }}
                 >
                   <FiChevronRight />
                 </button>
               </div>
-              <strong className="timeline-step-pill">{forecastTimeLabel}</strong>
+              <strong className="timeline-step-pill">{timelineStepPillLabel}</strong>
               <button
                 type="button"
                 className="timeline-speed-btn"
@@ -5031,7 +5031,7 @@ export default function WeatherMap({
                     type="button"
                     key={item.hour}
                     className={activeStepIndex === item.index ? 'active' : ''}
-                    onClick={() => { setAnimHour(null); setForecastHourIndex(item.index); }}
+                    onClick={() => { setForecastHourIndex(item.index); }}
                   >
                     {formatStepBadge(item.hour)}
                   </button>
