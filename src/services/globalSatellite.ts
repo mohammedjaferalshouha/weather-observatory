@@ -2017,6 +2017,10 @@ function dispatchWorkerTile(
   }
 
   let entry = inFlightTiles.get(cacheKey);
+  if (entry && entry.controller.signal.aborted) {
+    inFlightTiles.delete(cacheKey);
+    entry = undefined;
+  }
   if (!entry) {
     const controller = new AbortController();
     const promise = rawDispatchWorkerTile(kind, url, cacheKey, controller.signal)
@@ -2041,6 +2045,9 @@ function dispatchWorkerTile(
       settled = true;
       entry!.waiters -= 1;
       if (entry!.waiters <= 0) {
+        if (inFlightTiles.get(cacheKey) === entry) {
+          inFlightTiles.delete(cacheKey);
+        }
         entry!.controller.abort();
       }
       reject(new DOMException("Aborted", "AbortError"));

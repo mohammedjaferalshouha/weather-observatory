@@ -3310,11 +3310,28 @@ export default function WeatherMap({
     satelliteEnabled
   ]);
 
-  // Atomic ping-pong satellite readiness & retry observer: reveals `pendingSlot` only once ALL
-  // viewport tiles succeed (zero cropped tiles, zero blank flashes) and notifies playback immediately.
+  // Atomic ping-pong satellite readiness & retry observer: reveals `pendingSlot` only once EVERY
+  // in-view tile has `state === 'loaded'` (NEVER revealing errored/partial tiles) and notifies playback.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !satelliteEnabled) return;
+
+    const inspectSourceTiles = (m: MapLibreMap, sourceId: string) => {
+      const styleAny = (m as unknown as {
+        style?: { tileManagers?: Record<string, { _inViewTiles?: { getAllTiles?: () => Array<{ state?: string }> } }> };
+      }).style;
+      const tiles = styleAny?.tileManagers?.[sourceId]?._inViewTiles?.getAllTiles?.();
+      if (!Array.isArray(tiles)) return null;
+      let loaded = 0;
+      let errored = 0;
+      let pending = 0;
+      for (const tile of tiles) {
+        if (tile.state === 'loaded') loaded += 1;
+        else if (tile.state === 'errored') errored += 1;
+        else pending += 1;
+      }
+      return { total: tiles.length, loaded, errored, pending };
+    };
 
     const evaluateSatelliteLoad = (ev?: { sourceId?: string; tile?: unknown }) => {
       const m = mapRef.current;
@@ -3333,6 +3350,17 @@ export default function WeatherMap({
         if (!loadedNow) {
           setSatTilesLoading(true);
           return;
+        }
+        const tileStats = inspectSourceTiles(m, pendingSourceId);
+        if (tileStats) {
+          if (tileStats.total === 0 || tileStats.pending > 0) {
+            setSatTilesLoading(true);
+            return;
+          }
+          if (tileStats.errored > 0) {
+            info.pendingErrorCount = Math.max(info.pendingErrorCount, tileStats.errored);
+            info.pendingSawTile = true;
+          }
         }
         if (!info.pendingSawTile) return;
         if (info.pendingErrorCount > 0) {
@@ -3366,7 +3394,7 @@ export default function WeatherMap({
           return;
         }
 
-        // All viewport tiles succeeded: atomic swap pendingSlot -> frontSlot in one synchronous turn!
+        // All viewport tiles succeeded (0 errored, 0 pending): atomic swap pendingSlot -> frontSlot!
         const oldFront = info.frontSlot;
         m.setPaintProperty(pendingLayerId, 'raster-opacity', info.targetOpacity);
         info.frontSlot = pendingSlot;
@@ -3405,7 +3433,13 @@ export default function WeatherMap({
       const info = satActiveInfoRef.current;
       if (info.pendingSlot !== null) {
         const pendingSourceId = SAT_SLOT_SOURCES[info.pendingSlot];
-        if (map.getSource(pendingSourceId) && map.isSourceLoaded(pendingSourceId) && info.pendingErrorCount === 0) {
+        const stats = inspectSourceTiles(map, pendingSourceId);
+        if (
+          map.getSource(pendingSourceId)
+          && map.isSourceLoaded(pendingSourceId)
+          && info.pendingErrorCount === 0
+          && (!stats || (stats.total > 0 && stats.errored === 0 && stats.pending === 0))
+        ) {
           info.pendingSawTile = true;
         }
       }
@@ -3425,8 +3459,8 @@ export default function WeatherMap({
     const onTileError = (ev: { sourceId?: string; error?: { name?: string; message?: string } }) => {
       const info = satActiveInfoRef.current;
       if (info.pendingSlot === null || ev.sourceId !== SAT_SLOT_SOURCES[info.pendingSlot]) return;
-      const aborted = ev.error?.name === 'AbortError' || /abort/i.test(ev.error?.message ?? '');
-      if (aborted) return;
+      if (!mapRef.current?.getSource(ev.sourceId)) return;
+      // MapLibre only emits `error` when a live tile actually transitioned to `state = 'errored'`.
       info.pendingErrorCount += 1;
       info.pendingSawTile = true;
     };
@@ -3822,23 +3856,32 @@ export default function WeatherMap({
         }
       };
 
+      // Single session-scoped AbortController: NEVER abort in-flight prefetches of upcoming frames
+      // while playback continues on the same channel (only abort when playback stops or channel changes).
+      satPrefetchAbortRef.current?.abort();
+      const sessionPrefetchCtrl = new AbortController();
+      satPrefetchAbortRef.current = sessionPrefetchCtrl;
+      const warmedFrames = new Set<string>();
+
       const prefetchUpcoming = (fromIdx: number) => {
         const m = mapRef.current;
-        if (!m || cancelled) return;
+        if (!m || cancelled || sessionPrefetchCtrl.signal.aborted) return;
         const b = m.getBounds();
         const zoom = m.getZoom();
+        const zBucket = Math.floor(zoom);
         const bounds = { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
-        satPrefetchAbortRef.current?.abort();
-        const ctrl = new AbortController();
-        satPrefetchAbortRef.current = ctrl;
         const offsets = [1, 2].filter((o) => o < satHistory.length);
         (async () => {
           for (const off of offsets) {
-            if (cancelled || ctrl.signal.aborted) break;
-            const nextTimes = satHistory[(fromIdx + off) % satHistory.length];
+            if (cancelled || sessionPrefetchCtrl.signal.aborted) break;
+            const targetIdx = (fromIdx + off) % satHistory.length;
+            const warmKey = `${satChannel}:${zBucket}:${targetIdx}`;
+            if (warmedFrames.has(warmKey)) continue;
+            warmedFrames.add(warmKey);
+            const nextTimes = satHistory[targetIdx];
             const nextUrl = satelliteRaster(nextTimes, satChannel).tileUrl;
             if (!nextUrl) continue;
-            await prefetchSatelliteViewport(nextUrl, zoom, bounds, 7, ctrl.signal);
+            await prefetchSatelliteViewport(nextUrl, zoom, bounds, 7, sessionPrefetchCtrl.signal);
           }
         })().catch(() => undefined);
       };
