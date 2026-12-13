@@ -769,7 +769,9 @@ export default function WeatherMap({
   const [mapReady, setMapReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [fieldLoading, setFieldLoading] = useState(false);
+  const [loadingTileSources, setLoadingTileSources] = useState<string[]>([]);
+  const [failedTileSources, setFailedTileSources] = useState<string[]>([]);
+  const tileSourceStatsRef = useRef<Record<string, { loaded: number; errored: number }>>({});
   const [shaderFailed, setShaderFailed] = useState(false);
   const [shaderFieldLoading, setShaderFieldLoading] = useState(false);
   const [shaderLoadFailed, setShaderLoadFailed] = useState(false);
@@ -1905,54 +1907,126 @@ export default function WeatherMap({
     return () => { cancelled = true; };
   }, [polarDate, polarSatelliteEnabled]);
 
-  // Track non-shader raster tile loading with a safety watchdog so spinner NEVER hangs forever.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    if (useShaderField || field === 'none') {
-      setFieldLoading(false);
-      return;
-    }
-    const check = () => {
-      const m = mapRef.current;
-      if (!m) return;
-      const isLoading = ['weather-field-source', 'weather-grid-source']
-        .some((id) => {
-          if (!m.getSource(id)) return false;
-          return !m.isSourceLoaded(id);
-        });
-      setFieldLoading((prev) => (prev === isLoading ? prev : isLoading));
-    };
-    const onErr = (ev: { sourceId?: string }) => {
-      if (ev.sourceId === 'weather-field-source' || ev.sourceId === 'weather-grid-source') {
-        setFieldLoading(false);
-      }
-    };
-    check();
-    map.on('sourcedata', check);
-    map.on('idle', check);
-    map.on('error', onErr);
-    return () => {
-      map.off('sourcedata', check);
-      map.off('idle', check);
-      map.off('error', onErr);
-    };
-  }, [mapReady, field, forecastHour, tileRaster, useShaderField]);
-
-  // Safety timeout: never leave «جاري تحميل الطبقة…» stuck for more than 8 seconds on stalled requests.
-  useEffect(() => {
-    if (!fieldLoading && !shaderFieldLoading) return;
-    const timer = window.setTimeout(() => {
-      setFieldLoading(false);
-      setShaderFieldLoading(false);
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, [fieldLoading, shaderFieldLoading]);
-
   // Live observed satellite clouds tile URL (never mixed with stale static sat_world under live tiles).
   const observedCloudsTileUrl = tileRaster?.observedClouds && Object.keys(satTimes).length
     ? satelliteTileUrl(satTimes, 'clouds', 'geocolour')
     : '';
+
+  // Truthful per-source tile loading & failure tracker across ALL active non-satellite tile layers.
+  // No premature timeout: loading clears the exact moment real tiles finish, and stays visible while loading;
+  // if every tile for a source fails, reports explicit no-data instead of silent blankness.
+  const monitoredTileSourceSignature = [
+    !useShaderField && field !== 'none' ? `field:${observedCloudsTileUrl || tileRaster?.tileUrl || tileRaster?.imageUrl || (fieldPlan?.type === 'grid' ? fieldPlan.model : '')}` : '',
+    observedDustEnabled ? `dust:${currentObservedDustRaster.tileUrl}` : '',
+    observedFogEnabled ? `fog:${currentObservedFogRaster.tileUrl}` : '',
+    polarSatelliteEnabled ? `polar:${polarDate}` : '',
+    radarEnabled ? `radar:${radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))]?.path ?? ''}` : '',
+    lightningEnabled && forecastHour === 0 ? `lightning:${mtgTimes.lightning ?? ''}` : ''
+  ].filter(Boolean).join('|');
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const monitoredIds: string[] = [];
+    if (!useShaderField && field !== 'none') {
+      monitoredIds.push('weather-field-source', 'weather-grid-source');
+    }
+    if (observedDustEnabled && currentObservedDustRaster.tileUrl) monitoredIds.push('observed-dust-source');
+    if (observedFogEnabled && currentObservedFogRaster.tileUrl) monitoredIds.push('observed-fog-source');
+    if (polarSatelliteEnabled && polarDate) monitoredIds.push('polar-satellite-source');
+    if (radarEnabled && radarFrames.length > 0) monitoredIds.push('radar-source');
+    if (lightningEnabled && forecastHour === 0 && mtgTimes.lightning) monitoredIds.push('lightning-source');
+
+    // Reset per-source tile counters whenever active source set or URLs change.
+    tileSourceStatsRef.current = {};
+    monitoredIds.forEach((id) => {
+      tileSourceStatsRef.current[id] = { loaded: 0, errored: 0 };
+    });
+    setFailedTileSources([]);
+
+    if (!monitoredIds.length) {
+      setLoadingTileSources([]);
+      return;
+    }
+
+    const syncSources = () => {
+      const m = mapRef.current;
+      if (!m) return;
+      const stillLoading: string[] = [];
+      const failed: string[] = [];
+      for (const id of monitoredIds) {
+        if (!m.getSource(id)) continue;
+        if (!m.isSourceLoaded(id)) {
+          stillLoading.push(id);
+        } else {
+          const st = tileSourceStatsRef.current[id];
+          if (st && st.errored > 0 && st.loaded === 0) {
+            failed.push(id);
+          }
+        }
+      }
+      setLoadingTileSources((prev) => (prev.join(',') === stillLoading.join(',') ? prev : stillLoading));
+      setFailedTileSources((prev) => (prev.join(',') === failed.join(',') ? prev : failed));
+    };
+
+    const onSourceData = (ev: { sourceId?: string; tile?: { state?: string } }) => {
+      if (!ev.sourceId || !monitoredIds.includes(ev.sourceId)) return;
+      if (ev.tile) {
+        const st = (tileSourceStatsRef.current[ev.sourceId] ??= { loaded: 0, errored: 0 });
+        if (ev.tile.state === 'loaded' || ev.tile.state === 'reloading') {
+          st.loaded += 1;
+        }
+      }
+      syncSources();
+    };
+    const onErr = (ev: { sourceId?: string; error?: { name?: string; message?: string } }) => {
+      if (!ev.sourceId || !monitoredIds.includes(ev.sourceId)) return;
+      const aborted = ev.error?.name === 'AbortError' || /abort/i.test(ev.error?.message ?? '');
+      if (aborted) return;
+      const st = (tileSourceStatsRef.current[ev.sourceId] ??= { loaded: 0, errored: 0 });
+      st.errored += 1;
+      syncSources();
+    };
+    const onViewMove = () => {
+      syncSources();
+    };
+
+    syncSources();
+    const raf = window.requestAnimationFrame(syncSources);
+    map.on('sourcedata', onSourceData);
+    map.on('idle', syncSources);
+    map.on('zoomstart', onViewMove);
+    map.on('movestart', onViewMove);
+    map.on('error', onErr);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      map.off('sourcedata', onSourceData);
+      map.off('idle', syncSources);
+      map.off('zoomstart', onViewMove);
+      map.off('movestart', onViewMove);
+      map.off('error', onErr);
+    };
+  }, [
+    currentObservedDustRaster.tileUrl,
+    currentObservedFogRaster.tileUrl,
+    field,
+    fieldPlan,
+    forecastHour,
+    lightningEnabled,
+    mapReady,
+    monitoredTileSourceSignature,
+    mtgTimes.lightning,
+    observedCloudsTileUrl,
+    observedDustEnabled,
+    observedFogEnabled,
+    polarDate,
+    polarSatelliteEnabled,
+    radarEnabled,
+    radarFrameIndex,
+    radarFrames,
+    tileRaster,
+    useShaderField
+  ]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -2320,7 +2394,7 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map));
-    ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'].forEach((id) => {
+    ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer'].forEach((id) => {
       if (map.getLayer(id)) map.moveLayer(id, layerId);
     });
   }, [gridField, mapReady, outsideRaster, satelliteEnabled]);
@@ -3116,33 +3190,42 @@ export default function WeatherMap({
       }
     }
 
-    // 3. Observed Meteosat-12 Dust RGB (can combine with radar — opacity steps back to 0.45 when radar is on!).
+    // 3. Observed Meteosat-12 Dust RGB (renders ABOVE weather fields so Dust RGB colors stay vivid
+    //    even when a surface field like Temperature is active; steps back cleanly when radar is on).
     configureRaster(
       observedDustEnabled,
       'observed-dust-source',
       'observed-dust-layer',
       currentObservedDustRaster,
-      true,
+      false,
       0,
-      radarEnabled ? 0.45 : undefined
+      radarEnabled ? 0.5 : (field !== 'none' ? 0.72 : 0.82)
     );
 
-    // 4. Observed Meteosat-12 Fog / Low Cloud RGB.
+    // 4. Observed Meteosat-12 Fog / Low Cloud RGB (renders ABOVE weather fields so Fog RGB stays vivid).
     configureRaster(
       observedFogEnabled,
       'observed-fog-source',
       'observed-fog-layer',
       currentObservedFogRaster,
-      true,
+      false,
       0,
-      radarEnabled ? 0.45 : undefined
+      radarEnabled ? 0.5 : (field !== 'none' ? 0.72 : 0.82)
     );
 
-    const orderedUnder = ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer', 'observed-dust-layer', 'observed-fog-global-shader', 'observed-fog-layer'];
+    const orderedUnder = ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer'];
     const fieldTop = beforeFieldAnchor();
     orderedUnder.forEach((id) => {
       if (map.getLayer(id) && fieldTop && id !== fieldTop) {
         map.moveLayer(id, fieldTop);
+      }
+    });
+    const overlayAnchor = map.getLayer('weather-coastline-halo')
+      ? 'weather-coastline-halo'
+      : firstBaseLabelLayer(map);
+    ['observed-fog-global-shader', 'observed-fog-layer', 'observed-dust-layer'].forEach((id) => {
+      if (map.getLayer(id) && overlayAnchor && id !== overlayAnchor) {
+        map.moveLayer(id, overlayAnchor);
       }
     });
   }, [
@@ -4374,32 +4457,112 @@ export default function WeatherMap({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cssFullscreen, layersOpen, creditsOpen]);
 
-  const expectedMslKey = useGlobalPressure && cloudManifest && resolvedPressureFile
+  const expectedMslKey = (useGlobalPressure || needsZ500Contours) && cloudManifest && resolvedPressureFile
     ? `${cloudManifest.run}:${resolvedPressureFile}`
     : '';
-  const globalPressurePending = useGlobalPressure
+  const globalPressurePending = (useGlobalPressure || needsZ500Contours)
     && !!expectedMslKey
     && pressureLoadFailedKey !== expectedMslKey
     && (!globalPressureData || globalPressureData.key !== expectedMslKey);
 
-  const layerLoadingActive = (
-    ((
-      fieldLoading
-      || shaderFieldLoading
-      || waitingForGlobalManifest
-      || globalPressurePending
-      || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)
-    ) && field !== 'none')
-    || (satelliteEnabled && satTilesLoading)
+  const activeFieldLoading = field !== 'none' && (
+    loadingTileSources.includes('weather-field-source')
+    || loadingTileSources.includes('weather-grid-source')
+    || shaderFieldLoading
+    || waitingForGlobalManifest
+    || globalPressurePending
+    || fieldPlan?.type === 'loading'
+    || (!!tileRaster?.observedClouds && !observedCloudsTileUrl)
   );
+  const observedDustLoading = observedDustEnabled && (
+    !currentObservedDustRaster.tileUrl
+    || loadingTileSources.includes('observed-dust-source')
+  );
+  const observedFogLoading = observedFogEnabled && (
+    !currentObservedFogRaster.tileUrl
+    || loadingTileSources.includes('observed-fog-source')
+  );
+  const radarLoading = radarEnabled && (
+    (!radarFrames.length && !error)
+    || loadingTileSources.includes('radar-source')
+  );
+  const polarLoading = polarSatelliteEnabled && (
+    !polarDate
+    || loadingTileSources.includes('polar-satellite-source')
+  );
+  const lightningLoading = lightningEnabled && (
+    (forecastHour === 0 && (!mtgTimes.lightning || loadingTileSources.includes('lightning-source')))
+    || (forecastHour > 0 && waitingForGlobalCape)
+  );
+  const satelliteLoading = satelliteEnabled && satTilesLoading;
+
+  const layerLoadingActive =
+    activeFieldLoading
+    || satelliteLoading
+    || observedDustLoading
+    || observedFogLoading
+    || radarLoading
+    || polarLoading
+    || lightningLoading;
+
+  const layerLoadingLabel = (() => {
+    if (!layerLoadingActive) return '';
+    if (satelliteLoading) {
+      return language === 'ar'
+        ? `جاري تحميل صورة القمر الصناعي (${satChannelShort})…`
+        : `Loading satellite imagery (${satChannelShort})…`;
+    }
+    if (tileRaster?.observedClouds && activeFieldLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل طبقة الغيوم المرصودة…'
+        : 'Loading observed satellite clouds…';
+    }
+    if (observedDustLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل رصد الغبار بالقمر الصناعي…'
+        : 'Loading satellite dust observation…';
+    }
+    if (observedFogLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل رصد الضباب بالقمر الصناعي…'
+        : 'Loading satellite fog observation…';
+    }
+    if (radarLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل طبقة رادار الأمطار…'
+        : 'Loading rain radar…';
+    }
+    if (polarLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل صور الأقمار القطبية…'
+        : 'Loading polar satellite imagery…';
+    }
+    if (lightningLoading) {
+      return language === 'ar'
+        ? 'جاري تحميل طبقة البروق…'
+        : 'Loading lightning layer…';
+    }
+    return language === 'ar' ? 'جاري تحميل الطبقة…' : 'Loading the layer…';
+  })();
 
   const noDataBannerText = (() => {
-    if (satelliteEnabled && satTileFailed && !satTilesLoading && field === 'none') {
+    if (layerLoadingActive) return '';
+    if (satelliteEnabled && satTileFailed && field === 'none') {
       return language === 'ar'
-        ? 'تعذر اكتمال صورة القمر الصناعي لهذا الوقت — حاول التحديث أو اختر إطاراً سابقاً'
-        : 'Satellite imagery could not be completed for this time — try again or pick a prior frame';
+        ? 'لا توجد بيانات لهذا الوقت — تعذر اكتمال صورة القمر الصناعي'
+        : 'No data available for this time — satellite imagery could not be completed';
     }
-    if (field === 'none' || waitingForGlobalManifest || layerLoadingActive) return '';
+    if (observedDustEnabled && failedTileSources.includes('observed-dust-source') && field === 'none') {
+      return language === 'ar'
+        ? 'لا توجد بيانات لهذا الوقت — تعذر تحميل رصد الغبار بالقمر الصناعي'
+        : 'No data available for this time — satellite dust observation failed to load';
+    }
+    if (observedFogEnabled && failedTileSources.includes('observed-fog-source') && field === 'none') {
+      return language === 'ar'
+        ? 'لا توجد بيانات لهذا الوقت — تعذر تحميل رصد الضباب بالقمر الصناعي'
+        : 'No data available for this time — satellite fog observation failed to load';
+    }
+    if (field === 'none' || waitingForGlobalManifest) return '';
     if (field === 'dust' && !hasGlobalDust) {
       return language === 'ar'
         ? 'لا توجد بيانات لهذا الوقت — توقع الغبار الصحراوي (NOAA GEFS) متاح حتى +120 ساعة فقط'
@@ -4412,6 +4575,8 @@ export default function WeatherMap({
     }
     if (
       shaderLoadFailed
+      || failedTileSources.includes('weather-field-source')
+      || failedTileSources.includes('weather-grid-source')
       || fieldPlan?.type === 'unavailable'
       || (isSingleGlobalOnlyField && !useShaderField && !tileRaster?.tileUrl)
       || (useGlobalPressure && pressureLoadFailedKey === expectedMslKey && !!expectedMslKey)
@@ -4890,7 +5055,7 @@ export default function WeatherMap({
                 {alsoDrawnText && <small className="map-source-notice map-source-also">{alsoDrawnText}</small>}
                 {sourceNoticeText && <small className="map-source-notice">{sourceNoticeText}</small>}
                 {layerLoadingActive && (
-                  <small className="map-source-notice map-field-loading"><span className="mini-loader" />{language === 'ar' ? 'جاري تحميل الطبقة…' : 'Loading the layer…'}</small>
+                  <small className="map-source-notice map-field-loading"><span className="mini-loader" />{layerLoadingLabel}</small>
                 )}
               </div>
               <div>
@@ -5059,6 +5224,12 @@ export default function WeatherMap({
           >
             <FiX />
           </button>
+        </div>
+      )}
+      {layerLoadingActive && !loading && (
+        <div className="map-layer-loading-pill glass-card" role="status" aria-live="polite">
+          <span className="mini-loader" />
+          <span>{layerLoadingLabel}</span>
         </div>
       )}
       {noDataBannerText && (

@@ -5054,6 +5054,31 @@ body.map-css-fullscreen main {
   font-size: 1rem;
 }
 
+.map-layer-loading-pill {
+  position: absolute;
+  z-index: 8;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(360px, calc(100% - 24px));
+  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid rgba(101, 221, 255, .36);
+  border-radius: 999px;
+  background: rgba(6, 24, 41, .94);
+  color: #e2f6ff;
+  font-size: .78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 12, 26, .45);
+}
+
 .weather-map-shell > .map-loading {
   min-height: 0;
   position: absolute;
@@ -6283,6 +6308,14 @@ footer > p {
 
   .map-instruction {
     display: none;
+  }
+
+  .map-layer-loading-pill {
+    top: 76px;
+    padding: 5px 10px;
+    font-size: .7rem;
+    background: #061829 !important;
+    backdrop-filter: none !important;
   }
 
   .map-status,
