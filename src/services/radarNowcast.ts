@@ -301,17 +301,17 @@ async function renderCoverageTile(url: string, signal: AbortSignal): Promise<Arr
         out[o] = 56;
         out[o + 1] = 189;
         out[o + 2] = 248;
-        out[o + 3] = 225;
-      } else if (((gx0 + px + gy0 + py) % 12) < 2) {
-        out[o] = 148;
-        out[o + 1] = 163;
-        out[o + 2] = 184;
-        out[o + 3] = 148;
+        out[o + 3] = 240;
+      } else if (((gx0 + px + gy0 + py) % 10) < 3) {
+        out[o] = 218;
+        out[o + 1] = 228;
+        out[o + 2] = 240;
+        out[o + 3] = 205;
       } else {
-        out[o] = 12;
-        out[o + 1] = 26;
-        out[o + 2] = 48;
-        out[o + 3] = 122;
+        out[o] = 22;
+        out[o + 1] = 44;
+        out[o + 2] = 74;
+        out[o + 3] = 96;
       }
     }
   }

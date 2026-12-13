@@ -4771,10 +4771,10 @@ body.map-css-fullscreen main {
 .map-radar-coverage-key .cov-outside {
   background: repeating-linear-gradient(
     -45deg,
-    rgba(148, 163, 184, .62) 0 2px,
-    rgba(12, 26, 48, .78) 2px 7px
+    rgba(218, 228, 240, .82) 0 2.5px,
+    rgba(22, 44, 74, .62) 2.5px 7px
   );
-  border: 1px solid rgba(148, 163, 184, .45);
+  border: 1px solid rgba(218, 228, 240, .55);
 }
 
 .map-color-legend.is-collapsed {

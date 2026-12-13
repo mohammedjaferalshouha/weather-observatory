@@ -2898,49 +2898,26 @@ export default function WeatherMap({
       map.setLayoutProperty('radar-coverage-outline', 'visibility', 'none');
     }
 
-    // 1. Pixel-exact RainViewer coverage mask (clear inside coverage, cyan border + 45° diagonal hatch outside).
-    //    Uses pre-baked global PNG (`radar_coverage_mask.png`, 0 RV calls) at z < 4 + LRU-cached `rvcov://` tiles at z >= 4.
-    const hasPrebakedMask = !!cloudManifest?.radarCoverageMask;
-    if (hasPrebakedMask && cloudManifest?.radarCoverageMask) {
-      const prebakedUrl = globalFileUrl(cloudManifest, cloudManifest.radarCoverageMask);
-      const coords = cloudImageCoordinates(cloudManifest);
-      if (!map.getSource(baseMaskSourceId)) {
-        map.addSource(baseMaskSourceId, { type: 'image', url: prebakedUrl, coordinates: coords });
-        map.addLayer({
-          id: baseMaskLayerId,
-          type: 'raster',
-          source: baseMaskSourceId,
-          maxzoom: 4,
-          paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
-        }, labelAnchor);
-      }
-    } else {
-      if (map.getLayer(baseMaskLayerId)) map.removeLayer(baseMaskLayerId);
-      if (map.getSource(baseMaskSourceId)) map.removeSource(baseMaskSourceId);
-    }
+    // 1. Pixel-exact zoom-invariant RainViewer coverage mask across ALL zoom levels (z=0..6, overzoomed beyond).
+    //    Rendering per-zoom 256px `rvcov://` tiles (cached 48h by CDN + LRU in memory) keeps the 45° diagonal hatch
+    //    and cyan coverage boundary razor-sharp at regional zoom (z=2..4) AND Jordan zoom (z=5..10) with zero black wash!
+    if (map.getLayer(baseMaskLayerId)) map.removeLayer(baseMaskLayerId);
+    if (map.getSource(baseMaskSourceId)) map.removeSource(baseMaskSourceId);
 
-    const tileMaskMinZoom = hasPrebakedMask ? 4 : 0;
-    const tileMaskMaxZoom = hasPrebakedMask ? 6 : 5;
-    const existingMaskLayer = map.getLayer(maskLayerId);
-    if (existingMaskLayer && existingMaskLayer.minzoom !== tileMaskMinZoom) {
-      map.removeLayer(maskLayerId);
-      if (map.getSource(maskSourceId)) map.removeSource(maskSourceId);
-    }
     if (!map.getSource(maskSourceId)) {
       map.addSource(maskSourceId, {
         type: 'raster',
         tiles: [radarCoverageTileUrl()],
         tileSize: 256,
-        minzoom: tileMaskMinZoom,
-        maxzoom: tileMaskMaxZoom,
+        minzoom: 0,
+        maxzoom: 6,
         bounds: webMercatorBounds
       });
       map.addLayer({
         id: maskLayerId,
         type: 'raster',
         source: maskSourceId,
-        minzoom: tileMaskMinZoom,
-        paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'nearest' }
+        paint: { 'raster-opacity': 1, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
       }, labelAnchor);
     }
 

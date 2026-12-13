@@ -1715,15 +1715,15 @@ def build_radar_coverage_mask(out_dir: str) -> str | None:
     border = uncovered & near_cov
 
     yy, xx = np.indices((dim, dim), dtype=np.int32)
-    stripe = ((xx + yy) % 12) < 2
+    stripe = ((xx + yy) % 10) < 3
 
     rgba = np.zeros((dim, dim, 4), dtype=np.uint8)
-    # Uncovered base tint (slate-navy)
-    rgba[uncovered] = (12, 26, 48, 122)
-    # 45° diagonal hatch stripes over uncovered areas
-    rgba[uncovered & stripe] = (148, 163, 184, 148)
+    # Uncovered base tint (soft translucent slate-blue — never pitch black)
+    rgba[uncovered] = (22, 44, 74, 96)
+    # Bold 45° diagonal hatch stripes over uncovered areas
+    rgba[uncovered & stripe] = (218, 228, 240, 205)
     # Bright cyan perimeter separating covered from uncovered
-    rgba[border] = (56, 189, 248, 225)
+    rgba[border] = (56, 189, 248, 240)
 
     name = "radar_coverage_mask.png"
     out_path = os.path.join(out_dir, name)
