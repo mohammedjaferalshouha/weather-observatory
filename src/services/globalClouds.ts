@@ -174,9 +174,21 @@ export function manifestForecastHours(manifest: CloudManifest | null, now = Date
   return hours.sort((a, b) => a - b);
 }
 
-/** Nearest frame to the requested lead hour; tolerates up to 3.5h gap for 6-hourly day 7-10 steps. */
-export function cloudFrameFor(manifest: CloudManifest, forecastHour: number) {
-  const target = mapStepTime(forecastHour);
+/** Nearest frame to the requested lead hour; for "Now" (0h) strictly picks the newest frame <= now (never future). */
+export function cloudFrameFor(manifest: CloudManifest, forecastHour: number, now = Date.now()) {
+  if (forecastHour <= 0) {
+    let latestPast: CloudFrame | undefined;
+    let latestPastMs = -Infinity;
+    for (const frame of manifest.frames) {
+      const ms = Date.parse(frame.valid);
+      if (Number.isFinite(ms) && ms <= now && ms > latestPastMs) {
+        latestPastMs = ms;
+        latestPast = frame;
+      }
+    }
+    if (latestPast && now - latestPastMs <= 6 * 3600000) return latestPast;
+  }
+  const target = mapStepTime(forecastHour, now);
   let best: CloudFrame | undefined;
   let gap = Infinity;
   for (const frame of manifest.frames) {

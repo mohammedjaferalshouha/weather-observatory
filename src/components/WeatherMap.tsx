@@ -3006,7 +3006,8 @@ export default function WeatherMap({
       });
     if (!show) return;
     const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
-    const when = (iso: string) => new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+    const when = (iso: string) =>
+      `${new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Amman' }).format(new Date(iso))} GMT+3`;
 
     if (showGlobal && activeGlobalMsl && globalFieldFrame) {
       const currentStep = globalFieldFrame.step;
@@ -3251,17 +3252,30 @@ export default function WeatherMap({
     };
   }, [field, forecastHour, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, regionalSmoothPressure, satHistory.length, satLoopActive]);
 
-  // Source, time & legend strings.
+  // Source, time & legend strings — strictly formatted in Amman time (Asia/Amman · GMT+3)
+  // with full weekday + date on every forecast step and dynamic actual horizon matching data!
+  const MAP_TIME_ZONE = 'Asia/Amman';
+  const tzLabel = language === 'ar' ? 'توقيت عمّان GMT+3' : 'Amman GMT+3';
   const locale = language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB';
   const clock = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+    ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', timeZone: MAP_TIME_ZONE }).format(new Date(iso))
     : '';
+  const clockTz = (iso?: string) => (iso ? `${clock(iso)} (${tzLabel})` : '');
   const dayClock = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso))
+    ? new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: MAP_TIME_ZONE }).format(new Date(iso))
     : '';
+  const dayClockTz = (iso?: string) => (iso ? `${dayClock(iso)} (${tzLabel})` : '');
   const dayName = (iso?: string) => iso
-    ? new Intl.DateTimeFormat(locale, { weekday: 'long' }).format(new Date(iso))
+    ? new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'short', timeZone: MAP_TIME_ZONE }).format(new Date(iso))
     : '';
+  const maxForecastHour = futureHours[futureHours.length - 1] ?? 72;
+  const maxForecastDays = Math.floor(maxForecastHour / 24);
+  const horizonLabelAr = maxForecastHour >= 240
+    ? `حتى 10 أيام (+${maxForecastHour} س)`
+    : `حتى ${maxForecastDays} أيام (+${maxForecastHour} س)`;
+  const horizonLabelEn = maxForecastHour >= 240
+    ? `up to 10 days (+${maxForecastHour} h)`
+    : `up to ${maxForecastDays} days (+${maxForecastHour} h)`;
 
   const usingSatWorldBase = satWorldFresh && !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
     && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
@@ -3331,7 +3345,7 @@ export default function WeatherMap({
 
   const satUnderField = satelliteEnabled && (radarEnabled || observedDustEnabled || observedFogEnabled || !!fieldRaster || lightningEnabled) && oldestSat;
   const mapSourceLabel = satUnderField
-    ? `${baseSourceLabel} · ${language === 'ar' ? `تحتها قمر صناعي (${satChannelShort} · ${clock(oldestSat)})` : `over satellite (${satChannelShort} · ${clock(oldestSat)})`}`
+    ? `${baseSourceLabel} · ${language === 'ar' ? `تحتها قمر صناعي (${satChannelShort} · ${clockTz(oldestSat)})` : `over satellite (${satChannelShort} · ${clockTz(oldestSat)})`}`
     : baseSourceLabel;
 
   const alsoDrawn: string[] = [];
@@ -3350,8 +3364,8 @@ export default function WeatherMap({
   if (lightningEnabled && primary !== 'lightning') {
     alsoDrawn.push(forecastHour === 0
       ? (language === 'ar'
-        ? `البروق المرصودة${mtgTimes.lightning ? ` (${clock(mtgTimes.lightning)})` : ''}`
-        : `observed lightning${mtgTimes.lightning ? ` (${clock(mtgTimes.lightning)})` : ''}`)
+        ? `البروق المرصودة${mtgTimes.lightning ? ` (${clockTz(mtgTimes.lightning)})` : ''}`
+        : `observed lightning${mtgTimes.lightning ? ` (${clockTz(mtgTimes.lightning)})` : ''}`)
       : capeAvailable
         ? (language === 'ar' ? 'احتمال العواصف الرعدية (CAPE)' : 'thunderstorm potential (CAPE)')
         : (language === 'ar' ? 'احتمال العواصف (تعذّر التحميل)' : 'thunderstorm potential (unavailable)'));
@@ -3487,7 +3501,9 @@ export default function WeatherMap({
               : undefined;
 
   const activeRadarFrame = radarFrames[Math.min(radarFrameIndex, Math.max(0, radarFrames.length - 1))];
-  const radarTime = activeRadarFrame ? clock(new Date(activeRadarFrame.time * 1000).toISOString()) : '';
+  const radarTimeIso = activeRadarFrame ? new Date(activeRadarFrame.time * 1000).toISOString() : '';
+  const radarTime = radarTimeIso ? `${clock(radarTimeIso)} GMT+3` : '';
+  const radarTimeFull = radarTimeIso ? clockTz(radarTimeIso) : '';
   const radarFrameBadge = activeRadarFrame
     ? (activeRadarFrame.kind === 'nowcast'
       ? (language === 'ar' ? `توقع قصير المدى (+${(activeRadarFrame.step ?? 1) * 10} د)` : `Nowcast (+${(activeRadarFrame.step ?? 1) * 10}m)`)
@@ -3495,12 +3511,13 @@ export default function WeatherMap({
     : '';
 
   const gridHourIso = new Date(mapStepTime(forecastHour)).toISOString();
+  const nowFlooredHourIso = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
   const satelliteImageText = (iso?: string) => iso
-    ? (language === 'ar' ? `صورة القمر: ${clock(iso)}` : `Satellite image: ${clock(iso)}`)
+    ? (language === 'ar' ? `صورة القمر: ${clockTz(iso)}` : `Satellite image: ${clockTz(iso)}`)
     : (language === 'ar' ? 'جاري جلب آخر صورة…' : 'Loading the latest image…');
   const satelliteTimeText = oldestSat
     ? (shownSats.length > 1
-      ? (language === 'ar' ? `القمر (${satChannelShort}): ${clock(oldestSat)}` : `Satellite (${satChannelShort}): ${clock(oldestSat)}`)
+      ? (language === 'ar' ? `القمر (${satChannelShort}): ${clockTz(oldestSat)}` : `Satellite (${satChannelShort}): ${clockTz(oldestSat)}`)
       : satelliteImageText(oldestSat))
     : satelliteImageText(undefined);
 
@@ -3514,8 +3531,8 @@ export default function WeatherMap({
 
   const rainWindowEnd = fieldRaster?.windowStart && fieldRaster.validTime
     && dayName(fieldRaster.windowStart) !== dayName(fieldRaster.validTime)
-    ? dayClock(fieldRaster.validTime)
-    : clock(fieldRaster?.validTime);
+    ? dayClockTz(fieldRaster.validTime)
+    : clockTz(fieldRaster?.validTime);
   const rainWindowText = fieldRaster?.timeKind === 'window6h' && fieldRaster.windowStart && fieldRaster.validTime
     ? (language === 'ar'
       ? `مجموع المطر من ${dayClock(fieldRaster.windowStart)} إلى ${rainWindowEnd}`
@@ -3523,23 +3540,21 @@ export default function WeatherMap({
     : '';
 
   const mapTimeText = radarEnabled
-    ? (radarTime
-      ? `${radarFrameBadge} · ${radarTime}`
+    ? (radarTimeFull
+      ? `${radarFrameBadge} · ${radarTimeFull}`
       : (language === 'ar' ? 'جاري تحميل إطارات الرادار…' : 'Loading radar frames…'))
     : satLoopActive
       ? satelliteTimeText
       : fieldRaster
         ? fieldRaster.observedClouds
           ? `${language === 'ar' ? 'رصد حقيقي' : 'Observed'} · ${satelliteTimeText}`
-          : field === 'dust' && !hasGlobalDust
-            ? `${language === 'ar' ? 'رصد حقيقي' : 'Observed'} · ${satelliteImageText(mtgTimes.dust)}`
-            : fieldRaster.timeKind === 'window6h'
-              ? `${forecastTimeLabel} · ${rainWindowText}`
-              : fieldRaster.timeKind === 'daily'
-                ? (language === 'ar'
-                  ? `${forecastTimeLabel} · ذروة يوم ${dayName(fieldRaster.validTime)}`
-                  : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily peak`)
-                : `${forecastTimeLabel} · ${dayClock(fieldRaster.validTime)}`
+          : fieldRaster.timeKind === 'window6h'
+            ? `${forecastTimeLabel} · ${rainWindowText}`
+            : fieldRaster.timeKind === 'daily'
+              ? (language === 'ar'
+                ? `${forecastTimeLabel} · ذروة ${dayName(fieldRaster.validTime)} (${tzLabel})`
+                : `${forecastTimeLabel} · ${dayName(fieldRaster.validTime)} daily peak (${tzLabel})`)
+              : `${forecastTimeLabel} · ${dayClockTz(fieldRaster.validTime ?? gridHourIso)}`
         : observedDustEnabled
           ? satelliteImageText(effectiveDustTime)
           : observedFogEnabled
@@ -3547,16 +3562,16 @@ export default function WeatherMap({
             : lightningEnabled
               ? (forecastHour === 0
                 ? (mtgTimes.lightning
-                  ? (language === 'ar' ? `بروق مرصودة حتى ${clock(mtgTimes.lightning)}` : `Lightning up to ${clock(mtgTimes.lightning)}`)
+                  ? (language === 'ar' ? `بروق مرصودة حتى ${clockTz(mtgTimes.lightning)}` : `Lightning up to ${clockTz(mtgTimes.lightning)}`)
                   : satelliteImageText(undefined))
-                : `${forecastTimeLabel} · ${dayClock(useGlobalCape && globalCapeFrame ? globalCapeFrame.valid : gridHourIso)}`)
+                : `${forecastTimeLabel} · ${dayClockTz(useGlobalCape && globalCapeFrame ? globalCapeFrame.valid : gridHourIso)}`)
               : satelliteEnabled
                 ? satelliteTimeText
                 : polarSatelliteEnabled
                   ? (polarDate
-                    ? (language === 'ar' ? `صورة يومية للقطبين: ${polarDate}` : `Daily polar mosaic: ${polarDate}`)
+                    ? (language === 'ar' ? `صورة يومية للقطبين: ${polarDate} (${tzLabel})` : `Daily polar mosaic: ${polarDate} (${tzLabel})`)
                     : satelliteImageText(undefined))
-                  : `${forecastTimeLabel} · ${dayClock(new Date().toISOString())}`;
+                  : `${forecastTimeLabel} · ${dayClockTz(nowFlooredHourIso)}`;
 
   const runIso = lightningEnabled && !fieldRaster
     ? (forecastHour > 0 ? (useGlobalCape ? cloudManifest?.run : capePlan?.type === 'grid' ? capePlan.grid.runTime : undefined) : undefined)
@@ -3564,7 +3579,7 @@ export default function WeatherMap({
       ? fieldRaster.runTime
       : undefined;
   const runText = runIso && !radarEnabled
-    ? (language === 'ar' ? `تشغيل النموذج: ${dayClock(runIso)}` : `Model run: ${dayClock(runIso)}`)
+    ? (language === 'ar' ? `تشغيل النموذج: ${dayClockTz(runIso)}` : `Model run: ${dayClockTz(runIso)}`)
     : '';
   const readingTimeText = fieldRaster?.timeKind === 'window6h'
     ? rainWindowText
@@ -4008,8 +4023,8 @@ export default function WeatherMap({
           <strong>{t.mapCredits}</strong>
           <p>
             {language === 'ar'
-              ? 'خريطة الأساس: بيانات خرائط مفتوحة (OpenFreeMap) · حقول التوقع العالمية متعددة النماذج (حتى 10 أيام · طبقات السطح والجو العلوي 850/500/250 هكتوباسكال): ECMWF IFS (0.25° · CC-BY 4.0)، NOAA GFS (0.25°)، DWD ICON-EU (~7 كم فوق المتوسط وأوروبا)، وNOAA GEFS-Aerosols · الأشعة الساعية والضباب: NOAA GFS + DWD · النماذج الإضافية وقراءات النقاط: أوبن ميتيو · الرادار والتغطية: رين فيور (مع توقع قصير المدى بالتدفق البصري) · الأقمار الثابتة (ألوان طبيعية / أشعة تحت حمراء / بخار ماء)، الغبار والضباب والبروق الحية: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · القمر القطبي: ناسا GIBS (VIIRS) · الأعاصير: GDACS'
-              : 'Base map: OpenFreeMap · 10-day global multi-model fields (surface + 850/500/250 hPa upper air): ECMWF IFS (0.25° · CC-BY 4.0), NOAA GFS (0.25°), DWD ICON-EU (~7 km Levant/Europe), NOAA GEFS-Aerosols · Hourly UV & Fog: NOAA GFS + DWD · Additional models & point readings: Open-Meteo · Radar & coverage: RainViewer (+ client-side optical-flow advection nowcast) · Geostationary satellites (GeoColour / IR / Water Vapor), live Dust, Fog & Lightning: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Polar satellite: NASA GIBS (VIIRS) · Cyclones: GDACS'}
+              ? `خريطة الأساس: بيانات خرائط مفتوحة (OpenFreeMap) · حقول التوقع العالمية متعددة النماذج (${horizonLabelAr} · طبقات السطح والجو العلوي 850/500/250 هكتوباسكال): ECMWF IFS (0.25° · CC-BY 4.0)، NOAA GFS (0.25°)، DWD ICON-EU (~7 كم فوق المتوسط وأوروبا)، وNOAA GEFS-Aerosols · الأشعة الساعية والضباب: NOAA GFS + DWD · النماذج الإضافية وقراءات النقاط: أوبن ميتيو · الرادار والتغطية: رين فيور (مع توقع قصير المدى بالتدفق البصري) · الأقمار الثابتة (ألوان طبيعية / أشعة تحت حمراء / بخار ماء)، الغبار والضباب والبروق الحية: © يومتسات 2026 (Meteosat-12/9)، الأرصاد اليابانية (Himawari-9)، نوا/ناسا (GOES) · القمر القطبي: ناسا GIBS (VIIRS) · الأعاصير: GDACS`
+              : `Base map: OpenFreeMap · Global multi-model fields (${horizonLabelEn} · surface + 850/500/250 hPa upper air): ECMWF IFS (0.25° · CC-BY 4.0), NOAA GFS (0.25°), DWD ICON-EU (~7 km Levant/Europe), NOAA GEFS-Aerosols · Hourly UV & Fog: NOAA GFS + DWD · Additional models & point readings: Open-Meteo · Radar & coverage: RainViewer (+ client-side optical-flow advection nowcast) · Geostationary satellites (GeoColour / IR / Water Vapor), live Dust, Fog & Lightning: © EUMETSAT 2026 (Meteosat-12/9), JMA (Himawari-9), NOAA/NASA (GOES) · Polar satellite: NASA GIBS (VIIRS) · Cyclones: GDACS`}
           </p>
         </div>
       )}
@@ -4058,8 +4073,8 @@ export default function WeatherMap({
             </div>
             <small className="map-layer-note">
               {language === 'ar'
-                ? '«تجميع النماذج» يحسب متوسط ECMWF + GFS + ICON مباشرة على الخريطة، كما يدعم كل نموذج حقول السطح والجو العلوي حتى 10 أيام'
-                : 'Blend draws a true multi-model mean (ECMWF + GFS + ICON) directly on the map, with 10-day surface and upper-air fields'}
+                ? `«تجميع النماذج» يحسب متوسط النماذج المتوفرة فعليًا للمنطقة والوقت المعروضين (${horizonLabelAr})`
+                : `Blend averages only the models with real data for the active region and step (${horizonLabelEn})`}
             </small>
           </div>
 
@@ -4335,7 +4350,7 @@ export default function WeatherMap({
                 onChange={(event) => setSatFrameIndex(Number(event.target.value))}
                 aria-label={language === 'ar' ? 'حركة القمر الصناعي لآخر ساعتين' : '2-hour satellite loop'}
               />
-              <strong className="timeline-step-pill">{clock(activeLoopSatTimes.mtg ?? oldestSat) || '—'}</strong>
+              <strong className="timeline-step-pill">{activeLoopSatTimes.mtg || oldestSat ? `${clock(activeLoopSatTimes.mtg ?? oldestSat)} GMT+3` : '—'}</strong>
               <small>{language === 'ar' ? `حركة القمر (${satChannelShort} · آخر ساعتين)` : `Satellite loop (${satChannelShort} · 2h)`}</small>
               {field !== 'none' && (
                 <button type="button" className="timeline-mode-btn" onClick={() => { setPlaying(false); setSatLoopMode(false); }}>
@@ -4376,7 +4391,7 @@ export default function WeatherMap({
                     setAnimHour(null);
                     setForecastHourIndex(Number(event.target.value));
                   }}
-                  aria-label={language === 'ar' ? 'شريط زمن التوقع حتى 10 أيام' : '10-day forecast timeline'}
+                  aria-label={language === 'ar' ? `شريط زمن التوقع (${horizonLabelAr})` : `Forecast timeline (${horizonLabelEn})`}
                 />
                 <button
                   type="button"

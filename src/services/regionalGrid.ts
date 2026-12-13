@@ -194,7 +194,11 @@ export function gridHasField(grid: RegionalGrid, variable: GridVariable, t: numb
  */
 export function rainWindow(grid: RegionalGrid, forecastHour: number) {
   const sixHours = 6 * 3600000;
-  const end = new Date(Math.ceil((Date.now() + forecastHour * 3600000) / sixHours) * sixHours);
+  // At "Now" (<= 0h) never round forward into the future: end at the latest completed whole hour.
+  const endMs = forecastHour <= 0
+    ? Math.floor(Date.now() / 3600000) * 3600000
+    : Math.ceil((Date.now() + forecastHour * 3600000) / sixHours) * sixHours;
+  const end = new Date(endMs);
   const endIndex = gridIndexForTime(grid, end.toISOString());
   if (endIndex < 5) return null;
   const hours = grid.values.precipitation.slice(endIndex - 5, endIndex + 1);

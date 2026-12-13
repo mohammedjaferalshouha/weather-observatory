@@ -1830,7 +1830,7 @@ export function registerSatelliteProtocol(maplibre: {
   }));
 }
 
-/** e.g. «Meteosat-12 08:20 · Himawari-9 08:30» in local time. */
+/** e.g. «Meteosat-12 08:20 ص GMT+3 · Himawari-9 08:30 ص GMT+3» in Amman time (Asia/Amman). */
 export function satelliteListText(
   keys: SatKey[],
   times: SatTimes,
@@ -1838,15 +1838,16 @@ export function satelliteListText(
 ) {
   const format = new Intl.DateTimeFormat(
     language === "ar" ? "ar-JO-u-nu-latn" : "en-GB",
-    { hour: "2-digit", minute: "2-digit" },
+    { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Amman" },
   );
-  return keys
+  const tz = language === "ar" ? "توقيت عمّان GMT+3" : "Amman GMT+3";
+  const parts = keys
     .filter((key) => times[key])
     .map(
       (key) =>
         `${SATELLITES[key].name} ${format.format(new Date(times[key] as string))}`,
-    )
-    .join(" · ");
+    );
+  return parts.length ? `${parts.join(" · ")} (${tz})` : "";
 }
 
 export function oldestSatelliteTime(keys: SatKey[], times: SatTimes) {

@@ -62,8 +62,8 @@ GIBS_BASE = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best"
 JMA_BASE = "https://www.jma.go.jp/bosai/himawari/data/satimg"
 RADAR_DB_URL = "https://raw.githubusercontent.com/rainviewer/weather-radar-database/master/weather-radar-database.json"
 
-# Full 10-day forecast horizon from any hour of day: 3-hourly 0..144h + 6-hourly 150..258h (68 steps).
-STEPS = list(range(0, 145, 3)) + list(range(150, 259, 6))
+# Full 10-day forecast horizon from any hour of day: 3-hourly 0..144h + 6-hourly 150..270h (70 steps).
+STEPS = list(range(0, 145, 3)) + list(range(150, 271, 6))
 SAT_SIZE = 2048
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
@@ -400,7 +400,7 @@ def step_index(
     return None
 
 
-def newest_complete_run(now: dt.datetime, max_step: int = 258) -> tuple[dt.datetime, str, list[int]]:
+def newest_complete_run(now: dt.datetime, max_step: int = 270) -> tuple[dt.datetime, str, list[int]]:
     """Prefer newest complete 00/12 UTC `oper` run (up to 240h / 10 days); fall back to `scda`."""
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
@@ -2116,7 +2116,7 @@ def main() -> int:
     previous = None
     previous_dir = None
     force = "--force" in sys.argv
-    max_step = 258
+    max_step = 270
     if "--steps-max" in sys.argv:
         max_step = int(sys.argv[sys.argv.index("--steps-max") + 1])
     if "--previous-manifest" in sys.argv:

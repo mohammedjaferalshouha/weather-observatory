@@ -177,5 +177,5 @@ export async function observedCloudImage(time: string) {
 
 export const formatImageTime = (time: string | undefined, language: 'ar' | 'en') =>
   time
-    ? new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO' : 'en-GB', { hour: '2-digit', minute: '2-digit' }).format(new Date(time))
+    ? `${new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Amman' }).format(new Date(time))} (${language === 'ar' ? 'توقيت عمّان GMT+3' : 'Amman GMT+3'})`
     : '';
