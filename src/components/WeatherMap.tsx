@@ -3233,8 +3233,10 @@ export default function WeatherMap({
           type: 'raster',
           source: SAT_SLOT_SOURCES[nextSlot],
           paint: {
-            // Invisible (0.001) until ALL viewport tiles finish so half-loaded rectangles NEVER flash.
+            // Invisible (0.001) until ALL viewport tiles finish, with 0ms opacity transition
+            // so promoting pendingSlot -> frontSlot swaps atomically in 1 GPU frame with ZERO fade dip!
             'raster-opacity': 0.001,
+            'raster-opacity-transition': { duration: 0, delay: 0 },
             'raster-fade-duration': 0,
             'raster-resampling': 'linear'
           }
