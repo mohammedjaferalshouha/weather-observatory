@@ -24,7 +24,8 @@ export type ShaderField =
   | 'z500'
   | 'jet250'
   | 'ptype'
-  | 'fog';
+  | 'fog'
+  | 'fogGlobal';
 
 export type ShaderGridSlot = 'gridA' | 'gridB' | 'gridC' | 'gridD' | 'gridE';
 
@@ -46,7 +47,8 @@ export const SHADER_FIELD_SPEC: Record<
   jet250: { slot: 'gridD', channel: [0, 0, 1] },
   gusts: { slot: 'gridE', channel: [1, 0, 0] },
   ptype: { slot: 'gridE', channel: [0, 1, 0], categorical: true },
-  fog: { slot: 'gridE', channel: [0, 0, 1] }
+  fog: { slot: 'gridE', channel: [0, 0, 1] },
+  fogGlobal: { slot: 'gridE', channel: [0, 0, 1] }
 };
 
 const ALL_SHADER_FIELDS = Object.keys(SHADER_FIELD_SPEC) as ShaderField[];
@@ -278,6 +280,19 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 2500.0, rgba: hex('#CBD5E1', 140) },
     { value: 5000.0, rgba: hex('#94A3B8', 70) },
     { value: 7000.0, rgba: hex('#94A3B8', 0) }
+  ],
+  fogGlobal: [
+    // Global NOAA GFS visibility underlay for Observed Fog: clear visibility (>7 km) gets a subtle
+    // translucent slate-blue tint so East Asia, Australia, Pacific & Americas stay visually cohesive
+    // outside the Meteosat-12/9 Fog RGB disc while dense fog glows bright yellow/aqua.
+    { value: 50.0, rgba: hex('#FEF08A', 245) },
+    { value: 250.0, rgba: hex('#FDE047', 235) },
+    { value: 600.0, rgba: hex('#FACC15', 215) },
+    { value: 1000.0, rgba: hex('#4ECDC4', 195) },
+    { value: 2500.0, rgba: hex('#CBD5E1', 145) },
+    { value: 5000.0, rgba: hex('#94A3B8', 95) },
+    { value: 7000.0, rgba: hex('#6482B4', 64) },
+    { value: 10000.0, rgba: hex('#6482B4', 56) }
   ]
 };
 
@@ -293,7 +308,7 @@ export function decodeEncodedValue(field: ShaderField, u: number): number {
   if (field === 'jet250') return JET_MAX_KN * u * u;
   if (field === 'gusts') return GUST_MAX_KN * u * u;
   if (field === 'ptype') return Math.round((u * 255.0) / 40.0);
-  if (field === 'fog') {
+  if (field === 'fog' || field === 'fogGlobal') {
     const sev = Math.max(0.0, Math.min(1.0, u));
     return VIS_SCALE * (Math.exp((1.0 - sev) * VIS_LOG_DENOM) - 1.0);
   }
@@ -654,32 +669,27 @@ void main() {
       wPrecip = mix(wPrecip, w1, fracLvl);
     }
 
-    float poleBlend = smoothstep(1.510, 1.559, absLat);
+    float poleBlend = smoothstep(1.500, 1.556, absLat);
     if (poleBlend > 0.001) {
-      float rA = floor(fy);
-      float rB = min(u_tex_size.y - 1.0, rA + 1.0);
-      float rt = fy - rA;
+      // Average across 3 consecutive high-latitude rows around fy (skipping isolated 90° pole spike row 0
+      // dominance) so the polar cap blends organically with zero center bullseye dot.
+      float rBase = clamp(floor(fy), 1.0, u_tex_size.y - 2.0);
       vec3 pRgb = vec3(0.0);
       float pAlpha = 0.0;
       float pW = 0.0;
       float ringStep = u_tex_size.x / 8.0;
       for (int k = 0; k < 8; k += 1) {
         float colK = float(k) * ringStep;
-        float catA = floor(sampleCh(colK, rA) * 255.0 / 40.0 + 0.5);
-        if (catA >= 0.5) {
-          vec4 cA = SAMPLE_TEX(u_lut, vec2((catA * 40.0 + 0.5) / 256.0, 0.5));
-          float wA = 0.125 * (1.0 - rt);
-          pRgb += cA.rgb * wA;
-          pAlpha += cA.a * wA;
-          pW += wA;
-        }
-        float catB = floor(sampleCh(colK, rB) * 255.0 / 40.0 + 0.5);
-        if (catB >= 0.5) {
-          vec4 cB = SAMPLE_TEX(u_lut, vec2((catB * 40.0 + 0.5) / 256.0, 0.5));
-          float wB = 0.125 * rt;
-          pRgb += cB.rgb * wB;
-          pAlpha += cB.a * wB;
-          pW += wB;
+        for (int dr = -1; dr <= 1; dr += 1) {
+          float rw = (dr == 0) ? 0.5 : 0.25;
+          float catR = floor(sampleCh(colK, rBase + float(dr)) * 255.0 / 40.0 + 0.5);
+          if (catR >= 0.5) {
+            vec4 cR = SAMPLE_TEX(u_lut, vec2((catR * 40.0 + 0.5) / 256.0, 0.5));
+            float wR = 0.125 * rw;
+            pRgb += cR.rgb * wR;
+            pAlpha += cR.a * wR;
+            pW += wR;
+          }
         }
       }
       rgbSum = mix(rgbSum, pRgb, poleBlend);

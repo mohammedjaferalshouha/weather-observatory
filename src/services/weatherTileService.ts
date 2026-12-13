@@ -247,11 +247,11 @@ export const observedFogLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'رصد الضباب والسحب المنخفضة (عالمي)',
   unitEn: 'Observed fog & global low visibility',
-  noteAr: 'فوق الشرق الأوسط وأفريقيا وأوروبا وغرب/جنوب آسيا من Meteosat-12/9، وباقي العالم من تحليل الضباب العالمي NOAA GFS',
+  noteAr: 'فوق الشرق الأوسط وأفريقيا وأوروبا وغرب/جنوب آسيا من Meteosat-12/9، وباقي العالم من تحليل الضباب والرؤية العالمي NOAA GFS',
   noteEn: 'Meteosat-12/9 Fog RGB over MENA, Africa, Europe & W/S Asia, paired with global NOAA GFS fog & visibility outside the disc',
   bands: makeBands(
-    ['#4ECDC4', '#FEF08A', '#F7D060', '#C0392B'],
-    ['ضباب القمر / Sat fog', 'ضباب عالمي (GFS) / Global fog', 'سحب متوسطة / Mid cloud', 'سحب عالية / High cloud']
+    ['#6482B4', '#4ECDC4', '#FEF08A', '#F7D060', '#C0392B'],
+    ['رؤية صافية (GFS) / Clear (GFS)', 'ضباب القمر / Sat fog', 'ضباب عالمي (GFS) / Global fog', 'سحب متوسطة / Mid cloud', 'سحب عالية / High cloud']
   )
 };
 

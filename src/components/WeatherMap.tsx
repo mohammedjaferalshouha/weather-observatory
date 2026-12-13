@@ -2009,11 +2009,11 @@ export default function WeatherMap({
     const cached = getCachedGlobalGridImage(cloudManifest, fogGrid.file);
     let cancelled = false;
     if (cached) {
-      fogShader.setState({ field: 'fog', image: cached, imageKey, opacity });
+      fogShader.setState({ field: 'fogGlobal', image: cached, imageKey, opacity });
     } else {
       loadGlobalGridImage(cloudManifest, fogGrid.file)
         .then((image) => {
-          if (!cancelled) fogShader.setState({ field: 'fog', image, imageKey, opacity });
+          if (!cancelled) fogShader.setState({ field: 'fogGlobal', image, imageKey, opacity });
         })
         .catch(() => {
           if (!cancelled) fogShader.setState({ field: null, image: null, imageKey: '', opacity: 0 });

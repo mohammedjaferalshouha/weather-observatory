@@ -1493,31 +1493,36 @@ export async function renderPolarMosaicTile(
     voidCount = totalPx;
   }
 
-  // Dilate void mask by 1 pixel into dark JPEG edge ringing adjacent to pure-black voids
-  // so swath edges and the Arctic polar night terminator never show a 1-px black outline.
-  const dilateVoidEdges = (src: Uint8ClampedArray | null) => {
+  // Dilate void mask across dark JPEG ringing / twilight speckles adjacent to pure-black voids
+  // (2 passes) so swath boundaries and the Arctic polar night terminator show zero dark speckles.
+  const dilateVoidEdges = (src: Uint8ClampedArray | null, passes = 2) => {
     if (!src || voidCount === 0 || voidCount === totalPx) return;
-    const expand: number[] = [];
-    for (let row = 0; row < size; row += 1) {
-      for (let col = 0; col < size; col += 1) {
-        const i = row * size + col;
-        if (voidMask[i]) continue;
-        const o = i * 4;
-        if (src[o] > 42 || src[o + 1] > 42 || src[o + 2] > 50) continue;
-        const hasVoidNeighbor =
-          (col > 0 && voidMask[i - 1]) ||
-          (col + 1 < size && voidMask[i + 1]) ||
-          (row > 0 && voidMask[i - size]) ||
-          (row + 1 < size && voidMask[i + size]);
-        if (hasVoidNeighbor) expand.push(i);
+    for (let pass = 0; pass < passes; pass += 1) {
+      const limit = pass === 0 ? 64 : 48;
+      const expand: number[] = [];
+      for (let row = 0; row < size; row += 1) {
+        for (let col = 0; col < size; col += 1) {
+          const i = row * size + col;
+          if (voidMask[i]) continue;
+          const o = i * 4;
+          if (src[o] > limit || src[o + 1] > limit || src[o + 2] > limit + 10) continue;
+          if (src[o + 2] - src[o] > 16) continue;
+          const hasVoidNeighbor =
+            (col > 0 && voidMask[i - 1]) ||
+            (col + 1 < size && voidMask[i + 1]) ||
+            (row > 0 && voidMask[i - size]) ||
+            (row + 1 < size && voidMask[i + size]);
+          if (hasVoidNeighbor) expand.push(i);
+        }
+      }
+      if (!expand.length) break;
+      for (let k = 0; k < expand.length; k += 1) {
+        voidMask[expand[k]] = 1;
+        voidCount += 1;
       }
     }
-    for (let k = 0; k < expand.length; k += 1) {
-      voidMask[expand[k]] = 1;
-      voidCount += 1;
-    }
   };
-  dilateVoidEdges(base);
+  dilateVoidEdges(base, 2);
 
   const fillFromTrueColor = (src: Uint8ClampedArray | null) => {
     if (!src || voidCount === 0) return;
