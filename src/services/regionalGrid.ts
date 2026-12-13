@@ -331,6 +331,27 @@ export function renderGridImage(grid: RegionalGrid, variable: GridVariable, t: n
   return field ? renderFieldImage(grid, field, stops) : null;
 }
 
+/** Clamped bicubic sample of a 2D regional field at (lon, lat); returns null outside domain or invalid. */
+export function sampleRegionalFieldPoint(grid: RegionalGrid, field: number[][] | undefined, lon: number, lat: number): number | null {
+  if (!field || !field.length || !field[0]?.length) return null;
+  if (lat < GRID_DOMAIN.latMin || lat > GRID_DOMAIN.latMax || lon < GRID_DOMAIN.lonMin || lon > GRID_DOMAIN.lonMax) {
+    return null;
+  }
+  const fi = (lat - GRID_DOMAIN.latMin) / GRID_DOMAIN.step;
+  const fj = (lon - GRID_DOMAIN.lonMin) / GRID_DOMAIN.step;
+  const i0 = Math.min(grid.lats.length - 2, Math.max(0, Math.floor(fi)));
+  const j0 = Math.min(grid.lons.length - 2, Math.max(0, Math.floor(fj)));
+  const di = Math.min(1, Math.max(0, fi - i0));
+  const dj = Math.min(1, Math.max(0, fj - j0));
+  const v = bicubicSample(field, i0, j0, di, dj);
+  return Number.isFinite(v) ? v : null;
+}
+
+/** Instant scalar sample of a regional Open-Meteo model grid (GEM / JMA) at (lon, lat). */
+export function sampleRegionalGridPoint(grid: RegionalGrid, variable: GridVariable, t: number, lon: number, lat: number): number | null {
+  return sampleRegionalFieldPoint(grid, grid.values[variable]?.[t], lon, lat);
+}
+
 /** CAPE (J/kg) → thunderstorm potential colours. */
 export const capeStops: ColourStop[] = [
   { value: 250, color: [255, 245, 120, 90] },

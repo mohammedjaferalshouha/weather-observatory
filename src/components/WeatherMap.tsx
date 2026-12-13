@@ -39,6 +39,7 @@ import {
   fetchActiveCyclones,
   fetchRadarFrames,
   fetchWeatherMapReading,
+  formatFieldReading,
   type RadarFrame
 } from '../services/weatherMapService';
 import {
@@ -51,7 +52,9 @@ import {
   GridModelKey,
   loadModelGrid,
   rainWindow,
-  renderFieldImage
+  renderFieldImage,
+  sampleRegionalFieldPoint,
+  sampleRegionalGridPoint
 } from '../services/regionalGrid';
 import { latestMtgTime } from '../services/mtgImagery';
 import {
@@ -101,6 +104,7 @@ import {
 import {
   buildAdaptiveWindArrows,
   decodeWindUvImage,
+  sampleWindUv,
   WindParticlesOverlay,
   type DecodedWindGrid
 } from '../services/windParticlesLayer';
@@ -2479,20 +2483,102 @@ export default function WeatherMap({
 
   useEffect(() => {
     readingAbortRef.current?.abort();
-    setSelectedFieldReading(null);
-    if (!pendingLocation || field === 'none') return;
+    if (!pendingLocation) {
+      setSelectedFieldReading(null);
+      return;
+    }
+    if (field === 'none') {
+      // When no numeric forecast field is active, still display a clear reading for active observation/CAPE layers.
+      if (lightningEnabled && forecastHour > 0 && cloudManifest && resolvedCapeGrid) {
+        const capeImg = getCachedGlobalGridImage(cloudManifest, resolvedCapeGrid.file);
+        const capeVal = capeImg ? sampleGridScalar(capeImg, 'cape', pendingLocation.lon, pendingLocation.lat) : null;
+        if (capeVal !== null && Number.isFinite(capeVal)) {
+          setSelectedFieldReading({
+            text: `${Math.round(capeVal)} ${language === 'ar' ? 'جول/كغ (CAPE)' : 'J/kg (CAPE)'}`
+          });
+          return;
+        }
+      }
+      setSelectedFieldReading(null);
+      return;
+    }
+    const isUnavailableStep =
+      (field === 'dust' && !hasGlobalDust && !!cloudManifest)
+      || (field === 'aerosol' && !hasGlobalAerosol && !!cloudManifest)
+      || (field === 'uv' && !hasGlobalUv && !!cloudManifest)
+      || (useGlobalField && shaderLoadFailed);
+    if (isUnavailableStep) {
+      setSelectedFieldReading({
+        text: language === 'ar' ? 'لا توجد بيانات لهذا الوقت' : 'No data for this time'
+      });
+      return;
+    }
+
     const controller = new AbortController();
     readingAbortRef.current = controller;
 
-    // Sample exact pixel value from loaded shader grid if available (crucial for AOD dust/aerosol & categorical ptype).
+    // 1) Instant (0 ms) reading directly from the already-loaded map shader or regional model grid!
     let sampled: number | null = null;
-    if (cloudManifest && globalGridFile && shaderMainField) {
-      const cachedImg = getCachedGlobalGridImage(cloudManifest, globalGridFile);
-      if (cachedImg) {
-        sampled = sampleGridScalar(cachedImg, shaderMainField, pendingLocation.lon, pendingLocation.lat);
+    let sampledDirection: number | undefined;
+
+    if (cloudManifest && globalFieldFrame) {
+      const sampleTargetField: ShaderField | null =
+        shaderMainField ?? (field === 'clouds' ? 'clouds' : null);
+      const gridSpec = sampleTargetField
+        ? (globalGridFile ? { file: globalGridFile } : gridFileForField(globalFieldFrame, sampleTargetField, effectiveGlobalModel))
+        : undefined;
+      if (sampleTargetField && gridSpec?.file) {
+        const cachedImg = getCachedGlobalGridImage(cloudManifest, gridSpec.file);
+        if (cachedImg) {
+          sampled = sampleGridScalar(cachedImg, sampleTargetField, pendingLocation.lon, pendingLocation.lat);
+        }
+      }
+      if ((field === 'wind' || field === 'jet250') && decodedWindGrid) {
+        const [u, v] = sampleWindUv(decodedWindGrid.grid, pendingLocation.lon, pendingLocation.lat);
+        if (Math.hypot(u, v) > 0.05) {
+          sampledDirection = ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
+        }
       }
     }
 
+    if (sampled === null && fieldPlan?.type === 'grid') {
+      const g = fieldPlan.grid;
+      if (field === 'precipitation') {
+        const win = rainWindow(g, forecastHour);
+        if (win) sampled = sampleRegionalFieldPoint(g, win.field, pendingLocation.lon, pendingLocation.lat);
+      } else {
+        const varMap: Partial<Record<WeatherMapField, keyof typeof g.values>> = {
+          temperature: 'temperature_2m',
+          clouds: 'cloud_cover',
+          wind: 'wind_speed_10m',
+          humidity: 'relative_humidity_2m',
+          pressure: 'pressure_msl'
+        };
+        const gv = varMap[field];
+        if (gv) {
+          sampled = sampleRegionalGridPoint(g, gv, fieldPlan.t, pendingLocation.lon, pendingLocation.lat);
+          if (field === 'wind') {
+            const dir = sampleRegionalGridPoint(g, 'wind_direction_10m', fieldPlan.t, pendingLocation.lon, pendingLocation.lat);
+            if (dir !== null) sampledDirection = dir;
+          }
+        }
+      }
+    }
+
+    let instantLabel: string | null = null;
+    if (sampled !== null && Number.isFinite(sampled)) {
+      instantLabel = (field === 'dust' || field === 'aerosol')
+        ? formatFieldReading(field, Number.NaN, language, undefined, sampled)
+        : formatFieldReading(field, sampled, language, sampledDirection);
+      setSelectedFieldReading({ text: instantLabel });
+    } else {
+      setSelectedFieldReading({
+        text: language === 'ar' ? 'جاري قراءة قيمة الطبقة…' : 'Reading layer value…'
+      });
+    }
+
+    // 2) Refine asynchronously with Open-Meteo point API (adds µg/m³ for dust/aerosol, exact MSLP, etc.)
+    //    WITHOUT ever wiping an already-available instant grid reading on failure!
     const timer = window.setTimeout(() => {
       fetchWeatherMapReading(
         pendingLocation,
@@ -2510,24 +2596,38 @@ export default function WeatherMap({
           }
         })
         .catch(() => {
-          if (!controller.signal.aborted) setSelectedFieldReading(null);
+          if (!controller.signal.aborted && !instantLabel) {
+            setSelectedFieldReading({
+              text: language === 'ar' ? 'تعذّرت القراءة الآن' : 'Reading unavailable'
+            });
+          }
         });
-    }, 240);
+    }, 80);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
   }, [
     cloudManifest,
+    decodedWindGrid,
+    effectiveGlobalModel,
     field,
+    fieldPlan,
     fieldRaster?.validTime,
     forecastHour,
+    globalFieldFrame,
     globalGridFile,
+    hasGlobalAerosol,
     hasGlobalDust,
+    hasGlobalUv,
     language,
+    lightningEnabled,
     pendingLocation,
     readingModel,
-    shaderMainField
+    resolvedCapeGrid,
+    shaderLoadFailed,
+    shaderMainField,
+    useGlobalField
   ]);
 
   useEffect(() => {
@@ -3790,6 +3890,7 @@ export default function WeatherMap({
     let observedLegend: Element | null = null;
     let observedStatus: Element | null = null;
     let observedTimeline: Element | null = null;
+    let observedSelection: Element | null = null;
     const resize = new ResizeObserver(() => update());
     const update = () => {
       const shellBox = shell.getBoundingClientRect();
@@ -3797,6 +3898,7 @@ export default function WeatherMap({
       const timeline = shell.querySelector('.map-timeline') as HTMLElement | null;
       const status = shell.querySelector('.map-status') as HTMLElement | null;
       const legendEl = shell.querySelector('.map-color-legend') as HTMLElement | null;
+      const selectionCard = shell.querySelector('.map-selection-card') as HTMLElement | null;
 
       if (timeline !== observedTimeline) {
         if (observedTimeline) resize.unobserve(observedTimeline);
@@ -3813,32 +3915,54 @@ export default function WeatherMap({
         if (legendEl) resize.observe(legendEl);
         observedLegend = legendEl;
       }
-
-      // Mobile: compute .map-status bottom directly from .map-timeline top (+ 8px gap = ZERO overlap!).
-      if (status) {
-        if (isMobile) {
-          const baseBottom = timeline && timeline.offsetParent
-            ? Math.round(shellBox.bottom - timeline.getBoundingClientRect().top + 8)
-            : 14;
-          status.style.bottom = `${baseBottom}px`;
-        } else {
-          status.style.bottom = '';
-        }
+      if (selectionCard !== observedSelection) {
+        if (observedSelection) resize.unobserve(observedSelection);
+        if (selectionCard) resize.observe(selectionCard);
+        observedSelection = selectionCard;
       }
 
-      // Legend sits above status on mobile, or above timeline on desktop.
+      const aboveTimeline = timeline && timeline.offsetParent
+        ? Math.round(shellBox.bottom - timeline.getBoundingClientRect().top + (isMobile ? 6 : 10))
+        : (isMobile ? 10 : 16);
+
+      // Selection card sits compactly right above the timeline with zero clipping.
+      if (selectionCard) {
+        selectionCard.style.bottom = `${aboveTimeline}px`;
+      }
+
+      // Mobile: when BOTH status & legend are collapsed, dock them side-by-side in one slim row to free map space!
+      const bothCollapsedMobile =
+        isMobile
+        && !!status
+        && !!legendEl
+        && !!status.offsetParent
+        && !!legendEl.offsetParent
+        && status.classList.contains('is-collapsed')
+        && legendEl.classList.contains('is-collapsed');
+
+      if (status) {
+        if (status.classList.contains('is-docked-pair') !== bothCollapsedMobile) {
+          status.classList.toggle('is-docked-pair', bothCollapsedMobile);
+        }
+        status.style.bottom = isMobile ? `${aboveTimeline}px` : '';
+      }
+
       if (legendEl) {
+        if (legendEl.classList.contains('is-docked-pair') !== bothCollapsedMobile) {
+          legendEl.classList.toggle('is-docked-pair', bothCollapsedMobile);
+        }
         if (isMobile) {
-          const anchorEl = status && status.offsetParent ? status : timeline;
-          const baseBottom = anchorEl && anchorEl.offsetParent
-            ? Math.round(shellBox.bottom - anchorEl.getBoundingClientRect().top + 8)
-            : 14;
-          legendEl.style.bottom = `${baseBottom}px`;
+          if (bothCollapsedMobile) {
+            legendEl.style.bottom = `${aboveTimeline}px`;
+          } else {
+            const anchorEl = status && status.offsetParent ? status : timeline;
+            const baseBottom = anchorEl && anchorEl.offsetParent
+              ? Math.round(shellBox.bottom - anchorEl.getBoundingClientRect().top + 6)
+              : 10;
+            legendEl.style.bottom = `${baseBottom}px`;
+          }
         } else {
-          const baseBottom = timeline && timeline.offsetParent
-            ? Math.round(shellBox.bottom - timeline.getBoundingClientRect().top + 10)
-            : 16;
-          legendEl.style.bottom = `${baseBottom}px`;
+          legendEl.style.bottom = `${aboveTimeline}px`;
         }
       }
 
@@ -3872,8 +3996,8 @@ export default function WeatherMap({
           ctrl.style.bottom = `${Math.round(shellBox.bottom - topLimit + 8)}px`;
         }
       };
-      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-left') as HTMLElement | null, [timeline, legendEl, status]);
-      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-right') as HTMLElement | null, [timeline, legendEl, status]);
+      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-left') as HTMLElement | null, [timeline, legendEl, status, selectionCard]);
+      liftControl(shell.querySelector('.maplibregl-ctrl-bottom-right') as HTMLElement | null, [timeline, legendEl, status, selectionCard]);
     };
     const mutation = new MutationObserver(() => update());
     mutation.observe(shell, { childList: true, subtree: true });
@@ -4360,45 +4484,66 @@ export default function WeatherMap({
         />
       )}
 
-      {pendingLocation && (
-        <div className="map-selection-card glass-card" role="status">
-          <div className="map-selection-place">
-            <strong>{language === 'ar' ? 'موقع محدد على الخريطة' : 'Selected map location'}</strong>
-            <span className="map-coords-readout">
-              {language === 'ar' ? (
-                <>
-                  <span>خط العرض <bdi dir="ltr">{Math.abs(pendingLocation.lat).toFixed(4)}°</bdi> {pendingLocation.lat >= 0 ? 'ش' : 'ج'}</span>
-                  {' · '}
-                  <span>خط الطول <bdi dir="ltr">{Math.abs(pendingLocation.lon).toFixed(4)}°</bdi> {pendingLocation.lon >= 0 ? 'ق' : 'غ'}</span>
-                </>
-              ) : (
-                <span dir="ltr">
-                  {Math.abs(pendingLocation.lat).toFixed(4)}° {pendingLocation.lat >= 0 ? 'N' : 'S'} · {Math.abs(pendingLocation.lon).toFixed(4)}° {pendingLocation.lon >= 0 ? 'E' : 'W'}
-                </span>
-              )}
-            </span>
-          </div>
-          {selectedFieldReading && activeFieldOption && (
-            <div className="map-selection-reading">
-              <span>{language === 'ar' ? activeFieldOption.ar : activeFieldOption.en}</span>
-              <strong>{selectedFieldReading.text}</strong>
-              <small>
-                {language === 'ar' ? 'قراءة الموقع المحدد' : 'Selected-location reading'}
-                {' · '}
-                {readingTimeText}
-              </small>
+      {pendingLocation && (() => {
+        const activeLayerLabel = field !== 'none' && activeFieldOption
+          ? (language === 'ar' ? activeFieldOption.ar : activeFieldOption.en)
+          : radarEnabled
+            ? (language === 'ar' ? 'رادار الأمطار' : 'Rain radar')
+            : observedDustEnabled
+              ? t.dustLayer
+              : observedFogEnabled
+                ? t.fogSatellite
+                : lightningEnabled
+                  ? t.lightning
+                  : satelliteEnabled
+                    ? (language === 'ar' ? `القمر الصناعي (${satChannelShort})` : `Satellite (${satChannelShort})`)
+                    : polarSatelliteEnabled
+                      ? t.polarSatellite
+                      : (language === 'ar' ? 'خريطة الأساس' : 'Base map');
+        const readingDisplay = selectedFieldReading?.text
+          ?? (field !== 'none'
+            ? (noDataBannerText
+              ? (language === 'ar' ? 'لا توجد بيانات لهذا الوقت' : 'No data for this time')
+              : (language === 'ar' ? 'جاري قراءة القيمة…' : 'Reading value…'))
+            : radarEnabled
+              ? (radarTimeFull || radarFrameBadge || (language === 'ar' ? 'رصد رادار' : 'Radar layer'))
+              : (observedDustEnabled || observedFogEnabled || lightningEnabled || satelliteEnabled || polarSatelliteEnabled)
+                ? mapTimeText
+                : (language === 'ar' ? 'اختر طبقة لقراءة قيمتها' : 'Select a layer to read values'));
+        return (
+          <div className="map-selection-card glass-card" role="status">
+            <div className="map-selection-header">
+              <strong>{language === 'ar' ? 'النقطة المحددة' : 'Selected point'}</strong>
+              <span className="map-coords-readout">
+                {language === 'ar' ? (
+                  <>
+                    <bdi dir="ltr">{Math.abs(pendingLocation.lat).toFixed(2)}°</bdi> {pendingLocation.lat >= 0 ? 'ش' : 'ج'}
+                    {' · '}
+                    <bdi dir="ltr">{Math.abs(pendingLocation.lon).toFixed(2)}°</bdi> {pendingLocation.lon >= 0 ? 'ق' : 'غ'}
+                  </>
+                ) : (
+                  <span dir="ltr">
+                    {Math.abs(pendingLocation.lat).toFixed(2)}° {pendingLocation.lat >= 0 ? 'N' : 'S'} · {Math.abs(pendingLocation.lon).toFixed(2)}° {pendingLocation.lon >= 0 ? 'E' : 'W'}
+                  </span>
+                )}
+              </span>
             </div>
-          )}
-          <div className="map-selection-actions">
-            <button type="button" className="confirm" onClick={confirmPendingLocation}>
-              <FiCheck /> {language === 'ar' ? 'عرض التوقعات' : 'View forecast'}
-            </button>
-            <button type="button" onClick={() => setPendingLocation(null)}>
-              <FiX /> {language === 'ar' ? 'إلغاء' : 'Cancel'}
-            </button>
+            <div className="map-selection-reading">
+              <span className="map-selection-layer-name">{activeLayerLabel}</span>
+              <strong>{readingDisplay}</strong>
+              {field !== 'none' && <small>{readingTimeText}</small>}
+            </div>
+            <div className="map-selection-actions">
+              <button type="button" className="confirm" onClick={confirmPendingLocation}>
+                <FiCheck /> {language === 'ar' ? 'عرض التوقعات' : 'View forecast'}
+              </button>
+              <button type="button" className="cancel" onClick={() => setPendingLocation(null)}>
+                <FiX /> {language === 'ar' ? 'إلغاء' : 'Cancel'}
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {loading && (
         <div className="map-loading">
