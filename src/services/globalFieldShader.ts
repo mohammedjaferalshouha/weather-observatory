@@ -150,9 +150,10 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 60.0, rgba: hex('#8E1B6E', 255) }
   ],
   gusts: [
-    { value: 8.0, rgba: hex('#6EE7B7', 0) },
-    { value: 15.0, rgba: hex('#34D399', 155) },
-    { value: 22.0, rgba: hex('#FACC15', 225) },
+    { value: 0.0, rgba: hex('#CCFBF1', 80) },
+    { value: 8.0, rgba: hex('#6EE7B7', 142) },
+    { value: 15.0, rgba: hex('#34D399', 192) },
+    { value: 22.0, rgba: hex('#FACC15', 228) },
     { value: 30.0, rgba: hex('#FB923C', 245) },
     { value: 40.0, rgba: hex('#EF4444', 255) },
     { value: 52.0, rgba: hex('#BE123C', 255) },
@@ -189,11 +190,11 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 5000.0, rgba: [130, 0, 155, 235] }
   ],
   dust: [
-    { value: 0.0, rgba: [205, 228, 245, 58] },
-    { value: 0.04, rgba: hex('#E4ECF2', 66) },
-    { value: 0.08, rgba: hex('#F6E2B3', 125) },
-    { value: 0.16, rgba: hex('#F3C876', 180) },
-    { value: 0.32, rgba: hex('#E89B3C', 218) },
+    { value: 0.0, rgba: [165, 206, 238, 92] },
+    { value: 0.04, rgba: [214, 228, 238, 102] },
+    { value: 0.08, rgba: hex('#F6E2B3', 145) },
+    { value: 0.16, rgba: hex('#F3C876', 188) },
+    { value: 0.32, rgba: hex('#E89B3C', 220) },
     { value: 0.60, rgba: hex('#D46622', 238) },
     { value: 1.05, rgba: hex('#B52F1E', 246) },
     { value: 1.85, rgba: hex('#821445', 252) },
@@ -219,12 +220,13 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 14.5, rgba: hex('#F4C8E5', 255) }
   ],
   aerosol: [
-    { value: 0.06, rgba: hex('#D8ECF8', 0) },
-    { value: 0.12, rgba: hex('#B8DDF2', 105) },
-    { value: 0.24, rgba: hex('#7EC4CF', 165) },
-    { value: 0.45, rgba: hex('#E8C65B', 205) },
-    { value: 0.80, rgba: hex('#E07A2F', 230) },
-    { value: 1.35, rgba: hex('#B8293D', 245) },
+    { value: 0.0, rgba: [168, 208, 236, 86] },
+    { value: 0.06, rgba: [196, 224, 242, 112] },
+    { value: 0.12, rgba: hex('#B8DDF2', 148) },
+    { value: 0.24, rgba: hex('#7EC4CF', 182) },
+    { value: 0.45, rgba: hex('#E8C65B', 212) },
+    { value: 0.80, rgba: hex('#E07A2F', 232) },
+    { value: 1.35, rgba: hex('#B8293D', 246) },
     { value: 2.20, rgba: hex('#6E146B', 252) },
     { value: 3.60, rgba: hex('#330742', 255) }
   ],

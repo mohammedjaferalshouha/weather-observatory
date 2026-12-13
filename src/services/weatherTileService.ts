@@ -135,8 +135,8 @@ export const gustsLegend: MapLegend = {
   noteAr: 'أقوى هبّات الرياح المتوقعة على ارتفاع 10 أمتار',
   noteEn: 'Peak expected 10 m wind gusts',
   bands: makeBands(
-    ['#6EE7B7', '#34D399', '#FACC15', '#FB923C', '#EF4444', '#BE123C', '#9333EA', '#F5D0FE'],
-    ['8 – 15', '15 – 22', '22 – 30', '30 – 40', '40 – 52', '52 – 65', '65 – 85', '> 85']
+    ['#CCFBF1', '#6EE7B7', '#34D399', '#FACC15', '#FB923C', '#EF4444', '#BE123C', '#9333EA', '#F5D0FE'],
+    ['< 8', '8 – 15', '15 – 22', '22 – 30', '30 – 40', '40 – 52', '52 – 65', '65 – 85', '> 85']
   )
 };
 
@@ -564,6 +564,22 @@ export function weatherRasterForField(
   if (field === 'aerosol') {
     return globalAerosolRaster();
   }
+  if (field === 'dust') {
+    return {
+      legend: globalDustLegend,
+      attribution: 'NOAA GEFS-Aerosols · 0.25° global',
+      labelAr: 'توقع الغبار الصحراوي العالمي · NOAA GEFS',
+      labelEn: 'Global mineral dust forecast · NOAA GEFS',
+      maxZoom: 10,
+      noteAr: 'لا تتوفر بيانات توقع الغبار الصحراوي لهذا الوقت (مدى NOAA GEFS حتى +120 ساعة)',
+      noteEn: 'Mineral dust forecast is unavailable for this time (NOAA GEFS horizon is +120 h)',
+      opacity: 0.76,
+      supportsForecast: true,
+      tileSize: 512,
+      tileUrl: '',
+      timeKind: 'instant'
+    };
+  }
   return eumetsatDustRaster(dustImageTime);
 }
 
@@ -583,10 +599,10 @@ export const globalDustLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'توقع الغبار الصحراوي (AOD 550 نانومتر)',
   unitEn: 'Mineral dust forecast (AOD 550 nm)',
-  noteAr: 'الأزرق الباهت الخفيف يعني هواءً صافيًا خاليًا من الغبار الصحراوي (AOD < 0.05)',
+  noteAr: 'الأزرق الباهت يعني هواءً صافيًا خاليًا من الغبار الصحراوي (AOD < 0.05)',
   noteEn: 'Pale blue tint indicates clean dust-free air (AOD < 0.05)',
   bands: makeBands(
-    ['#CDE4F5', '#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
+    ['#A5CEEE', '#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
     ['هواء صافٍ / Clean air', '0.1', '0.2', '0.35', '0.6', '1.0', '1.8', '3.0+']
   )
 };
@@ -595,9 +611,11 @@ export const globalAerosolLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'توقع إجمالي الهباء الجوي — غبار ودخان (AOD 550 نانومتر)',
   unitEn: 'Total aerosol forecast — dust & smoke (AOD 550 nm)',
+  noteAr: 'الأزرق الفاتح يعني هواءً صافيًا منخفض الهباء الجوي (AOD < 0.12)',
+  noteEn: 'Light blue indicates clean low-aerosol air (AOD < 0.12)',
   bands: makeBands(
-    ['#B8DDF2', '#7EC4CF', '#E8C65B', '#E07A2F', '#B8293D', '#6E146B', '#330742'],
-    ['0.12', '0.24', '0.45', '0.8', '1.35', '2.2', '3.5+']
+    ['#A8D0EC', '#B8DDF2', '#7EC4CF', '#E8C65B', '#E07A2F', '#B8293D', '#6E146B', '#330742'],
+    ['هواء صافٍ / Clean air', '0.12', '0.24', '0.45', '0.8', '1.35', '2.2', '3.5+']
   )
 };
 

@@ -708,6 +708,7 @@ export default function WeatherMap({
   const [fieldLoading, setFieldLoading] = useState(false);
   const [shaderFailed, setShaderFailed] = useState(false);
   const [shaderFieldLoading, setShaderFieldLoading] = useState(false);
+  const [shaderLoadFailed, setShaderLoadFailed] = useState(false);
   const [forecastHourIndex, setForecastHourIndex] = useState(0);
   const [playSpeed, setPlaySpeed] = useState<1 | 2>(1);
   const [radarFrames, setRadarFrames] = useState<RadarFrame[]>([]);
@@ -1959,8 +1960,10 @@ export default function WeatherMap({
       shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
       prevShaderFieldRef.current = null;
       setShaderFieldLoading(false);
+      setShaderLoadFailed(false);
       return;
     }
+    setShaderLoadFailed(false);
     const opacity = satelliteEnabled && field !== 'precipitation' && field !== 'ptype'
       ? Math.min(tileRaster.opacity, field === 'clouds' ? 0.5 : 0.72)
       : tileRaster.opacity;
@@ -1993,12 +1996,14 @@ export default function WeatherMap({
           shader.setState({ field: shaderMainField, image, imageKey, opacity });
           prevShaderFieldRef.current = shaderMainField;
           setShaderFieldLoading(false);
+          setShaderLoadFailed(false);
           prefetchAhead();
         })
         .catch(() => {
           if (cancelled) return;
           shader.setState({ field: null, image: null, imageKey: '', opacity: 0 });
           setShaderFieldLoading(false);
+          setShaderLoadFailed(true);
         });
     }
 
@@ -3816,6 +3821,30 @@ export default function WeatherMap({
     || (!!tileRaster?.observedClouds && !observedCloudsTileUrl && !satWorldCloudsUrl)
   ) && field !== 'none';
 
+  const noDataBannerText = (() => {
+    if (field === 'none' || waitingForGlobalManifest || layerLoadingActive) return '';
+    if (field === 'dust' && !hasGlobalDust) {
+      return language === 'ar'
+        ? 'لا توجد بيانات لهذا الوقت — توقع الغبار الصحراوي (NOAA GEFS) متاح حتى +120 ساعة فقط'
+        : 'No data available for this time — mineral dust forecast (NOAA GEFS) covers up to +120 h only';
+    }
+    if (field === 'aerosol' && !hasGlobalAerosol) {
+      return language === 'ar'
+        ? 'لا توجد بيانات لهذا الوقت — توقع إجمالي الهباء الجوي (NOAA GEFS) متاح حتى +120 ساعة فقط'
+        : 'No data available for this time — total aerosol forecast (NOAA GEFS) covers up to +120 h only';
+    }
+    if (
+      shaderLoadFailed
+      || fieldPlan?.type === 'unavailable'
+      || (isSingleGlobalOnlyField && !useShaderField && !tileRaster?.tileUrl)
+      || (useGlobalPressure && pressureLoadFailedKey === expectedMslKey && !!expectedMslKey)
+    ) {
+      return language === 'ar'
+        ? 'لا توجد بيانات لهذا الوقت'
+        : 'No data available for this time';
+    }
+    return '';
+  })();
   const cleanToggleLabel = overlaysHidden
     ? (language === 'ar' ? 'إظهار البطاقات' : 'Show cards')
     : (language === 'ar' ? 'إخفاء البطاقات' : 'Hide cards');
@@ -4405,6 +4434,12 @@ export default function WeatherMap({
           >
             <FiX />
           </button>
+        </div>
+      )}
+      {noDataBannerText && (
+        <div className="map-no-data-banner glass-card" role="status" aria-live="polite">
+          <FiInfo />
+          <span>{noDataBannerText}</span>
         </div>
       )}
       {error && <div className="map-error">{error}</div>}

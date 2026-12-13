@@ -4956,6 +4956,33 @@ body.map-css-fullscreen main {
   background: rgba(91,16,34,.86);
 }
 
+.map-no-data-banner {
+  position: absolute;
+  z-index: 8;
+  top: 50%;
+  left: 50%;
+  max-width: min(420px, calc(100% - 32px));
+  padding: 10px 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(250, 204, 21, .45);
+  border-radius: 12px;
+  background: rgba(7, 22, 38, .92);
+  color: #fef08a;
+  font-size: .78rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+}
+
+.map-no-data-banner svg {
+  flex: 0 0 auto;
+  font-size: 1rem;
+}
+
 .weather-map-shell > .map-loading {
   min-height: 0;
   position: absolute;

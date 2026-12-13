@@ -1244,12 +1244,13 @@ export async function renderSatelliteTile(
         }
         if (irWeight > 0.001) cloudBase = Math.max(cloudBase, irCloudSum / irWeight);
         const cloud = cloudBase * Math.min(1, Math.max(alpha, maxLimbAlpha));
-        if (cloud < 0.12) continue;
-        // Same palette as the forecast cloud layer: light grey → dark slate for thick cloud.
+        if (cloud < 0.06) continue;
+        const edgeFade = clamp01((cloud - 0.06) / 0.12);
+        // Same palette as the forecast cloud layer: light grey → dark slate for thick cloud, smoothly feathered at edges.
         data[o] = 200 - 110 * cloud;
         data[o + 1] = 208 - 110 * cloud;
         data[o + 2] = 222 - 100 * cloud;
-        data[o + 3] = 60 + 170 * cloud;
+        data[o + 3] = (60 + 170 * cloud) * edgeFade;
         continue;
       }
       data[o] = r / alpha;

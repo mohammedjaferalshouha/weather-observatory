@@ -192,6 +192,12 @@ export function cloudFrameFor(manifest: CloudManifest, forecastHour: number) {
 export const globalFileUrl = (manifest: CloudManifest, fileName: string) =>
   `${activeBase}/${fileName}?run=${encodeURIComponent(manifest.run)}`;
 
+function jsdelivrMirrorUrl(rawUrl: string): string | null {
+  const m = rawUrl.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/);
+  if (!m) return null;
+  return `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${m[3]}/${m[4]}`;
+}
+
 export const cloudFrameUrl = (manifest: CloudManifest, frame: CloudFrame) =>
   frame.file ? globalFileUrl(manifest, frame.file) : '';
 
@@ -216,7 +222,15 @@ async function fetchCachedJson<T>(url: string): Promise<T> {
   if (!req) {
     req = fetch(url)
       .then(async (response) => {
-        if (!response.ok) throw new Error(`ECMWF_ASSET_${response.status}`);
+        if (response.ok) return response;
+        const mirror = jsdelivrMirrorUrl(url);
+        if (mirror) {
+          const fallback = await fetch(mirror);
+          if (fallback.ok) return fallback;
+        }
+        throw new Error(`ECMWF_ASSET_${response.status}`);
+      })
+      .then(async (response) => {
         const data = (await response.json()) as T;
         jsonCache.set(url, data);
         return data;
@@ -350,29 +364,38 @@ export function loadGlobalGridImage(
 
   let req = imagePending.get(url);
   if (!req) {
-    req = new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.crossOrigin = 'anonymous';
-      image.onload = () => {
-        const finish = () => {
-          imageCache.set(url, image);
-          if (imageCache.size > MAX_CACHED_IMAGES) {
-            const oldest = imageCache.keys().next().value as string | undefined;
-            if (oldest) imageCache.delete(oldest);
+    const loadOne = (srcUrl: string) =>
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.onload = () => {
+          const finish = () => resolve(image);
+          if (typeof image.decode === 'function') {
+            image.decode().then(finish, finish);
+          } else {
+            finish();
           }
-          resolve(image);
         };
-        if (typeof image.decode === 'function') {
-          image.decode().then(finish, finish);
-        } else {
-          finish();
+        image.onerror = () => reject(new Error(`GRID_IMAGE_${fileName}`));
+        image.src = srcUrl;
+      });
+    req = loadOne(url)
+      .catch((err) => {
+        const mirror = jsdelivrMirrorUrl(url);
+        if (!mirror) throw err;
+        return loadOne(mirror);
+      })
+      .then((image) => {
+        imageCache.set(url, image);
+        if (imageCache.size > MAX_CACHED_IMAGES) {
+          const oldest = imageCache.keys().next().value as string | undefined;
+          if (oldest) imageCache.delete(oldest);
         }
-      };
-      image.onerror = () => reject(new Error(`GRID_IMAGE_${fileName}`));
-      image.src = url;
-    }).finally(() => {
-      imagePending.delete(url);
-    });
+        return image;
+      })
+      .finally(() => {
+        imagePending.delete(url);
+      });
     imagePending.set(url, req);
   }
   return req;
