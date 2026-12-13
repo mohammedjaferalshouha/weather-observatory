@@ -93,6 +93,7 @@ import {
   latestSatelliteTimes,
   onSatelliteFrameIncomplete,
   oldestSatelliteTime,
+  prefetchSatelliteViewport,
   primarySatelliteTimeAt,
   registerSatelliteProtocol,
   satelliteListText,
@@ -724,24 +725,35 @@ export default function WeatherMap({
   const lightningCapeShaderRef = useRef<GlobalFieldShaderLayer | null>(null);
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
+  const SAT_SLOT_SOURCES = ['satellite-source-0', 'satellite-source-1'] as const;
+  const SAT_SLOT_LAYERS = ['satellite-layer-0', 'satellite-layer-1'] as const;
   const satActiveInfoRef = useRef<{
-    url: string;
-    channel: SatChannel;
-    loaded: boolean;
-    sawTile: boolean;
-    errorCount: number;
-    retryCount: number;
+    frontSlot: 0 | 1 | null;
+    frontUrl: string;
+    frontChannel: SatChannel;
+    pendingSlot: 0 | 1 | null;
+    pendingUrl: string;
+    pendingChannel: SatChannel;
+    pendingSawTile: boolean;
+    pendingErrorCount: number;
+    pendingRetryCount: number;
     targetOpacity: number;
   }>({
-    url: '',
-    channel: 'geocolour',
-    loaded: false,
-    sawTile: false,
-    errorCount: 0,
-    retryCount: 0,
+    frontSlot: null,
+    frontUrl: '',
+    frontChannel: 'geocolour',
+    pendingSlot: null,
+    pendingUrl: '',
+    pendingChannel: 'geocolour',
+    pendingSawTile: false,
+    pendingErrorCount: 0,
+    pendingRetryCount: 0,
     targetOpacity: 0.82
   });
   const satRetryTimerRef = useRef<number | null>(null);
+  const satRevealNotifyRef = useRef<(() => void) | null>(null);
+  const satPrefetchAbortRef = useRef<AbortController | null>(null);
+  const safeSatFrameIndexRef = useRef(0);
   const monotonicLiveSatTimeRef = useRef<Partial<Record<SatChannel, string>>>({});
   const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
@@ -1400,6 +1412,7 @@ export default function WeatherMap({
   const safeSatFrameIndex = satHistory.length
     ? (satFrameIndex === null ? satHistory.length - 1 : Math.min(Math.max(0, satFrameIndex), satHistory.length - 1))
     : 0;
+  safeSatFrameIndexRef.current = safeSatFrameIndex;
   const isLatestSatFrame = !satHistory.length || safeSatFrameIndex === satHistory.length - 1;
   const activeLoopSatTimes: SatTimes = satHistory.length
     ? satHistory[safeSatFrameIndex]
@@ -2430,7 +2443,7 @@ export default function WeatherMap({
       source: sourceId,
       paint: { 'raster-opacity': opacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
     }, map.getLayer('weather-grid-layer') ? 'weather-grid-layer' : firstBaseLabelLayer(map));
-    ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer'].forEach((id) => {
+    ['polar-satellite-layer', ...SAT_SLOT_LAYERS].forEach((id) => {
       if (map.getLayer(id)) map.moveLayer(id, layerId);
     });
   }, [gridField, mapReady, outsideRaster, satelliteEnabled]);
@@ -3097,22 +3110,20 @@ export default function WeatherMap({
     );
 
     // 2. Geostationary 5-satellite picture (GeoColour / Enhanced IR / Water Vapor + 2-hour loop).
-    // Atomic double-buffering: keep the last completed frame of the SAME channel on `satellite-prev-layer`
-    // while the new frame loads invisibly (`raster-opacity: 0.001`), then reveal all tiles atomically
-    // once 100% loaded — zero partial blank rectangles and ZERO stale `sat_world` underneath live tiles!
+    // True 2-slot GPU ping-pong double-buffering: the last completed frame stays 100% untouched on
+    // `frontSlot` at full target opacity (never cleared or re-decoded) while the next frame loads
+    // invisibly on `pendingSlot` (`raster-opacity: 0.001`), then swaps atomically once 100% loaded.
     const sat = satelliteRaster(activeLoopSatTimes, satChannel);
     const satTargetOpacity = fieldRaster ? Math.min(sat.opacity, fullCover ? 0.42 : 0.62) : sat.opacity;
-    const prevSourceId = 'satellite-prev-source';
-    const prevLayerId = 'satellite-prev-layer';
-    const satSourceId = 'satellite-source';
-    const satLayerId = 'satellite-layer';
-    const clearSatPrev = () => {
-      if (map.getLayer(prevLayerId)) map.removeLayer(prevLayerId);
-      if (map.getSource(prevSourceId)) map.removeSource(prevSourceId);
+    const clearSatSlot = (slot: 0 | 1) => {
+      const lId = SAT_SLOT_LAYERS[slot];
+      const sId = SAT_SLOT_SOURCES[slot];
+      if (map.getLayer(lId)) map.removeLayer(lId);
+      if (map.getSource(sId)) map.removeSource(sId);
     };
-    const clearSatMain = () => {
-      if (map.getLayer(satLayerId)) map.removeLayer(satLayerId);
-      if (map.getSource(satSourceId)) map.removeSource(satSourceId);
+    const clearAllSatSlots = () => {
+      clearSatSlot(0);
+      clearSatSlot(1);
     };
 
     if (!satelliteEnabled) {
@@ -3120,79 +3131,96 @@ export default function WeatherMap({
         window.clearTimeout(satRetryTimerRef.current);
         satRetryTimerRef.current = null;
       }
-      clearSatMain();
-      clearSatPrev();
+      satPrefetchAbortRef.current?.abort();
+      satPrefetchAbortRef.current = null;
+      clearAllSatSlots();
       satActiveInfoRef.current = {
-        url: '',
-        channel: satChannel,
-        loaded: false,
-        sawTile: false,
-        errorCount: 0,
-        retryCount: 0,
+        frontSlot: null,
+        frontUrl: '',
+        frontChannel: satChannel,
+        pendingSlot: null,
+        pendingUrl: '',
+        pendingChannel: satChannel,
+        pendingSawTile: false,
+        pendingErrorCount: 0,
+        pendingRetryCount: 0,
         targetOpacity: satTargetOpacity
       };
       setSatTilesLoading(false);
       setSatTileFailed(false);
     } else if (!sat.tileUrl) {
-      clearSatMain();
-      clearSatPrev();
+      if (satRetryTimerRef.current) {
+        window.clearTimeout(satRetryTimerRef.current);
+        satRetryTimerRef.current = null;
+      }
+      clearAllSatSlots();
       satActiveInfoRef.current = {
-        url: '',
-        channel: satChannel,
-        loaded: false,
-        sawTile: false,
-        errorCount: 0,
-        retryCount: 0,
+        frontSlot: null,
+        frontUrl: '',
+        frontChannel: satChannel,
+        pendingSlot: null,
+        pendingUrl: '',
+        pendingChannel: satChannel,
+        pendingSawTile: false,
+        pendingErrorCount: 0,
+        pendingRetryCount: 0,
         targetOpacity: satTargetOpacity
       };
       setSatTilesLoading(true);
       setSatTileFailed(false);
     } else {
-      const prevInfo = satActiveInfoRef.current;
+      const info = satActiveInfoRef.current;
       const beforeSat = beforeFieldAnchor();
-      if (prevInfo.url === sat.tileUrl && map.getSource(satSourceId) && map.getLayer(satLayerId)) {
-        prevInfo.targetOpacity = satTargetOpacity;
-        if (prevInfo.loaded) {
-          map.setPaintProperty(satLayerId, 'raster-opacity', satTargetOpacity);
-        } else if (map.getLayer(prevLayerId)) {
-          map.setPaintProperty(prevLayerId, 'raster-opacity', satTargetOpacity);
+      info.targetOpacity = satTargetOpacity;
+
+      const frontExists = info.frontSlot !== null
+        && !!map.getSource(SAT_SLOT_SOURCES[info.frontSlot])
+        && !!map.getLayer(SAT_SLOT_LAYERS[info.frontSlot]);
+      const pendingExists = info.pendingSlot !== null
+        && !!map.getSource(SAT_SLOT_SOURCES[info.pendingSlot])
+        && !!map.getLayer(SAT_SLOT_LAYERS[info.pendingSlot]);
+
+      if (frontExists && info.frontSlot !== null && info.frontUrl === sat.tileUrl && info.frontChannel === satChannel) {
+        // Requested frame is already the active completed front slot — cancel any obsolete pending load.
+        if (satRetryTimerRef.current) {
+          window.clearTimeout(satRetryTimerRef.current);
+          satRetryTimerRef.current = null;
+        }
+        if (info.pendingSlot !== null && info.pendingSlot !== info.frontSlot) {
+          clearSatSlot(info.pendingSlot);
+        }
+        info.pendingSlot = null;
+        info.pendingUrl = '';
+        info.pendingSawTile = false;
+        info.pendingErrorCount = 0;
+        info.pendingRetryCount = 0;
+        map.setPaintProperty(SAT_SLOT_LAYERS[info.frontSlot], 'raster-opacity', satTargetOpacity);
+        setSatTilesLoading(!map.isSourceLoaded(SAT_SLOT_SOURCES[info.frontSlot]));
+        setSatTileFailed(false);
+      } else if (pendingExists && info.pendingSlot !== null && info.pendingUrl === sat.tileUrl && info.pendingChannel === satChannel) {
+        // Requested frame is already loading in pendingSlot — keep frontSlot visible at updated opacity.
+        if (frontExists && info.frontSlot !== null) {
+          map.setPaintProperty(SAT_SLOT_LAYERS[info.frontSlot], 'raster-opacity', satTargetOpacity);
         }
       } else {
         if (satRetryTimerRef.current) {
           window.clearTimeout(satRetryTimerRef.current);
           satRetryTimerRef.current = null;
         }
-        // Preserve the last completed frame ONLY when staying on the same spectral channel.
-        const canKeepPrev = prevInfo.loaded && prevInfo.channel === satChannel && !!prevInfo.url;
-        if (canKeepPrev) {
-          const existingPrev = map.getSource(prevSourceId) as RasterTileSource | undefined;
-          const prevTiles = (existingPrev as unknown as { tiles?: string[] } | undefined)?.tiles?.[0];
-          if (existingPrev && map.getLayer(prevLayerId) && typeof existingPrev.setTiles === 'function') {
-            if (prevTiles !== prevInfo.url) existingPrev.setTiles([prevInfo.url]);
-            map.setPaintProperty(prevLayerId, 'raster-opacity', satTargetOpacity);
-          } else {
-            clearSatPrev();
-            map.addSource(prevSourceId, {
-              type: 'raster',
-              tiles: [prevInfo.url],
-              tileSize: sat.tileSize,
-              maxzoom: sat.maxZoom,
-              bounds: webMercatorBounds,
-              attribution: sat.attribution
-            });
-            map.addLayer({
-              id: prevLayerId,
-              type: 'raster',
-              source: prevSourceId,
-              paint: { 'raster-opacity': satTargetOpacity, 'raster-fade-duration': 0, 'raster-resampling': 'linear' }
-            }, beforeSat);
-          }
+        // Only clear frontSlot when switching to a DIFFERENT spectral channel (never mix channels!).
+        // Within the SAME channel, frontSlot stays 100% untouched & visible until pendingSlot finishes!
+        if (!frontExists || info.frontSlot === null || info.frontChannel !== satChannel) {
+          if (info.frontSlot !== null) clearSatSlot(info.frontSlot);
+          info.frontSlot = null;
+          info.frontUrl = '';
+          info.frontChannel = satChannel;
         } else {
-          clearSatPrev();
+          map.setPaintProperty(SAT_SLOT_LAYERS[info.frontSlot], 'raster-opacity', satTargetOpacity);
         }
 
-        clearSatMain();
-        map.addSource(satSourceId, {
+        const nextSlot: 0 | 1 = info.frontSlot === 0 ? 1 : 0;
+        clearSatSlot(nextSlot);
+        map.addSource(SAT_SLOT_SOURCES[nextSlot], {
           type: 'raster',
           tiles: [sat.tileUrl],
           tileSize: sat.tileSize,
@@ -3201,9 +3229,9 @@ export default function WeatherMap({
           attribution: sat.attribution
         });
         map.addLayer({
-          id: satLayerId,
+          id: SAT_SLOT_LAYERS[nextSlot],
           type: 'raster',
-          source: satSourceId,
+          source: SAT_SLOT_SOURCES[nextSlot],
           paint: {
             // Invisible (0.001) until ALL viewport tiles finish so half-loaded rectangles NEVER flash.
             'raster-opacity': 0.001,
@@ -3212,15 +3240,12 @@ export default function WeatherMap({
           }
         }, beforeSat);
 
-        satActiveInfoRef.current = {
-          url: sat.tileUrl,
-          channel: satChannel,
-          loaded: false,
-          sawTile: false,
-          errorCount: 0,
-          retryCount: 0,
-          targetOpacity: satTargetOpacity
-        };
+        info.pendingSlot = nextSlot;
+        info.pendingUrl = sat.tileUrl;
+        info.pendingChannel = satChannel;
+        info.pendingSawTile = false;
+        info.pendingErrorCount = 0;
+        info.pendingRetryCount = 0;
         setSatTilesLoading(true);
         setSatTileFailed(false);
       }
@@ -3249,7 +3274,12 @@ export default function WeatherMap({
       radarEnabled ? 0.5 : (field !== 'none' ? 0.72 : 0.82)
     );
 
-    const orderedUnder = ['polar-satellite-layer', 'satellite-prev-layer', 'satellite-layer'];
+    const orderedUnder: string[] = ['polar-satellite-layer'];
+    const satSlots = satActiveInfoRef.current;
+    if (satSlots.frontSlot !== null) orderedUnder.push(SAT_SLOT_LAYERS[satSlots.frontSlot]);
+    if (satSlots.pendingSlot !== null && satSlots.pendingSlot !== satSlots.frontSlot) {
+      orderedUnder.push(SAT_SLOT_LAYERS[satSlots.pendingSlot]);
+    }
     const fieldTop = beforeFieldAnchor();
     orderedUnder.forEach((id) => {
       if (map.getLayer(id) && fieldTop && id !== fieldTop) {
@@ -3280,86 +3310,125 @@ export default function WeatherMap({
     satelliteEnabled
   ]);
 
-  // Atomic satellite readiness & retry observer: reveals `satellite-layer` only once ALL viewport tiles
-  // succeed (zero cropped tiles), keeps loading visible while zooming/loading, and retries failed tiles.
+  // Atomic ping-pong satellite readiness & retry observer: reveals `pendingSlot` only once ALL
+  // viewport tiles succeed (zero cropped tiles, zero blank flashes) and notifies playback immediately.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !satelliteEnabled) return;
-    const satSourceId = 'satellite-source';
-    const satLayerId = 'satellite-layer';
-    const prevSourceId = 'satellite-prev-source';
-    const prevLayerId = 'satellite-prev-layer';
 
     const evaluateSatelliteLoad = (ev?: { sourceId?: string; tile?: unknown }) => {
       const m = mapRef.current;
       const info = satActiveInfoRef.current;
-      if (!m || !info.url || !m.getSource(satSourceId) || !m.getLayer(satLayerId)) return;
-      if (ev?.sourceId === satSourceId && ev.tile) {
-        info.sawTile = true;
-      }
-      const loadedNow = m.isSourceLoaded(satSourceId);
-      if (!loadedNow) {
-        setSatTilesLoading(true);
-        return;
-      }
-      if (!info.loaded) {
-        if (!info.sawTile) return;
-        if (info.errorCount > 0) {
-          // Do NOT reveal an incomplete cropped frame; retry missing tiles cleanly (cached tiles return in 1ms).
-          if (info.retryCount < 2) {
-            info.retryCount += 1;
-            info.errorCount = 0;
-            info.sawTile = false;
+      if (!m) return;
+
+      if (info.pendingSlot !== null) {
+        const pendingSlot = info.pendingSlot;
+        const pendingSourceId = SAT_SLOT_SOURCES[pendingSlot];
+        const pendingLayerId = SAT_SLOT_LAYERS[pendingSlot];
+        if (!info.pendingUrl || !m.getSource(pendingSourceId) || !m.getLayer(pendingLayerId)) return;
+        if (ev?.sourceId === pendingSourceId && ev.tile) {
+          info.pendingSawTile = true;
+        }
+        const loadedNow = m.isSourceLoaded(pendingSourceId);
+        if (!loadedNow) {
+          setSatTilesLoading(true);
+          return;
+        }
+        if (!info.pendingSawTile) return;
+        if (info.pendingErrorCount > 0) {
+          // NEVER reveal an incomplete cropped frame; retry missing tiles cleanly while frontSlot stays visible.
+          if (info.pendingRetryCount < 2) {
+            info.pendingRetryCount += 1;
+            info.pendingErrorCount = 0;
+            info.pendingSawTile = false;
             setSatTilesLoading(true);
+            const retryUrl = info.pendingUrl;
             if (satRetryTimerRef.current) window.clearTimeout(satRetryTimerRef.current);
             satRetryTimerRef.current = window.setTimeout(() => {
               const cur = mapRef.current;
-              const src = cur?.getSource(satSourceId) as RasterTileSource | undefined;
-              if (cur && src && satActiveInfoRef.current.url === info.url && typeof src.setTiles === 'function') {
-                src.setTiles([info.url]);
+              const curInfo = satActiveInfoRef.current;
+              const src = cur?.getSource(pendingSourceId) as RasterTileSource | undefined;
+              if (cur && src && curInfo.pendingSlot === pendingSlot && curInfo.pendingUrl === retryUrl && typeof src.setTiles === 'function') {
+                src.setTiles([retryUrl]);
               }
-            }, 900);
+            }, 750);
           } else {
+            // Exhausted retries: drop the failed pending slot without clearing any already-visible frontSlot.
+            if (m.getLayer(pendingLayerId)) m.removeLayer(pendingLayerId);
+            if (m.getSource(pendingSourceId)) m.removeSource(pendingSourceId);
+            info.pendingSlot = null;
+            info.pendingUrl = '';
+            info.pendingSawTile = false;
             setSatTilesLoading(false);
             setSatTileFailed(true);
+            satRevealNotifyRef.current?.();
           }
           return;
         }
-        info.loaded = true;
-        m.setPaintProperty(satLayerId, 'raster-opacity', info.targetOpacity);
-        if (m.getLayer(prevLayerId)) m.removeLayer(prevLayerId);
-        if (m.getSource(prevSourceId)) m.removeSource(prevSourceId);
+
+        // All viewport tiles succeeded: atomic swap pendingSlot -> frontSlot in one synchronous turn!
+        const oldFront = info.frontSlot;
+        m.setPaintProperty(pendingLayerId, 'raster-opacity', info.targetOpacity);
+        info.frontSlot = pendingSlot;
+        info.frontUrl = info.pendingUrl;
+        info.frontChannel = info.pendingChannel;
+        info.pendingSlot = null;
+        info.pendingUrl = '';
+        info.pendingSawTile = false;
+        info.pendingErrorCount = 0;
+        info.pendingRetryCount = 0;
+        if (oldFront !== null && oldFront !== pendingSlot) {
+          if (m.getLayer(SAT_SLOT_LAYERS[oldFront])) m.removeLayer(SAT_SLOT_LAYERS[oldFront]);
+          if (m.getSource(SAT_SLOT_SOURCES[oldFront])) m.removeSource(SAT_SLOT_SOURCES[oldFront]);
+        }
         setSatTilesLoading(false);
         setSatTileFailed(false);
-      } else {
-        setSatTilesLoading(false);
+        satRevealNotifyRef.current?.();
+        return;
+      }
+
+      if (info.frontSlot !== null) {
+        const frontSourceId = SAT_SLOT_SOURCES[info.frontSlot];
+        if (m.getSource(frontSourceId)) {
+          const ready = m.isSourceLoaded(frontSourceId);
+          setSatTilesLoading(!ready);
+          if (ready) satRevealNotifyRef.current?.();
+        }
       }
     };
 
     const onSourceData = (ev: { sourceId?: string; tile?: unknown }) => {
-      if (ev.sourceId !== satSourceId) return;
+      if (ev.sourceId !== SAT_SLOT_SOURCES[0] && ev.sourceId !== SAT_SLOT_SOURCES[1]) return;
       evaluateSatelliteLoad(ev);
     };
     const onIdle = () => {
       const info = satActiveInfoRef.current;
-      if (!info.loaded && info.url && map.getSource(satSourceId) && map.isSourceLoaded(satSourceId)) {
-        // On rare polar-only viewports where no tile event fired yet, allow reveal if errorCount === 0.
-        if (info.errorCount === 0) info.sawTile = true;
+      if (info.pendingSlot !== null) {
+        const pendingSourceId = SAT_SLOT_SOURCES[info.pendingSlot];
+        if (map.getSource(pendingSourceId) && map.isSourceLoaded(pendingSourceId) && info.pendingErrorCount === 0) {
+          info.pendingSawTile = true;
+        }
       }
       evaluateSatelliteLoad();
     };
     const onZoomOrMove = () => {
       const m = mapRef.current;
-      if (m && m.getSource(satSourceId) && !m.isSourceLoaded(satSourceId)) {
-        setSatTilesLoading(true);
+      const info = satActiveInfoRef.current;
+      const activeSlot = info.pendingSlot ?? info.frontSlot;
+      if (m && activeSlot !== null) {
+        const srcId = SAT_SLOT_SOURCES[activeSlot];
+        if (m.getSource(srcId) && !m.isSourceLoaded(srcId)) {
+          setSatTilesLoading(true);
+        }
       }
     };
     const onTileError = (ev: { sourceId?: string; error?: { name?: string; message?: string } }) => {
-      if (ev.sourceId !== satSourceId) return;
+      const info = satActiveInfoRef.current;
+      if (info.pendingSlot === null || ev.sourceId !== SAT_SLOT_SOURCES[info.pendingSlot]) return;
       const aborted = ev.error?.name === 'AbortError' || /abort/i.test(ev.error?.message ?? '');
       if (aborted) return;
-      satActiveInfoRef.current.errorCount += 1;
-      satActiveInfoRef.current.sawTile = true;
+      info.pendingErrorCount += 1;
+      info.pendingSawTile = true;
     };
 
     map.on('sourcedata', onSourceData);
@@ -3678,7 +3747,8 @@ export default function WeatherMap({
     if (!map || !mapReady) return;
     const onError = (event: { sourceId?: string; error?: { name?: string; message?: string } }) => {
       const aborted = event.error?.name === 'AbortError' || /abort/i.test(event.error?.message ?? '');
-      if (!aborted && event.sourceId && /weather-field|weather-grid|satellite|observed-dust|observed-fog|radar|lightning/.test(event.sourceId)
+      const isLiveSatSlot = event.sourceId === SAT_SLOT_SOURCES[0] || event.sourceId === SAT_SLOT_SOURCES[1];
+      if (!aborted && !isLiveSatSlot && event.sourceId && /weather-field|weather-grid|polar-satellite|observed-dust|observed-fog|radar|lightning/.test(event.sourceId)
         && mapRef.current?.getSource(event.sourceId)) {
         setError(language === 'ar' ? 'تعذر تحميل جزء من طبقة الطقس لهذا الوقت' : 'Part of the weather layer failed for this time');
       }
@@ -3732,14 +3802,108 @@ export default function WeatherMap({
     }
 
     if (satLoopActive) {
-      const delay = Math.round(850 / playSpeed);
-      playTimerRef.current = window.setInterval(() => {
-        setSatFrameIndex((index) => {
-          const current = index === null ? satHistory.length - 1 : index;
-          return (current + 1) % satHistory.length;
-        });
-      }, delay);
-      return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
+      if (satHistory.length < 2) return;
+      const holdDelay = Math.round(750 / playSpeed);
+      const maxWaitMs = 12000;
+      let expectedUrl = '';
+      let waitStartedAt = 0;
+      let advanceTimer: number | null = null;
+      let pollTimer: number | null = null;
+      let prefetchedKey = '';
+
+      const clearTimers = () => {
+        if (advanceTimer) {
+          window.clearTimeout(advanceTimer);
+          advanceTimer = null;
+        }
+        if (pollTimer) {
+          window.clearTimeout(pollTimer);
+          pollTimer = null;
+        }
+      };
+
+      const prefetchUpcoming = (fromIdx: number) => {
+        const m = mapRef.current;
+        if (!m || cancelled) return;
+        const b = m.getBounds();
+        const zoom = m.getZoom();
+        const bounds = { west: b.getWest(), south: b.getSouth(), east: b.getEast(), north: b.getNorth() };
+        satPrefetchAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        satPrefetchAbortRef.current = ctrl;
+        const offsets = [1, 2].filter((o) => o < satHistory.length);
+        (async () => {
+          for (const off of offsets) {
+            if (cancelled || ctrl.signal.aborted) break;
+            const nextTimes = satHistory[(fromIdx + off) % satHistory.length];
+            const nextUrl = satelliteRaster(nextTimes, satChannel).tileUrl;
+            if (!nextUrl) continue;
+            await prefetchSatelliteViewport(nextUrl, zoom, bounds, 7, ctrl.signal);
+          }
+        })().catch(() => undefined);
+      };
+
+      const isCurrentFrameComplete = () => {
+        const m = mapRef.current;
+        const info = satActiveInfoRef.current;
+        if (!m || info.pendingSlot !== null || info.frontSlot === null || !info.frontUrl) return false;
+        if (expectedUrl && info.frontUrl !== expectedUrl) return false;
+        const srcId = SAT_SLOT_SOURCES[info.frontSlot];
+        return !!m.getSource(srcId) && m.isSourceLoaded(srcId);
+      };
+
+      const stepTick = (isFirstTick = false) => {
+        if (cancelled) return;
+        clearTimers();
+        if (isCurrentFrameComplete()) {
+          expectedUrl = '';
+          waitStartedAt = 0;
+          const curIdx = safeSatFrameIndexRef.current;
+          const key = `${satChannel}:${curIdx}`;
+          if (prefetchedKey !== key) {
+            prefetchedKey = key;
+            prefetchUpcoming(curIdx);
+          }
+          advanceTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            const cur = safeSatFrameIndexRef.current;
+            const nextIdx = (cur + 1) % satHistory.length;
+            expectedUrl = satelliteRaster(satHistory[nextIdx], satChannel).tileUrl;
+            waitStartedAt = Date.now();
+            setSatFrameIndex(nextIdx >= satHistory.length - 1 ? null : nextIdx);
+            pollTimer = window.setTimeout(() => stepTick(false), 90);
+          }, isFirstTick ? Math.min(350, holdDelay) : holdDelay);
+          return;
+        }
+
+        // Wait cleanly for the active frame to finish loading & reveal (NEVER abort mid-flight!).
+        if (!waitStartedAt) waitStartedAt = Date.now();
+        const info = satActiveInfoRef.current;
+        const failedAndDropped = !!expectedUrl && info.pendingSlot === null && info.frontUrl !== expectedUrl && Date.now() - waitStartedAt > 1200;
+        if (failedAndDropped || Date.now() - waitStartedAt >= maxWaitMs) {
+          const cur = safeSatFrameIndexRef.current;
+          const nextIdx = (cur + 1) % satHistory.length;
+          expectedUrl = satelliteRaster(satHistory[nextIdx], satChannel).tileUrl;
+          waitStartedAt = Date.now();
+          setSatFrameIndex(nextIdx >= satHistory.length - 1 ? null : nextIdx);
+        }
+        pollTimer = window.setTimeout(() => stepTick(false), 120);
+      };
+
+      satRevealNotifyRef.current = () => {
+        if (!cancelled && !advanceTimer) {
+          stepTick(false);
+        }
+      };
+
+      stepTick(true);
+      return () => {
+        cancelled = true;
+        satRevealNotifyRef.current = null;
+        satPrefetchAbortRef.current?.abort();
+        satPrefetchAbortRef.current = null;
+        clearTimers();
+      };
     }
 
     // Forecast timeline playback: wait briefly if frame is loading (max 2.2s), then advance cleanly.
@@ -3764,7 +3928,7 @@ export default function WeatherMap({
       cancelled = true;
       if (playTimerRef.current) window.clearTimeout(playTimerRef.current);
     };
-  }, [field, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, satHistory.length, satLoopActive]);
+  }, [field, futureHours.length, playSpeed, playing, radarEnabled, radarFrames.length, satChannel, satHistory, satLoopActive]);
 
   // Source, time & legend strings — strictly formatted in Amman time (Asia/Amman · GMT+3)
   // with full weekday + date on every forecast step and dynamic actual horizon matching data!
