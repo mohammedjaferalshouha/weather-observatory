@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
 """
-Whole-world ECMWF open-data forecast layers for the map (IFS 0.25°, 3-hourly, CC-BY 4.0).
+Whole-world multi-model open-data forecast layers for the map (v6, 100% free open data).
 
-Downloads only the required surface messages of every 3-hour step from official
-ECMWF open-data mirrors (AWS S3, Google Cloud Storage, and data.ecmwf.int; free,
-no account or key) using .index files and HTTP Range requests with persistent
-connection pooling and automatic mirror failover, and publishes static web-ready
-layers to the `cloud-data` branch:
-  - tcc_XXX.png      : total cloud cover (%)
-  - t2m_XXX.png      : 2 m temperature (°C)
-  - rain_XXX.png     : 6-hour precipitation total (mm)
-  - wind_XXX.png     : 10 m wind speed (knots)
-  - wind_vec_XXX.json: global 10 m wind arrows [lon, lat, kn, to]
-  - rh_XXX.png       : 2 m relative humidity (%)
-  - cape_XXX.png     : most-unstable CAPE (J/kg, thunderstorm potential)
-  - msl_XXX.json     : global 4 hPa isobars + L/H pressure centres
-  - msl_tracks.json  : global L/H centre tracks across the forecast
-  - grid_a_XXX.png   : raw RGB 1440×721 grid (R: 2m temp, G: 2m RH, B: total cloud cover)
-  - grid_b_XXX.png   : raw RGB 1440×721 grid (R: 6h rain log, G: 10m wind sqrt, B: CAPE sqrt)
-  - grid_c_XXX.png   : raw RGB 1440×721 grid (R: GEFS Dust AOD log, G: DWD UV index linear, B: GEFS Total Aerosol AOD log)
-  - sat_world.webp   : verified 2048×2048 Web Mercator 5-satellite global mosaic (hybrid base)
-  - sat_clouds_world.webp : verified 2048×2048 observed satellite cloud veil (hybrid base)
-  - manifest.json    : backwards-compatible index (keeps `file` = tcc_XXX.png)
+Sources (zero paid subscriptions, zero API keys):
+  - ECMWF IFS 0.25° (AWS S3 / GCS / data.ecmwf.int, CC-BY 4.0): 0..240 h (3h to 144h, 6h to 240h)
+    surface (2t, 2d, tcc, tp, 10u, 10v, msl, mucape, 10fg, ptype) +
+    upper-air (500 hPa gh/t, 850 hPa t/u/v, 250 hPa u/v)
+  - NOAA GFS 0.25° (AWS S3 noaa-gfs-bdp-pds): 0..240 h
+    surface + upper-air + VIS (fog/visibility) + GUST + precip type + DUVB/CDUVB (hourly UV)
+  - DWD ICON-EU 0.0625° (opendata.dwd.de/weather/nwp/v1/m/icon-eu): 0..120 h
+    high-res 7 km nest covering Europe, Mediterranean, Jordan & Middle East (29.5..70.5N, -23.5..62.5E)
+  - True Multi-Model Consensus Blend (mean of ECMWF + GFS + ICON where available)
+  - NOAA GEFS-Aerosols 0.25° (AWS S3 noaa-gefs-pds): Dust AOD & Total Aerosol AOD
+  - DWD WCS UVI_Global_CL (0.25°): ozone-calibrated clear-sky noon baseline modulated hourly by
+    exact solar elevation (strictly 0 at night) & GFS DUVB/CDUVB cloud attenuation
+  - Pre-composited 5-satellite global WebP mosaic (EUMETSAT MTG/IODC + NASA GIBS GOES + JMA Himawari)
+  - Active global weather radar coverage GeoJSON (from rainviewer/weather-radar-database)
 
-usage: ecmwf_clouds.py OUT_DIR [--previous-manifest PATH] [--previous-dir DIR]
-exit 0 = new data written; exit 3 = nothing new (newest run & schema already published).
+Publishes compact raw RGB numeric grids + vector JSONs to `cloud-data` (or `cloud-data-preview` on PRs).
 """
 from __future__ import annotations
 
@@ -52,7 +45,7 @@ from PIL import Image
 
 try:
     import urllib3
-except ImportError:  # pragma: no cover - stdlib fallback if urllib3 is absent
+except ImportError:  # pragma: no cover
     urllib3 = None  # type: ignore[assignment]
 
 ECMWF_MIRRORS: tuple[tuple[str, str], ...] = (
@@ -60,20 +53,23 @@ ECMWF_MIRRORS: tuple[tuple[str, str], ...] = (
     ("google", "https://storage.googleapis.com/ecmwf-open-data"),
     ("ecmwf", "https://data.ecmwf.int/forecasts"),
 )
+GFS_BASE = "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
 GEFS_BASE = "https://noaa-gefs-pds.s3.amazonaws.com"
+DWD_ICON_EU_BASE = "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p"
 DWD_WCS = "https://maps.dwd.de/geoserver/dwd/ows"
 EUM_OWS = "https://view.eumetsat.int/geoserver/ows"
 GIBS_BASE = "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best"
 JMA_BASE = "https://www.jma.go.jp/bosai/himawari/data/satimg"
+RADAR_DB_URL = "https://raw.githubusercontent.com/rainviewer/weather-radar-database/master/weather-radar-database.json"
 
-STEPS = list(range(0, 97, 3))  # 0..96 h every 3 h
-SIZE = 1440  # 0.25° per pixel along the equator
-SAT_SIZE = 2048  # zoom 3 (8×8 tiles of 256 px) global satellite mosaic
+# Full 10-day forecast horizon from any hour of day: 3-hourly 0..144h + 6-hourly 150..270h (70 steps).
+STEPS = list(range(0, 145, 3)) + list(range(150, 271, 6))
+SAT_SIZE = 2048
 EARTH_HALF = math.pi * 6378137.0
 MAX_LAT = 85.05112878
-FIELDS_VERSION = 5
+FIELDS_VERSION = 9
 
-# Raw numeric RGB grid encoding ranges (native 0.25° 1440×721 grid, +90° to -90°).
+# Raw numeric RGB grid encoding ranges — MUST stay identical to src/services/globalFieldShader.ts.
 TEMP_MIN = -65.0
 TEMP_MAX = 55.0
 RAIN_SCALE = 0.25
@@ -85,121 +81,25 @@ DUST_SCALE = 0.15
 DUST_MAX = 4.0
 DUST_LOG_DENOM = math.log1p(DUST_MAX / DUST_SCALE)
 UV_MAX = 16.0
-
-# ---------------------------------------------------------------- palettes
-# Every palette matches the site's legend bands in weatherTileService.ts / mapModelPlan.ts / regionalGrid.ts.
-
-CLOUD_STOPS = [
-    (10, (120, 135, 160, 0)),
-    (30, (120, 135, 160, 95)),
-    (60, (95, 108, 135, 160)),
-    (90, (70, 80, 105, 210)),
-]
-CLOUD_LEVELS = 24
-
-CAPE_STOPS = [
-    (250, (255, 245, 120, 90)),
-    (500, (255, 200, 40, 150)),
-    (1000, (255, 120, 0, 185)),
-    (2000, (220, 20, 60, 210)),
-    (3000, (150, 0, 160, 225)),
-]
-CAPE_LEVELS = 32
-
-TEMP_THRESHOLDS = [
-    -60, -55, -50, -45, -40, -35, -30, -25, -20, -15, -10, -5,
-    0, 5, 10, 15, 20, 25, 30, 35, 40,
-]
-TEMP_HEX = [
-    "#FFF7F3", "#FDE0DD", "#FCC5C0", "#FA9FB5", "#F768A1", "#DD3497",
-    "#AE017E", "#7A0177", "#680099", "#0570B0", "#74A9CF", "#BDC9E1",
-    "#EDF8FB", "#C7E9B4", "#FFFFB2", "#FED976", "#FEB24C", "#FD8D3C",
-    "#FC4E2A", "#E31A1C", "#B10026", "#4D0000",
-]
-
-RAIN_THRESHOLDS = [
-    0.1, 0.5, 1, 2, 5, 10, 15, 20, 25, 30, 35, 40,
-    50, 60, 70, 80, 90, 100, 150, 200, 300,
-]
-RAIN_HEX = [
-    None, "#DCF7C3", "#B9F77C", "#00E601", "#00BF01", "#008017",
-    "#33B9FF", "#007DFF", "#FFC040", "#E69900", "#B37700", "#FF0000",
-    "#CC0000", "#A60000", "#FE00FF", "#D800D9", "#BC00BF", "#A500A6",
-    "#C7B3FF", "#AA8CFF", "#8E66FF", "#FFFFFF",
-]
-
-RH_THRESHOLDS = [15, 30, 45, 60, 70, 80, 90, 95, 100]
-RH_HEX = [
-    None, "#FFFF4D", "#FFFF99", "#FFFFCC", "#FFFFE6",
-    "#CBFFCC", "#66DC81", "#00BF00", "#009900", "#007801",
-]
-
-WIND_THRESHOLDS = [5, 10, 15, 20, 25, 30, 40, 50]
-WIND_HEX = [
-    "#B8E3FF", "#7CC6F2", "#39A8D9", "#2BB673", "#F2D13A",
-    "#F29A2E", "#E8552B", "#C7182F", "#8E1B6E",
-]
-
-
-def hex_rgba(code: str | None, alpha: int = 255) -> tuple[int, int, int, int]:
-    if not code:
-        return (0, 0, 0, 0)
-    h = code.lstrip("#")
-    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
-
-
-def palette_from_rgba(colours: list[tuple[int, int, int, int]]) -> tuple[list[int], list[int]]:
-    rgb: list[int] = []
-    alpha: list[int] = []
-    for r, g, b, a in colours:
-        rgb.extend((r, g, b))
-        alpha.append(a)
-    return rgb, alpha
-
-
-def cloud_palette() -> tuple[list[int], list[int]]:
-    colours: list[tuple[int, int, int, int]] = []
-    for level in range(CLOUD_LEVELS):
-        cover = 100.0 * level / (CLOUD_LEVELS - 1)
-        if cover <= CLOUD_STOPS[0][0]:
-            colour = CLOUD_STOPS[0][1]
-        elif cover >= CLOUD_STOPS[-1][0]:
-            colour = CLOUD_STOPS[-1][1]
-        else:
-            colour = CLOUD_STOPS[-1][1]
-            for (v0, c0), (v1, c1) in zip(CLOUD_STOPS, CLOUD_STOPS[1:]):
-                if v0 <= cover <= v1:
-                    f = (cover - v0) / (v1 - v0)
-                    colour = tuple(round(a + (b - a) * f) for a, b in zip(c0, c1))  # type: ignore[assignment]
-                    break
-        colours.append(colour)
-    return palette_from_rgba(colours)
-
-
-def cape_palette() -> tuple[list[int], list[int]]:
-    # Index 0 = < 250 J/kg (fully transparent); 1..CAPE_LEVELS-1 cover 250..3250 J/kg.
-    colours: list[tuple[int, int, int, int]] = [(0, 0, 0, 0)]
-    for level in range(1, CAPE_LEVELS):
-        v = 250.0 + (3000.0 - 250.0) * (level - 1) / (CAPE_LEVELS - 2)
-        if v <= CAPE_STOPS[0][0]:
-            colour = CAPE_STOPS[0][1]
-        elif v >= CAPE_STOPS[-1][0]:
-            colour = CAPE_STOPS[-1][1]
-        else:
-            colour = CAPE_STOPS[-1][1]
-            for (v0, c0), (v1, c1) in zip(CAPE_STOPS, CAPE_STOPS[1:]):
-                if v0 <= v <= v1:
-                    f = (v - v0) / (v1 - v0)
-                    colour = tuple(round(a + (b - a) * f) for a, b in zip(c0, c1))  # type: ignore[assignment]
-                    break
-        colours.append(colour)
-    return palette_from_rgba(colours)
-
+T850_MIN = -50.0
+T850_MAX = 45.0
+GH500_MIN = 4700.0
+GH500_MAX = 6100.0
+JET_MAX_KN = 180.0
+GUST_MAX_KN = 100.0
+VIS_SCALE = 300.0
+VIS_MAX = 10000.0
+VIS_LOG_DENOM = math.log1p(VIS_MAX / VIS_SCALE)
+WIND_UV_MAX_MS = 60.0
+JET_UV_MAX_MS = 120.0
+MSL_MIN = 940.0
+MSL_MAX = 1060.0
+MSL_TEND_MAX = 15.0
 
 # ---------------------------------------------------------------- HTTP & GRIB
 
 RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
-USER_AGENT = "weather-observatory-clouds/2.1"
+USER_AGENT = "weather-observatory-pipeline/6.0"
 CONNECT_TIMEOUT = 15.0
 MIRROR_COOLDOWN_SEC = 30.0
 
@@ -226,8 +126,6 @@ _MIRROR_FAILOVERS = 0
 
 
 class FetchError(OSError):
-    """HTTP or transport failure with optional HTTP status code."""
-
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
@@ -241,8 +139,8 @@ def _get_http_pool() -> "urllib3.PoolManager | None":
         with _HTTP_POOL_LOCK:
             if _HTTP_POOL is None:
                 _HTTP_POOL = urllib3.PoolManager(
-                    num_pools=16,
-                    maxsize=16,
+                    num_pools=24,
+                    maxsize=24,
                     block=False,
                     headers={"User-Agent": USER_AGENT},
                 )
@@ -261,16 +159,15 @@ def _parse_retry_after(value: str | None) -> float | None:
         dt_val = email.utils.parsedate_to_datetime(raw)
         if dt_val.tzinfo is None:
             dt_val = dt_val.replace(tzinfo=dt.timezone.utc)
-        delay = (dt_val - dt.datetime.now(dt.timezone.utc)).total_seconds()
-        return max(0.0, min(60.0, delay))
+        return max(0.0, min(60.0, (dt_val - dt.datetime.now(dt.timezone.utc)).total_seconds()))
     except Exception:
         return None
 
 
-def _retry_delay(attempt: int, retry_after: str | None = None, base: float = 1.5, cap: float = 30.0) -> float:
+def _retry_delay(attempt: int, retry_after: str | None = None, base: float = 1.2, cap: float = 25.0) -> float:
     ra = _parse_retry_after(retry_after)
     if ra is not None:
-        return ra + random.uniform(0.0, 1.0)
+        return ra + random.uniform(0.0, 0.8)
     exp = min(cap, base * (2 ** attempt))
     return random.uniform(exp * 0.5, exp)
 
@@ -279,7 +176,7 @@ def fetch(
     url: str,
     headers: dict[str, str] | None = None,
     timeout: int = 60,
-    retries: int = 4,
+    retries: int = 3,
     expected_length: int | None = None,
     expect_partial: bool = False,
 ) -> bytes:
@@ -396,10 +293,8 @@ def fetch_ecmwf_bytes(
     waves: int = 3,
     retries_per_mirror: int = 2,
 ) -> tuple[str, bytes]:
-    """Fetch an ECMWF open-data path across official mirrors with cooldown & failover."""
     last_error: Exception | None = None
     had_failover = False
-
     for wave in range(waves):
         mirrors = _ordered_mirrors()
         all_not_found = True
@@ -431,7 +326,7 @@ def fetch_ecmwf_bytes(
         if all_not_found:
             break
         if wave < waves - 1:
-            time.sleep(_retry_delay(wave + 1, base=2.0, cap=20.0))
+            time.sleep(_retry_delay(wave + 1, base=1.8, cap=15.0))
 
     assert last_error is not None
     raise last_error
@@ -444,17 +339,24 @@ def step_rel_paths(run: dt.datetime, step: int, stream: str) -> tuple[str, str]:
     return f"{base_rel}.index", f"{base_rel}.grib2"
 
 
-def _parse_surface_index(text: str) -> dict[str, tuple[int, int]] | None:
+def _parse_ecmwf_index(text: str) -> dict[str, tuple[int, int]] | None:
     ranges: dict[str, tuple[int, int]] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
         entry = json.loads(line)
-        if entry.get("levtype") != "sfc":
-            continue
+        levtype = entry.get("levtype")
         param = entry.get("param")
-        if param in ("tcc", "2t", "2d", "tp", "10u", "10v", "msl", "mucape"):
+        if levtype == "sfc" and param in ("tcc", "2t", "2d", "tp", "10u", "10v", "msl", "mucape", "10fg", "ptype"):
             ranges[param] = (int(entry["_offset"]), int(entry["_length"]))
+        elif levtype == "pl":
+            lvl = str(entry.get("levelist", ""))
+            if lvl == "500" and param in ("gh", "t"):
+                ranges[f"{param}500"] = (int(entry["_offset"]), int(entry["_length"]))
+            elif lvl == "850" and param in ("t", "u", "v"):
+                ranges[f"{param}850"] = (int(entry["_offset"]), int(entry["_length"]))
+            elif lvl == "250" and param in ("u", "v"):
+                ranges[f"{param}250"] = (int(entry["_offset"]), int(entry["_length"]))
     if "tcc" not in ranges:
         return None
     return ranges
@@ -476,7 +378,7 @@ def step_index(
                 waves=1 if probe else 3,
                 retries_per_mirror=2,
             )
-            ranges = _parse_surface_index(raw.decode("utf-8", errors="replace"))
+            ranges = _parse_ecmwf_index(raw.decode("utf-8", errors="replace"))
         except (
             FetchError,
             urllib.error.HTTPError,
@@ -488,13 +390,10 @@ def step_index(
             return None
         except (ValueError, KeyError, TypeError) as exc:
             _mark_mirror_degraded(mirror_name)
-            print(
-                f"notice: malformed ECMWF index from mirror '{mirror_name}' for {idx_rel} ({exc}); retrying",
-                file=sys.stderr,
-            )
             if parse_attempt == 0 and not probe:
                 time.sleep(1.5)
                 continue
+            print(f"notice: malformed ECMWF index from '{mirror_name}' ({exc})", file=sys.stderr)
             return None
         if ranges is not None:
             return grib_rel, ranges
@@ -504,30 +403,34 @@ def step_index(
     return None
 
 
-def newest_complete_run(now: dt.datetime) -> tuple[dt.datetime, str, list[int]]:
-    """Newest run (00/06/12/18 UTC) whose surface fields exist for every step we need."""
+def newest_complete_run(now: dt.datetime, max_step: int = 270) -> tuple[dt.datetime, str, list[int]]:
+    """Prefer newest complete 00/12 UTC `oper` run (up to 240h / 10 days); fall back to `scda`."""
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
+    oper_steps = [s for s in STEPS if s <= max_step]
     for back in range(0, 8):
         run = start - dt.timedelta(hours=6 * back)
-        for stream in ("oper", "scda"):
-            last_step = 90 if stream == "scda" else 96
-            steps = [s for s in STEPS if s <= last_step]
-            # The last step is published last: if it is there, the run is complete.
-            if step_index(run, steps[-1], stream, probe=True) and step_index(run, steps[0], stream, probe=True):
-                return run, stream, steps
+        if run.hour in (0, 12):
+            if step_index(run, oper_steps[-1], "oper", probe=True) and step_index(run, oper_steps[0], "oper", probe=True):
+                return run, "oper", oper_steps
+    # Fallback to scda (0..90h) only if no oper run is available at all.
+    scda_steps = [s for s in STEPS if s <= 90]
+    for back in range(0, 8):
+        run = start - dt.timedelta(hours=6 * back)
+        if step_index(run, scda_steps[-1], "scda", probe=True) and step_index(run, scda_steps[0], "scda", probe=True):
+            return run, "scda", scda_steps
     raise SystemExit("no complete ECMWF run found in the last 48 h")
 
 
 def decode(grib: bytes) -> np.ndarray:
-    import eccodes  # imported here so --help works without it
+    import eccodes
 
     handle = eccodes.codes_new_from_message(grib)
     try:
         ni = eccodes.codes_get(handle, "Ni")
         nj = eccodes.codes_get(handle, "Nj")
-        lon0 = eccodes.codes_get(handle, "longitudeOfFirstGridPointInDegrees")
-        lat0 = eccodes.codes_get(handle, "latitudeOfFirstGridPointInDegrees")
+        lon0 = float(eccodes.codes_get(handle, "longitudeOfFirstGridPointInDegrees"))
+        lat0 = float(eccodes.codes_get(handle, "latitudeOfFirstGridPointInDegrees"))
         values = eccodes.codes_get_values(handle).reshape(nj, ni).astype(np.float32)
         try:
             if eccodes.codes_get(handle, "bitmapPresent"):
@@ -537,13 +440,60 @@ def decode(grib: bytes) -> np.ndarray:
             pass
     finally:
         eccodes.codes_release(handle)
-    if lat0 < 0:  # make rows north → south
+    if lat0 < 0:
         values = values[::-1]
-    # Roll so that column 0 is longitude −180.
-    lon0 = ((lon0 + 180) % 360) - 180
-    shift = int(round((lon0 + 180) / (360 / ni)))
+    lon0 = ((lon0 + 180.0) % 360.0) - 180.0
+    shift = int(round((lon0 + 180.0) / (360.0 / ni)))
     values = np.roll(values, shift, axis=1)
     return values
+
+
+def decode_1d_grib(grib: bytes) -> np.ndarray:
+    """Decode an unstructured / 1D GRIB2 message (e.g. DWD ICON-EU icosahedral mesh) as float32."""
+    import eccodes
+
+    handle = eccodes.codes_new_from_message(grib)
+    try:
+        values = eccodes.codes_get_values(handle).astype(np.float32)
+        try:
+            if eccodes.codes_get(handle, "bitmapPresent"):
+                missing = float(eccodes.codes_get(handle, "missingValue"))
+                values = np.where(values == missing, np.nan, values)
+        except Exception:
+            pass
+    finally:
+        eccodes.codes_release(handle)
+    return values
+
+
+def decode_regional(grib: bytes) -> tuple[np.ndarray, float, float, float, float]:
+    """Decode regional regular lat/lon GRIB2 (e.g. DWD ICON-EU) → (north→south array, lat_min, lat_max, lon_min, lon_max)."""
+    import eccodes
+
+    handle = eccodes.codes_new_from_message(grib)
+    try:
+        ni = int(eccodes.codes_get(handle, "Ni"))
+        nj = int(eccodes.codes_get(handle, "Nj"))
+        lat0 = float(eccodes.codes_get(handle, "latitudeOfFirstGridPointInDegrees"))
+        lat1 = float(eccodes.codes_get(handle, "latitudeOfLastGridPointInDegrees"))
+        lon0 = float(eccodes.codes_get(handle, "longitudeOfFirstGridPointInDegrees"))
+        lon1 = float(eccodes.codes_get(handle, "longitudeOfLastGridPointInDegrees"))
+        values = eccodes.codes_get_values(handle).reshape(nj, ni).astype(np.float32)
+        try:
+            if eccodes.codes_get(handle, "bitmapPresent"):
+                missing = float(eccodes.codes_get(handle, "missingValue"))
+                values = np.where(values == missing, np.nan, values)
+        except Exception:
+            pass
+    finally:
+        eccodes.codes_release(handle)
+    if lon0 > 180.0:
+        lon0 -= 360.0
+    if lon1 > 180.0:
+        lon1 -= 360.0
+    if lat0 < lat1:
+        values = values[::-1]
+    return values, min(lat0, lat1), max(lat0, lat1), lon0, lon1
 
 
 def fetch_param(grib_rel: str, byte_range: tuple[int, int]) -> np.ndarray:
@@ -568,61 +518,13 @@ def fetch_param(grib_rel: str, byte_range: tuple[int, int]) -> np.ndarray:
         except Exception as exc:
             last_error = exc
             _mark_mirror_degraded(mirror_name)
-            print(
-                f"notice: GRIB decode failed from mirror '{mirror_name}' for {grib_rel} ({exc}); retrying",
-                file=sys.stderr,
-            )
             if decode_attempt == 0:
                 time.sleep(1.5)
     assert last_error is not None
     raise last_error
 
 
-# ---------------------------------------------------------------- Web-Mercator PNG rendering
-
-class MercatorSampler:
-    """Precomputes bilinear resampling indices once for a (nj, ni) regular lat/lon grid."""
-
-    def __init__(self, shape: tuple[int, int]) -> None:
-        nj, ni = shape
-        rows = np.arange(SIZE, dtype=np.float32) + 0.5
-        y = np.pi * (1.0 - 2.0 * rows / SIZE)
-        lat = np.degrees(np.arctan(np.sinh(y)))
-        fi = (90.0 - lat) / (180.0 / (nj - 1))
-        cols = (np.arange(SIZE, dtype=np.float32) + 0.5) / SIZE * 360.0 - 180.0
-        fj = (cols + 180.0) / (360.0 / ni)
-        self.i0 = np.clip(np.floor(fi).astype(np.int32), 0, nj - 2)
-        self.di = (fi - self.i0)[:, None]
-        self.j0 = np.floor(fj).astype(np.int32) % ni
-        self.j1 = (self.j0 + 1) % ni
-        self.dj = (fj - np.floor(fj))[None, :]
-
-    def sample(self, values: np.ndarray) -> np.ndarray:
-        top = values[self.i0][:, self.j0] * (1.0 - self.dj) + values[self.i0][:, self.j1] * self.dj
-        bottom = values[self.i0 + 1][:, self.j0] * (1.0 - self.dj) + values[self.i0 + 1][:, self.j1] * self.dj
-        return top * (1.0 - self.di) + bottom * self.di
-
-
-def save_indexed_png(indices: np.ndarray, path: str, rgb: list[int], alpha: list[int]) -> None:
-    clipped = np.clip(indices, 0, len(alpha) - 1).astype(np.uint8)
-    image = Image.fromarray(clipped, mode="P")
-    image.putpalette(rgb + [0] * (768 - len(rgb)))
-    tbytes = bytes(alpha)
-    image.info["transparency"] = tbytes
-    image.save(path, optimize=True, transparency=tbytes)
-
-
-def save_discrete_png(
-    sampled: np.ndarray,
-    thresholds: list[float],
-    path: str,
-    rgb: list[int],
-    alpha: list[int],
-) -> None:
-    clean = np.nan_to_num(sampled, nan=thresholds[0] - 1.0)
-    idx = np.digitize(clean, thresholds, right=False)
-    save_indexed_png(idx, path, rgb, alpha)
-
+# ---------------------------------------------------------------- Encoding & resampling helpers
 
 def encode_u8(u: np.ndarray) -> np.ndarray:
     return np.rint(np.clip(np.nan_to_num(u, nan=0.0), 0.0, 1.0) * 255.0).astype(np.uint8)
@@ -633,34 +535,130 @@ def save_rgb_png(r: np.ndarray, g: np.ndarray, b: np.ndarray, path: str) -> None
     Image.fromarray(rgb, mode="RGB").save(path, optimize=True, compress_level=9)
 
 
-# ---------------------------------------------------------------- global wind vectors
-
-def build_wind_vectors(u: np.ndarray, v: np.ndarray) -> list[list[int]]:
-    """Coarse 5° global wind arrows [lon, lat, kn, to] (lat -75..+75, lon -180..+175)."""
-    nj, ni = u.shape
-    dlat = 180.0 / (nj - 1)
-    dlon = 360.0 / ni
-    vectors: list[list[int]] = []
-    for lat in range(-75, 76, 5):
-        i = int(round((90.0 - lat) / dlat))
-        i = max(0, min(nj - 1, i))
-        for lon in range(-180, 180, 5):
-            j = int(round((lon + 180.0) / dlon)) % ni
-            uu = float(u[i, j])
-            vv = float(v[i, j])
-            if not (math.isfinite(uu) and math.isfinite(vv)):
-                continue
-            kn = int(round(math.hypot(uu, vv) * 1.943844))
-            # Arrow points toward where the wind blows (0 = North, 90 = East).
-            to = int(round(math.degrees(math.atan2(uu, vv)) % 360.0)) % 360
-            vectors.append([lon, lat, kn, to])
-    return vectors
+def downsample_half(arr: np.ndarray) -> np.ndarray:
+    """721×1440 (0.25°) → 361×720 (0.5°) stride-2 subsample (exact half-degree alignment)."""
+    if arr.shape == (721, 1440):
+        return arr[::2, ::2]
+    return arr
 
 
-# ---------------------------------------------------------------- global pressure analysis
+def downsample_quarter(arr: np.ndarray) -> np.ndarray:
+    """721×1440 (0.25°) → 181×360 (1.0°) stride-4 subsample for smooth jet stream vectors."""
+    if arr.shape == (721, 1440):
+        return arr[::4, ::4]
+    return arr
+
+
+def encode_ecmwf_ptype(raw_ptype: np.ndarray, rain_6h: np.ndarray | None) -> np.ndarray:
+    """Map ECMWF WMO Code Table 4.201 ptype → compact category (0..5) * 40 for shader LUT."""
+    # WMO 4.201: 0=none, 1=rain, 3=freezing rain, 5=snow, 6=wet snow, 7=rain+snow, 8=ice pellets, 12=freezing drizzle
+    p = np.rint(np.nan_to_num(raw_ptype, nan=0.0)).astype(np.int32)
+    cat = np.zeros_like(p, dtype=np.uint8)
+    cat[p == 1] = 1
+    cat[p == 5] = 2
+    cat[(p == 6) | (p == 7)] = 3
+    cat[(p == 3) | (p == 12)] = 4
+    cat[p == 8] = 5
+    if rain_6h is not None:
+        cat = np.where(np.nan_to_num(rain_6h, nan=0.0) >= 0.1, cat, 0).astype(np.uint8)
+    return (cat * 40).astype(np.uint8)
+
+
+def encode_gfs_ptype(
+    crain: np.ndarray | None,
+    csnow: np.ndarray | None,
+    cicep: np.ndarray | None,
+    cfrzr: np.ndarray | None,
+    rain_6h: np.ndarray | None,
+) -> np.ndarray | None:
+    ref = crain if crain is not None else csnow
+    if ref is None:
+        return None
+    cat = np.zeros(ref.shape, dtype=np.uint8)
+    r_m = (crain > 0.5) if crain is not None else np.zeros(ref.shape, dtype=bool)
+    s_m = (csnow > 0.5) if csnow is not None else np.zeros(ref.shape, dtype=bool)
+    i_m = (cicep > 0.5) if cicep is not None else np.zeros(ref.shape, dtype=bool)
+    f_m = (cfrzr > 0.5) if cfrzr is not None else np.zeros(ref.shape, dtype=bool)
+    cat[r_m] = 1
+    cat[s_m] = 2
+    cat[r_m & s_m] = 3
+    cat[f_m] = 4
+    cat[i_m] = 5
+    if rain_6h is not None:
+        cat = np.where(np.nan_to_num(rain_6h, nan=0.0) >= 0.1, cat, 0).astype(np.uint8)
+    return (cat * 40).astype(np.uint8)
+
+
+def encode_fog_vis(vis_m: np.ndarray) -> np.ndarray:
+    """Encode visibility (m) into 0..255 fog severity: 0 = clear (>=10km), 255 = thick fog (0m)."""
+    clean = np.clip(np.nan_to_num(vis_m, nan=VIS_MAX), 0.0, VIS_MAX)
+    sev = 1.0 - np.log1p(clean / VIS_SCALE) / VIS_LOG_DENOM
+    return encode_u8(sev)
+
+
+def encode_uv_channel(comp_ms: np.ndarray, max_ms: float) -> np.ndarray:
+    norm = 0.5 + np.clip(np.nan_to_num(comp_ms, nan=0.0), -max_ms, max_ms) / (2.0 * max_ms)
+    return encode_u8(norm)
+
+
+def write_ab_grids(
+    out: str,
+    prefix: str,
+    step: int,
+    t2m_c: np.ndarray | None,
+    rh_pct: np.ndarray | None,
+    tcc_pct: np.ndarray | None,
+    rain_6h: np.ndarray | None,
+    speed_kn: np.ndarray | None,
+    cape_jkg: np.ndarray | None,
+    half_res: bool = False,
+) -> tuple[str, str]:
+    ref = t2m_c if t2m_c is not None else (tcc_pct if tcc_pct is not None else np.zeros((721, 1440), dtype=np.float32))
+    if half_res:
+        ref = downsample_half(ref)
+    zeros = np.zeros(ref.shape, dtype=np.uint8)
+
+    def prep(arr: np.ndarray | None) -> np.ndarray | None:
+        if arr is None:
+            return None
+        return downsample_half(arr) if half_res else arr
+
+    t2m_p = prep(t2m_c)
+    rh_p = prep(rh_pct)
+    tcc_p = prep(tcc_pct)
+    rain_p = prep(rain_6h)
+    wind_p = prep(speed_kn)
+    cape_p = prep(cape_jkg)
+
+    r_a = encode_u8((t2m_p - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) if t2m_p is not None else zeros
+    g_a = encode_u8(np.clip(np.nan_to_num(rh_p, nan=0.0), 0.0, 100.0) / 100.0) if rh_p is not None else zeros
+    b_a = encode_u8(np.clip(np.nan_to_num(tcc_p, nan=0.0), 0.0, 100.0) / 100.0) if tcc_p is not None else zeros
+    name_a = f"{prefix}a_{step:03d}.png"
+    save_rgb_png(r_a, g_a, b_a, os.path.join(out, name_a))
+
+    r_b = (
+        encode_u8(np.log1p(np.clip(np.nan_to_num(rain_p, nan=0.0), 0.0, RAIN_MAX) / RAIN_SCALE) / RAIN_LOG_DENOM)
+        if rain_p is not None
+        else zeros
+    )
+    g_b = (
+        encode_u8(np.sqrt(np.clip(np.nan_to_num(wind_p, nan=0.0), 0.0, WIND_MAX_KN) / WIND_MAX_KN))
+        if wind_p is not None
+        else zeros
+    )
+    b_b = (
+        encode_u8(np.sqrt(np.clip(np.nan_to_num(cape_p, nan=0.0), 0.0, CAPE_MAX) / CAPE_MAX))
+        if cape_p is not None
+        else zeros
+    )
+    name_b = f"{prefix}b_{step:03d}.png"
+    save_rgb_png(r_b, g_b, b_b, os.path.join(out, name_b))
+    return name_a, name_b
+
+
+# ---------------------------------------------------------------- Global pressure & 500 hPa analysis
 
 def smooth_periodic(field: np.ndarray, passes: int = 2) -> np.ndarray:
-    """Light 3×3 box filter with periodic wrap along longitude for clean synoptic isobars."""
     arr = field.astype(np.float64, copy=True)
     for _ in range(passes):
         p = np.pad(arr, ((1, 1), (0, 0)), mode="edge")
@@ -674,13 +672,13 @@ def smooth_periodic(field: np.ndarray, passes: int = 2) -> np.ndarray:
     return arr
 
 
-def downsample_global_1p5(values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Subsample north→south 0.25° grid to 1.5° global grid, lat -78..+78 (south→north), lon -180..+180."""
+def downsample_global_grid(values: np.ndarray, step_deg: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Subsample north→south 0.25° grid to `step_deg` global grid, lat -78..+78 (south→north), lon -180..+180."""
     nj, ni = values.shape
     dlat = 180.0 / (nj - 1)
     dlon = 360.0 / ni
-    lats = np.arange(-78.0, 78.1, 1.5)
-    lons = np.arange(-180.0, 180.1, 1.5)  # includes +180 wrap column
+    lats = np.arange(-78.0, 78.001, step_deg)
+    lons = np.arange(-180.0, 180.001, step_deg)
     ri = np.clip(np.rint((90.0 - lats) / dlat).astype(np.int32), 0, nj - 1)
     cj = np.rint((lons + 180.0) / dlon).astype(np.int32) % ni
     sub = values[np.ix_(ri, cj)]
@@ -693,8 +691,6 @@ def contour_level_global(
     lats: np.ndarray,
     lons: np.ndarray,
 ) -> list[list[list[float]]]:
-    """Marching squares for one hPa level → joined polylines in [lon, lat]."""
-    rows, cols = field.shape
     segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
     def lerp(p0: tuple[float, float], p1: tuple[float, float], v0: float, v1: float) -> tuple[float, float]:
@@ -702,7 +698,6 @@ def contour_level_global(
         f = 0.5 if abs(denom) < 1e-9 else (level - v0) / denom
         return (p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f)
 
-    # Vectorised cell mask: only visit cells crossed by `level`.
     a = field[:-1, :-1]
     b = field[:-1, 1:]
     c = field[1:, 1:]
@@ -770,8 +765,9 @@ def contour_level_global(
                 else:
                     line.insert(0, other)
         if len(line) >= 5:
-            # Keep every point rounded to 0.01° (~1 km) to keep JSON light and clean.
-            coords = [[round(pt[0], 2), round(pt[1], 2)] for pt in line]
+            # Thin every second vertex on dense 1° lines for compact JSON while keeping clean curves.
+            thinned = line[::2] + ([line[-1]] if len(line) % 2 == 0 else [])
+            coords = [[round(pt[0], 2), round(pt[1], 2)] for pt in thinned]
             lines.append(coords)
     return lines
 
@@ -790,21 +786,30 @@ def find_global_centres(
     lats: np.ndarray,
     lons: np.ndarray,
 ) -> list[dict]:
-    """Global synoptic L/H centres validated by hemispheric wind circulation."""
-    # Drop duplicate +180 column for periodic extremum search.
+    """
+    Global synoptic + regional L/H centres.
+    Fixes missing H centres:
+      - Highs are naturally broader/flatter than lows, so use contrast >= 0.85 hPa (& hPa >= 1015)
+        vs lows contrast >= 1.5 hPa, on a 3° synoptic radius.
+      - Uses 850 hPa wind (passed in u_sub/v_sub when available) to avoid terrain friction bias
+        over Jordan/Levant/Anatolia/Hejaz, and allows calm anticyclone cores.
+      - Tags each centre as `major` or `regional` so zoomed-out maps stay clean while zoomed-in
+        maps over East Med / Jordan display every real synoptic high & low.
+    """
     p = msl_sub[:, :-1]
     u = u_sub[:, :-1]
     v = v_sub[:, :-1]
     rows, cols = p.shape
     step = float(lats[1] - lats[0])
-    radius = 3  # 4.5° synoptic radius prevents cluttered micro-centres globally
+    radius = max(2, int(round(3.0 / step)))  # ~3° radius
+    ring = max(2, int(round(2.5 / step)))
     centres: list[dict] = []
 
     for i in range(radius, rows - radius):
         lat_val = float(lats[i])
         if abs(lat_val) < 10.0 or abs(lat_val) > 72.0:
             continue
-        hemisphere = 1.0 if lat_val > 0 else -1.0  # NH: cyclonic = anticlockwise (+); SH: clockwise (-)
+        hemisphere = 1.0 if lat_val > 0 else -1.0
         for j in range(cols):
             val = float(p[i, j])
             if not math.isfinite(val):
@@ -831,14 +836,19 @@ def find_global_centres(
             if not (is_min or is_max) or cnt == 0:
                 continue
             contrast = abs(total / cnt - val)
-            if contrast < 2.2:
+            kind = "low" if is_min else "high"
+            if kind == "low" and contrast < 1.4:
                 continue
-            # Circulation check on ring at distance 2 cells (3°).
+            if kind == "high" and (contrast < 0.85 or val < 1015.0):
+                continue
+
+            # Circulation check on ring at ~2.5° radius (geostrophic 850 hPa wind when available).
             circ_sum = 0.0
+            spd_sum = 0.0
             circ_cnt = 0
-            for di in range(-2, 3):
-                for dj in range(-2, 3):
-                    if max(abs(di), abs(dj)) != 2:
+            for di in range(-ring, ring + 1):
+                for dj in range(-ring, ring + 1):
+                    if max(abs(di), abs(dj)) != ring:
                         continue
                     jj = (j + dj) % cols
                     uu = float(u[i + di, jj])
@@ -846,16 +856,18 @@ def find_global_centres(
                     if not (math.isfinite(uu) and math.isfinite(vv)):
                         continue
                     r = math.hypot(di, dj)
-                    # Tangential unit vector anticlockwise: (-di/r, +dj/r) since i increases northwards.
                     circ_sum += uu * (-di / r) + vv * (dj / r)
+                    spd_sum += math.hypot(uu, vv)
                     circ_cnt += 1
-            kind = "low" if is_min else "high"
             if circ_cnt >= 8:
                 mean_circ = (circ_sum / circ_cnt) * hemisphere
-                if kind == "low" and mean_circ <= 0:
+                mean_spd = spd_sum / circ_cnt
+                if kind == "low" and mean_circ <= -0.2:
                     continue
-                if kind == "high" and mean_circ >= 0:
+                # High cores often have weak winds over land; reject only strongly cyclonic false highs.
+                if kind == "high" and mean_spd >= 2.0 and mean_circ > 0.6:
                     continue
+
             fi = refine_extremum(float(p[i - 1, j]), val, float(p[i + 1, j]))
             fj = refine_extremum(float(p[i, (j - 1) % cols]), val, float(p[i, (j + 1) % cols]))
             lon_refined = float(lons[j]) + fj * step
@@ -863,34 +875,39 @@ def find_global_centres(
                 lon_refined -= 360.0
             elif lon_refined < -180.0:
                 lon_refined += 360.0
+            hpa_int = int(round(val))
+            is_major = (kind == "low" and (hpa_int <= 1004 or contrast >= 2.8)) or (
+                kind == "high" and (hpa_int >= 1024 or contrast >= 1.8)
+            )
             centres.append({
                 "kind": kind,
                 "lat": round(lat_val + fi * step, 2),
                 "lon": round(lon_refined, 2),
-                "hPa": int(round(val)),
+                "hPa": hpa_int,
+                "tier": "major" if is_major else "regional",
             })
     return centres
 
 
 def build_global_pressure(
     msl_pa: np.ndarray,
-    u_ms: np.ndarray,
-    v_ms: np.ndarray,
+    u_circ: np.ndarray,
+    v_circ: np.ndarray,
+    gh500_m: np.ndarray | None = None,
 ) -> dict:
     msl_hpa = msl_pa / 100.0
-    msl_sub, lats, lons = downsample_global_1p5(msl_hpa)
-    u_sub, _, _ = downsample_global_1p5(u_ms)
-    v_sub, _, _ = downsample_global_1p5(v_ms)
-    # Smooth interior + keep wrap column identical.
+    msl_sub, lats, lons = downsample_global_grid(msl_hpa, step_deg=1.0)
+    u_sub, _, _ = downsample_global_grid(u_circ, step_deg=1.0)
+    v_sub, _, _ = downsample_global_grid(v_circ, step_deg=1.0)
     smoothed = smooth_periodic(msl_sub[:, :-1], passes=2)
     smoothed_wrap = np.concatenate([smoothed, smoothed[:, :1]], axis=1)
 
     pmin = float(np.nanmin(smoothed_wrap))
     pmax = float(np.nanmax(smoothed_wrap))
-    start_lvl = int(math.ceil(pmin / 4.0)) * 4
-    end_lvl = int(math.floor(pmax / 4.0)) * 4
+    start_lvl = int(math.ceil(pmin / 2.0)) * 2
+    end_lvl = int(math.floor(pmax / 2.0)) * 2
     features = []
-    for lvl in range(start_lvl, end_lvl + 1, 4):
+    for lvl in range(start_lvl, end_lvl + 1, 2):
         for coords in contour_level_global(smoothed_wrap, float(lvl), lats, lons):
             features.append({
                 "type": "Feature",
@@ -898,10 +915,29 @@ def build_global_pressure(
                 "properties": {"hPa": lvl},
             })
     centres = find_global_centres(smoothed_wrap, u_sub, v_sub, lats, lons)
-    return {
+
+    out_obj: dict = {
         "isobars": {"type": "FeatureCollection", "features": features},
         "centres": centres,
     }
+    if gh500_m is not None:
+        # 500 hPa geopotential height contours every 6 dam (60 m) for synoptic upper-air analysis.
+        z500_dam = gh500_m / 10.0
+        z_sub, z_lats, z_lons = downsample_global_grid(z500_dam, step_deg=1.5)
+        z_sm = smooth_periodic(z_sub[:, :-1], passes=1)
+        z_wrap = np.concatenate([z_sm, z_sm[:, :1]], axis=1)
+        zmin = max(480.0, float(np.nanmin(z_wrap)))
+        zmax = min(612.0, float(np.nanmax(z_wrap)))
+        z_feats = []
+        for lvl in range(int(math.ceil(zmin / 6.0)) * 6, int(math.floor(zmax / 6.0)) * 6 + 1, 6):
+            for coords in contour_level_global(z_wrap, float(lvl), z_lats, z_lons):
+                z_feats.append({
+                    "type": "Feature",
+                    "geometry": {"type": "LineString", "coordinates": coords},
+                    "properties": {"dam": lvl},
+                })
+        out_obj["z500"] = {"type": "FeatureCollection", "features": z_feats}
+    return out_obj
 
 
 def geo_distance_deg(a: dict, b: dict) -> float:
@@ -912,14 +948,17 @@ def geo_distance_deg(a: dict, b: dict) -> float:
 
 
 def build_global_tracks(step_centres: list[tuple[int, str, list[dict]]]) -> list[dict]:
-    """Link 3-hourly L/H centres into synoptic tracks across the 96h forecast."""
+    """
+    Link L/H centres into synoptic tracks across the full 10-day forecast with regional quotas
+    so Mediterranean & Middle East lows/highs are NEVER crowded out by deep Southern Ocean lows.
+    """
     tracks: list[dict] = []
     for step, valid_iso, centres in step_centres:
         claimed: set[int] = set()
         candidates = []
         for t_idx, tr in enumerate(tracks):
             dt_h = step - tr["lastStep"]
-            if dt_h <= 0 or dt_h > 6:
+            if dt_h <= 0 or dt_h > 9:
                 continue
             last_pt = tr["points"][-1]
             for c_idx, c in enumerate(centres):
@@ -965,23 +1004,386 @@ def build_global_tracks(step_centres: list[tuple[int, str, list[dict]]]) -> list
         vals = [pt["hPa"] for pt in tr["points"]]
         return (1013 - min(vals)) if tr["kind"] == "low" else (max(vals) - 1013)
 
-    result = []
+    def in_med_mena(tr: dict) -> bool:
+        return any(12.0 <= pt["lat"] <= 52.0 and -15.0 <= pt["lon"] <= 68.0 for pt in tr["points"])
+
+    valid_tracks: list[dict] = []
     for tr in tracks:
         pts = tr["points"]
         span = pts[-1]["step"] - pts[0]["step"]
         moved = geo_distance_deg(pts[0], pts[-1])
-        if span >= 12 and moved >= 2.0 and len(pts) >= 4:
-            # Skip tracks crossing the antimeridian so GeoJSON lines never streak across the flat map.
-            crosses_date_line = any(abs(pts[k]["lon"] - pts[k - 1]["lon"]) > 120.0 for k in range(1, len(pts)))
-            if crosses_date_line:
+        if span >= 12 and moved >= 1.5 and len(pts) >= 4:
+            if any(abs(pts[k]["lon"] - pts[k - 1]["lon"]) > 120.0 for k in range(1, len(pts))):
                 continue
-            result.append({"kind": tr["kind"], "points": pts})
+            valid_tracks.append({"kind": tr["kind"], "points": pts})
 
-    result.sort(key=track_strength, reverse=True)
-    return result[:30]
+    valid_tracks.sort(key=track_strength, reverse=True)
+    # Regional quota: guarantee top 25 globally + up to 20 in Mediterranean/Middle East + 30 balanced NH/SH.
+    selected: list[dict] = []
+    seen_ids: set[int] = set()
+
+    for idx, tr in enumerate(valid_tracks):
+        if len(selected) >= 25:
+            break
+        selected.append({**tr, "tier": "major"})
+        seen_ids.add(idx)
+
+    med_added = 0
+    for idx, tr in enumerate(valid_tracks):
+        if idx in seen_ids or not in_med_mena(tr):
+            continue
+        selected.append({**tr, "tier": "regional"})
+        seen_ids.add(idx)
+        med_added += 1
+        if med_added >= 20:
+            break
+
+    for idx, tr in enumerate(valid_tracks):
+        if idx in seen_ids:
+            continue
+        selected.append({**tr, "tier": "regional"})
+        seen_ids.add(idx)
+        if len(selected) >= 75:
+            break
+
+    return selected
 
 
-# ---------------------------------------------------------------- GEFS global dust (0.25°, 3-hourly)
+# ---------------------------------------------------------------- NOAA GFS 0.25° (AWS S3)
+
+def gfs_idx_url(run: dt.datetime, step: int, product: str = "pgrb2.0p25") -> str:
+    day = run.strftime("%Y%m%d")
+    hh = run.strftime("%H")
+    return f"{GFS_BASE}/gfs.{day}/{hh}/atmos/gfs.t{hh}z.{product}.f{step:03d}.idx"
+
+
+def gfs_find_run(now: dt.datetime, max_step: int = 270) -> dt.datetime | None:
+    start = now.replace(minute=0, second=0, microsecond=0)
+    start -= dt.timedelta(hours=start.hour % 6)
+    probe_end = min(270, max_step)
+    for back in range(0, 8):
+        run = start - dt.timedelta(hours=6 * back)
+        try:
+            fetch(gfs_idx_url(run, probe_end), timeout=20, retries=2)
+            fetch(gfs_idx_url(run, 0), timeout=20, retries=2)
+            return run
+        except Exception:
+            continue
+    return None
+
+
+def _gfs_byte_ranges(lines: list[str], patterns: dict[str, tuple[str, str, str | None]]) -> dict[str, tuple[int, int | None]]:
+    """
+    Match GFS .idx lines:
+      idx_num:byte_offset:d=YYYYMMDDHH:VAR:LEVEL:FCST:...
+    patterns[key] = (var_exact, level_substr, fcst_substr_or_None)
+    """
+    parsed: list[tuple[int, str, str, str, int | None]] = []
+    for idx, line in enumerate(lines):
+        parts = line.split(":")
+        if len(parts) < 6:
+            continue
+        try:
+            start_b = int(parts[1])
+        except ValueError:
+            continue
+        end_b: int | None = None
+        for nxt in lines[idx + 1 :]:
+            np_parts = nxt.split(":")
+            if len(np_parts) >= 2:
+                try:
+                    end_b = int(np_parts[1]) - 1
+                    break
+                except ValueError:
+                    pass
+        parsed.append((start_b, parts[3], parts[4], parts[5], end_b))
+
+    found: dict[str, tuple[int, int | None]] = {}
+    for key, (var_name, level_sub, fcst_sub) in patterns.items():
+        for start_b, v, lvl, fcst, end_b in parsed:
+            if v != var_name or level_sub not in lvl:
+                continue
+            if fcst_sub == "!ave" and ("ave" in fcst or "acc" in fcst):
+                continue
+            if fcst_sub and fcst_sub != "!ave" and fcst_sub not in fcst:
+                continue
+            found[key] = (start_b, end_b)
+            break
+    return found
+
+
+def _gfs_find_apcp6(lines: list[str], step: int) -> tuple[int, int | None] | None:
+    """Find 6-hour (or 3-hour at f003) APCP surface accumulation byte range."""
+    best: tuple[int, int | None] | None = None
+    best_span = 999
+    for idx, line in enumerate(lines):
+        parts = line.split(":")
+        if len(parts) < 6 or parts[3] != "APCP" or parts[4] != "surface":
+            continue
+        m = re.search(r"(\d+)-(\d+)\s+hour\s+acc", parts[5])
+        if not m:
+            continue
+        span = int(m.group(2)) - int(m.group(1))
+        if span <= 0 or span > 6:
+            continue
+        start_b = int(parts[1])
+        end_b: int | None = None
+        for nxt in lines[idx + 1 :]:
+            np_parts = nxt.split(":")
+            if len(np_parts) >= 2:
+                try:
+                    end_b = int(np_parts[1]) - 1
+                    break
+                except ValueError:
+                    pass
+        if span == 6:
+            return (start_b, end_b)
+        if span < best_span:
+            best_span = span
+            best = (start_b, end_b)
+    return best
+
+
+def gfs_fetch_step(run: dt.datetime, step: int) -> dict[str, np.ndarray]:
+    """Fetch GFS 0.25° surface, upper-air, visibility/fog, gusts, precip type, and DUVB via HTTP Range."""
+    out: dict[str, np.ndarray] = {}
+    idx_url = gfs_idx_url(run, step, "pgrb2.0p25")
+    grib_url = idx_url[:-4]
+    try:
+        lines = fetch(idx_url, timeout=25, retries=2).decode("utf-8", errors="replace").splitlines()
+    except Exception as exc:
+        print(f"warning: GFS idx f{step:03d} failed: {exc}", file=sys.stderr)
+        return out
+
+    patterns: dict[str, tuple[str, str, str | None]] = {
+        "t2m": ("TMP", "2 m above ground", None),
+        "rh": ("RH", "2 m above ground", None),
+        "tcc": ("TCDC", "entire atmosphere", "!ave"),
+        "u10": ("UGRD", "10 m above ground", None),
+        "v10": ("VGRD", "10 m above ground", None),
+        "msl": ("PRMSL", "mean sea level", None),
+        "cape": ("CAPE", "surface", None),
+        "gust": ("GUST", "surface", None),
+        "vis": ("VIS", "surface", None),
+        "crain": ("CRAIN", "surface", "!ave"),
+        "csnow": ("CSNOW", "surface", "!ave"),
+        "cicep": ("CICEP", "surface", "!ave"),
+        "cfrzr": ("CFRZR", "surface", "!ave"),
+        "gh500": ("HGT", "500 mb", None),
+        "t850": ("TMP", "850 mb", None),
+        "u850": ("UGRD", "850 mb", None),
+        "v850": ("VGRD", "850 mb", None),
+        "u250": ("UGRD", "250 mb", None),
+        "v250": ("VGRD", "250 mb", None),
+    }
+    ranges = _gfs_byte_ranges(lines, patterns)
+    if "tcc" not in ranges:
+        fallback_tcc = _gfs_byte_ranges(lines, {"tcc": ("TCDC", "entire atmosphere", None)})
+        ranges.update(fallback_tcc)
+    if step > 0:
+        apcp = _gfs_find_apcp6(lines, step)
+        if apcp is not None:
+            ranges["apcp"] = apcp
+
+    def grab_range(url: str, br: tuple[int, int | None]) -> np.ndarray | None:
+        s_b, e_b = br
+        hdr = {"Range": f"bytes={s_b}-{e_b}" if e_b is not None else f"bytes={s_b}-"}
+        try:
+            return decode(fetch(url, hdr, timeout=45, retries=2))
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=6) as subpool:
+        futs = {k: subpool.submit(grab_range, grib_url, br) for k, br in ranges.items()}
+
+        # Also grab DUVB & CDUVB from pgrb2b.0p25 for hourly cloud-adjusted UV.
+        b_futs: dict[str, object] = {}
+        if step > 0:
+            idx_b_url = gfs_idx_url(run, step, "pgrb2b.0p25")
+            grib_b_url = idx_b_url[:-4]
+            try:
+                lines_b = fetch(idx_b_url, timeout=20, retries=2).decode("utf-8", errors="replace").splitlines()
+                uv_ranges = _gfs_byte_ranges(
+                    lines_b,
+                    {"duvb": ("DUVB", "surface", None), "cduvb": ("CDUVB", "surface", None)},
+                )
+                for k, br in uv_ranges.items():
+                    b_futs[k] = subpool.submit(grab_range, grib_b_url, br)
+            except Exception:
+                pass
+
+        for k, fut in futs.items():
+            val = fut.result()
+            if val is not None:
+                out[k] = val
+        for k, fut in b_futs.items():
+            val = fut.result()  # type: ignore[attr-defined]
+            if val is not None:
+                out[k] = val
+    return out
+
+
+# ---------------------------------------------------------------- DWD ICON-EU (7 km Europe/Med/Jordan nest)
+
+def icon_eu_find_run(now: dt.datetime) -> dt.datetime | None:
+    """Newest complete 00/06/12/18 UTC DWD ICON-EU run (0..120h, covers Jordan & East Med at 7 km)."""
+    start = now.replace(minute=0, second=0, microsecond=0)
+    start -= dt.timedelta(hours=start.hour % 6)
+    for back in range(0, 8):
+        run = start - dt.timedelta(hours=6 * back)
+        run_tag = urllib.parse.quote(run.strftime("%Y-%m-%dT%H:00"), safe="")
+        try:
+            fetch(f"{DWD_ICON_EU_BASE}/T_2M/r/{run_tag}/s/PT120H00M.grib2", {"Range": "bytes=0-127"}, timeout=15, retries=1)
+            fetch(f"{DWD_ICON_EU_BASE}/T_2M/r/{run_tag}/s/PT000H00M.grib2", {"Range": "bytes=0-127"}, timeout=15, retries=1)
+            return run
+        except Exception:
+            continue
+    return None
+
+
+def resample_regional_into_global(
+    reg: np.ndarray,
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    fallback: np.ndarray,
+    feather_deg: float = 2.0,
+) -> np.ndarray:
+    """Resample north→south regional grid (e.g. ICON-EU) into 721×1440 global grid with smooth 2° edge blend."""
+    out = fallback.astype(np.float32, copy=True)
+    nj_r, ni_r = reg.shape
+    lats_g = 90.0 - 0.25 * np.arange(721, dtype=np.float32)
+    lons_g = -180.0 + 0.25 * np.arange(1440, dtype=np.float32)
+
+    row_idx = np.nonzero((lats_g >= lat_min) & (lats_g <= lat_max))[0]
+    col_idx = np.nonzero((lons_g >= lon_min) & (lons_g <= lon_max))[0]
+    if len(row_idx) == 0 or len(col_idx) == 0:
+        return out
+
+    sub_lats = lats_g[row_idx]
+    sub_lons = lons_g[col_idx]
+    dlat_r = (lat_max - lat_min) / max(1, nj_r - 1)
+    dlon_r = (lon_max - lon_min) / max(1, ni_r - 1)
+
+    fi = np.clip((lat_max - sub_lats) / dlat_r, 0.0, nj_r - 1.0)
+    i0 = np.clip(np.floor(fi).astype(np.int32), 0, nj_r - 2)
+    di = (fi - i0)[:, None]
+    fj = np.clip((sub_lons - lon_min) / dlon_r, 0.0, ni_r - 1.0)
+    j0 = np.clip(np.floor(fj).astype(np.int32), 0, ni_r - 2)
+    dj = (fj - j0)[None, :]
+
+    sampled = (
+        reg[i0][:, j0] * (1.0 - dj) * (1.0 - di)
+        + reg[i0][:, j0 + 1] * dj * (1.0 - di)
+        + reg[i0 + 1][:, j0] * (1.0 - dj) * di
+        + reg[i0 + 1][:, j0 + 1] * dj * di
+    )
+
+    edge_lat = np.minimum(sub_lats - lat_min, lat_max - sub_lats)[:, None]
+    edge_lon = np.minimum(sub_lons - lon_min, lon_max - sub_lons)[None, :]
+    w = np.clip(np.minimum(edge_lat, edge_lon) / feather_deg, 0.0, 1.0).astype(np.float32)
+    valid = np.isfinite(sampled)
+    w = np.where(valid, w, 0.0)
+    clean_s = np.where(valid, sampled, 0.0)
+
+    target = out[np.ix_(row_idx, col_idx)]
+    out[np.ix_(row_idx, col_idx)] = clean_s * w + target * (1.0 - w)
+    return out
+
+
+def icon_eu_build_grid_map(run: dt.datetime) -> dict | None:
+    """
+    Download DWD ICON-EU cell coordinates (CLAT/CLON) once per run and build a fast
+    cell→0.25° (721×1440) global lookup table with a smooth 2° (8-pixel) feathered border.
+    """
+    run_tag = urllib.parse.quote(run.strftime("%Y-%m-%dT%H:00"), safe="")
+    try:
+        raw_lat = fetch(f"{DWD_ICON_EU_BASE}/CLAT/r/{run_tag}/s/PT000H00M.grib2", timeout=30, retries=2)
+        raw_lon = fetch(f"{DWD_ICON_EU_BASE}/CLON/r/{run_tag}/s/PT000H00M.grib2", timeout=30, retries=2)
+        clat = decode_1d_grib(raw_lat)
+        clon = decode_1d_grib(raw_lon)
+    except Exception as exc:
+        print(f"warning: ICON-EU CLAT/CLON failed: {exc}", file=sys.stderr)
+        return None
+    if clat.size == 0 or clat.size != clon.size:
+        return None
+    # Guard radians vs degrees.
+    if float(np.nanmax(np.abs(clat))) <= 2.0:
+        clat = np.degrees(clat).astype(np.float32)
+        clon = np.degrees(clon).astype(np.float32)
+    valid = np.isfinite(clat) & np.isfinite(clon) & (clat >= -90.0) & (clat <= 90.0)
+    rows = np.clip(np.rint((90.0 - clat) * 4.0).astype(np.int32), 0, 720)
+    cols = (np.rint(((clon + 180.0) % 360.0) * 4.0).astype(np.int32)) % 1440
+    flat_idx = rows * 1440 + cols
+
+    counts = np.bincount(flat_idx[valid], minlength=721 * 1440).reshape(721, 1440)
+    inside = counts > 0
+    # Pure-NumPy 8-pixel (~2°) inward distance feather for seamless blending into global grids.
+    d = np.where(inside, 8.0, 0.0).astype(np.float32)
+    for _ in range(8):
+        up = np.pad(d[:-1, :], ((1, 0), (0, 0)), constant_values=0.0)
+        dn = np.pad(d[1:, :], ((0, 1), (0, 0)), constant_values=0.0)
+        lt = np.roll(d, 1, axis=1)
+        rt = np.roll(d, -1, axis=1)
+        d = np.where(inside, np.minimum(d, np.minimum(np.minimum(up, dn), np.minimum(lt, rt)) + 1.0), 0.0)
+    weight = np.clip(d / 8.0, 0.0, 1.0).astype(np.float32)
+    v_lon = clon[valid]
+    v_lat = clat[valid]
+    bounds = [
+        round(float(np.min(v_lon)), 2),
+        round(float(np.min(v_lat)), 2),
+        round(float(np.max(v_lon)), 2),
+        round(float(np.max(v_lat)), 2),
+    ]
+    print(f"ICON-EU grid map ready: {int(valid.sum())} cells -> {int(inside.sum())} 0.25° pixels bounds={bounds}")
+    return {"valid": valid, "flat_idx": flat_idx, "weight": weight, "size": clat.size, "bounds": bounds}
+
+
+def project_icon_eu_to_global(grid_map: dict, vals: np.ndarray, fallback: np.ndarray) -> np.ndarray:
+    """Area-average 1D ICON-EU (~7 km) cell values onto the 721×1440 global grid with 2° feather."""
+    if vals.size != grid_map["size"]:
+        return fallback.astype(np.float32, copy=True)
+    valid = grid_map["valid"] & np.isfinite(vals)
+    idx = grid_map["flat_idx"][valid]
+    w_vals = vals[valid].astype(np.float64)
+    sums = np.bincount(idx, weights=w_vals, minlength=721 * 1440).reshape(721, 1440)
+    cnts = np.bincount(idx, minlength=721 * 1440).reshape(721, 1440)
+    has = cnts > 0
+    mean_g = np.where(has, sums / np.maximum(cnts, 1), 0.0).astype(np.float32)
+    w = np.where(has, grid_map["weight"], 0.0).astype(np.float32)
+    return (mean_g * w + fallback.astype(np.float32) * (1.0 - w)).astype(np.float32)
+
+
+def icon_eu_fetch_step(run: dt.datetime, step: int) -> dict[str, np.ndarray]:
+    """Fetch DWD ICON-EU 0.0625° (~7 km) icosahedral surface parameters for `step` (0..120h)."""
+    if step < 0 or step > 120:
+        return {}
+    if step > 78 and step % 3 != 0:
+        return {}
+    run_tag = urllib.parse.quote(run.strftime("%Y-%m-%dT%H:00"), safe="")
+    step_file = f"PT{step:03d}H00M.grib2"
+    params = ["T_2M", "RELHUM_2M", "CLCT", "TOT_PREC", "U_10M", "V_10M", "PMSL"]
+
+    def grab(p: str) -> np.ndarray | None:
+        url = f"{DWD_ICON_EU_BASE}/{p}/r/{run_tag}/s/{step_file}"
+        try:
+            raw = fetch(url, timeout=30, retries=2)
+            return decode_1d_grib(raw)
+        except Exception:
+            return None
+
+    out: dict[str, np.ndarray] = {}
+    with ThreadPoolExecutor(max_workers=4) as subpool:
+        futs = {p: subpool.submit(grab, p) for p in params}
+        for p, fut in futs.items():
+            res = fut.result()
+            if res is not None:
+                out[p] = res
+    return out
+
+
+# ---------------------------------------------------------------- GEFS global dust & aerosols (0.25°)
 
 def gefs_idx_url(run: dt.datetime, step: int) -> str:
     day = run.strftime("%Y%m%d")
@@ -990,16 +1392,15 @@ def gefs_idx_url(run: dt.datetime, step: int) -> str:
 
 
 def gefs_find_run(now: dt.datetime) -> dt.datetime | None:
-    """Newest NOAA GEFS-Aerosols run (00/06/12/18 UTC) with f000 and f072 dust fields."""
     start = now.replace(minute=0, second=0, microsecond=0)
     start -= dt.timedelta(hours=start.hour % 6)
     for back in range(0, 8):
         run = start - dt.timedelta(hours=6 * back)
         try:
-            fetch(gefs_idx_url(run, 72), timeout=20)
-            fetch(gefs_idx_url(run, 0), timeout=20)
+            fetch(gefs_idx_url(run, 72), timeout=20, retries=2)
+            fetch(gefs_idx_url(run, 0), timeout=20, retries=2)
             return run
-        except (FetchError, urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+        except Exception:
             continue
     return None
 
@@ -1024,16 +1425,15 @@ def _gefs_find_range(lines: list[str], aerosol_key: str) -> tuple[int, int | Non
     return None
 
 
-def gefs_fetch_aerosols_step(
-    run: dt.datetime, step: int
-) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Fetch 550 nm Dust dry & Total aerosol AOTK (0.25° global 1440×721) via HTTP Range."""
+def gefs_fetch_aerosols_step(run: dt.datetime, step: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+    if step > 120:
+        return None, None
     idx_u = gefs_idx_url(run, step)
     try:
-        lines = fetch(idx_u, timeout=30).decode("utf-8", errors="replace").splitlines()
-    except (FetchError, urllib.error.HTTPError, urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError):
+        lines = fetch(idx_u, timeout=25, retries=2).decode("utf-8", errors="replace").splitlines()
+    except Exception:
         return None, None
-    grib_u = idx_u[:-4]  # strip .idx
+    grib_u = idx_u[:-4]
 
     def grab(aerosol_key: str) -> np.ndarray | None:
         br = _gefs_find_range(lines, aerosol_key)
@@ -1042,19 +1442,17 @@ def gefs_fetch_aerosols_step(
         start_byte, end_byte = br
         range_hdr = f"bytes={start_byte}-{end_byte}" if end_byte is not None else f"bytes={start_byte}-"
         try:
-            grib = fetch(grib_u, {"Range": range_hdr}, timeout=60)
+            grib = fetch(grib_u, {"Range": range_hdr}, timeout=45, retries=2)
             return np.maximum(0.0, np.nan_to_num(decode(grib), nan=0.0))
-        except Exception as exc:
-            print(f"warning: GEFS {aerosol_key} step f{step:03d} failed: {exc}", file=sys.stderr)
+        except Exception:
             return None
 
     return grab("Dust dry"), grab("Total aerosol")
 
 
-# ---------------------------------------------------------------- DWD WCS global UV (0.25°, daily)
+# ---------------------------------------------------------------- Hourly cloud-adjusted global UV
 
 def _decode_tiled_f64_tiff(raw: bytes) -> np.ndarray:
-    """Pure-Python fallback for uncompressed tiled float64 GeoTIFFs from DWD WCS."""
     be = raw[:2] == b"MM"
     endian = ">" if be else "<"
     u16 = lambda o: struct.unpack_from(f"{endian}H", raw, o)[0]
@@ -1101,7 +1499,6 @@ def decode_uv_geotiff(raw: bytes) -> np.ndarray:
 
 
 def resample_uv_to_ecmwf(src: np.ndarray) -> np.ndarray:
-    """Align DWD UVI_Global_CL (720×1440, origin 89.875°N, -180.125°E) onto 721×1440 (+90..-90, -180..+179.75)."""
     clean = np.where(np.isfinite(src) & (src > 0.0), src, 0.0).astype(np.float32)
     nj, ni = clean.shape
     if nj == 721 and ni == 1440:
@@ -1121,11 +1518,10 @@ def resample_uv_to_ecmwf(src: np.ndarray) -> np.ndarray:
 
 
 def fetch_dwd_uv_days() -> dict[str, np.ndarray]:
-    """Fetch all complete daily global UV coverages from DWD WCS (YYYY-MM-DD -> 721×1440 float32)."""
     days: dict[str, np.ndarray] = {}
     try:
         desc_url = f"{DWD_WCS}?service=WCS&version=2.0.1&request=DescribeCoverage&coverageId=dwd__UVI_Global_CL"
-        xml = fetch(desc_url, timeout=45).decode("utf-8", errors="replace")
+        xml = fetch(desc_url, timeout=45, retries=2).decode("utf-8", errors="replace")
         td_match = re.search(r"<wcsgs:TimeDomain[^>]*>(.*?)</wcsgs:TimeDomain>", xml, re.S)
         block = td_match.group(1) if td_match else xml
         begin_m = re.search(r"<gml:beginPosition>([^<]+)</gml:beginPosition>", block)
@@ -1149,15 +1545,12 @@ def fetch_dwd_uv_days() -> dict[str, np.ndarray]:
                 f"&subset=time(%22{urllib.parse.quote(iso_t)}%22)"
             )
             try:
-                raw = fetch(cov_url, timeout=90)
+                raw = fetch(cov_url, timeout=60, retries=2)
                 arr = decode_uv_geotiff(raw)
-                # Skip partially ingested future days (normal polar night is < 25% of globe).
                 valid_frac = float(np.mean(np.isfinite(arr) & (arr >= 0.0)))
                 if valid_frac < 0.65:
-                    print(f"skipping incomplete DWD UV day {day_str} (valid={valid_frac:.2f})")
                     continue
                 days[day_str] = resample_uv_to_ecmwf(arr)
-                print(f"DWD UV {day_str}: max={float(days[day_str].max()):.2f} valid={valid_frac:.2f}")
             except Exception as exc:
                 print(f"warning: DWD UV {day_str} failed: {exc}", file=sys.stderr)
     except Exception as exc:
@@ -1165,16 +1558,187 @@ def fetch_dwd_uv_days() -> dict[str, np.ndarray]:
     return days
 
 
-# ---------------------------------------------------------------- pre-composited 5-satellite global mosaic
+_GLOBAL_LATS = 90.0 - 0.25 * np.arange(721, dtype=np.float32)
+_GLOBAL_LONS = -180.0 + 0.25 * np.arange(1440, dtype=np.float32)
+_SIN_GLAT = np.sin(np.radians(_GLOBAL_LATS)).astype(np.float32)
+_COS_GLAT = np.cos(np.radians(_GLOBAL_LATS)).astype(np.float32)
+
+
+def compute_hourly_uv(
+    valid_dt: dt.datetime,
+    tcc_pct: np.ndarray,
+    uv_clear_noon: np.ndarray | None,
+    gfs_duvb: np.ndarray | None,
+    gfs_cduvb: np.ndarray | None,
+) -> np.ndarray:
+    """
+    Instantaneous cloud-adjusted UV Index at `valid_dt` on the 721×1440 global grid:
+      - Strictly 0.0 everywhere the sun is at or below the horizon (nighttime!).
+      - Follows CIE solar-elevation power curve (sin_elev / sin_noon)^1.25 through the day.
+      - Attenuated by GFS DUVB/CDUVB cloud ratio when available, else ECMWF cloud cover.
+      - Works across the entire 10-day forecast horizon without clamping at +72h.
+    """
+    doy = (valid_dt - dt.datetime(valid_dt.year, 1, 1, tzinfo=dt.timezone.utc)).total_seconds() / 86400.0 + 1.0
+    decl_deg = -23.44 * math.cos(2.0 * math.pi * (doy + 10.0) / 365.0)
+    decl = math.radians(decl_deg)
+    hour_rad = np.radians((valid_dt.hour + valid_dt.minute / 60.0 - 12.0) * 15.0 + _GLOBAL_LONS)
+    sin_elev = _SIN_GLAT[:, None] * math.sin(decl) + _COS_GLAT[:, None] * math.cos(decl) * np.cos(hour_rad)[None, :]
+    day_mask = sin_elev > 0.0
+
+    # Cloud attenuation factor (0.15 .. 1.0).
+    tcc_frac = np.clip(np.nan_to_num(tcc_pct, nan=0.0) / 100.0, 0.0, 1.0)
+    tcc_att = (1.0 - 0.70 * np.power(tcc_frac, 2.5)).astype(np.float32)
+    if gfs_duvb is not None and gfs_cduvb is not None and gfs_duvb.shape == (721, 1440):
+        ratio = np.clip(gfs_duvb / np.maximum(gfs_cduvb, 0.05), 0.15, 1.0).astype(np.float32)
+        cloud_factor = np.where(gfs_cduvb > 0.08, ratio, tcc_att)
+    else:
+        cloud_factor = tcc_att
+
+    if uv_clear_noon is not None and uv_clear_noon.shape == (721, 1440):
+        sin_noon = np.maximum(0.05, np.cos(np.radians(_GLOBAL_LATS - decl_deg)))[:, None].astype(np.float32)
+        diurnal = np.power(np.clip(sin_elev / sin_noon, 0.0, 1.0), 1.25).astype(np.float32)
+        uv = uv_clear_noon * diurnal * cloud_factor
+    elif gfs_duvb is not None and gfs_duvb.shape == (721, 1440):
+        # Fallback directly from GFS UV-B downward flux (W/m² → UV index).
+        uv = np.maximum(0.0, gfs_duvb) * 4.5
+    else:
+        # Astronomical clear-sky fallback × cloud attenuation.
+        uv = 13.0 * np.power(np.maximum(0.0, sin_elev), 1.35) * cloud_factor
+
+    return np.where(day_mask, np.clip(uv, 0.0, UV_MAX), 0.0).astype(np.float32)
+
+
+# ---------------------------------------------------------------- Static radar coverage GeoJSON
+
+def build_radar_coverage_geojson(out_dir: str) -> str | None:
+    """
+    Build a compact GeoJSON FeatureCollection of active global weather radar coverage discs
+    from RainViewer's open-source weather-radar-database (0 visitor API requests).
+    """
+    try:
+        raw = fetch(RADAR_DB_URL, timeout=30, retries=2)
+        stations = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        print(f"warning: radar DB fetch failed: {exc}", file=sys.stderr)
+        return None
+
+    features = []
+    n_pts = 18
+    angles = [2.0 * math.pi * k / n_pts for k in range(n_pts)]
+    for st in stations:
+        if st.get("status") != 1:
+            continue
+        lat = st.get("latitude")
+        lon = st.get("longitude")
+        rng_km = st.get("max_range") or 220
+        if not (isinstance(lat, (int, float)) and isinstance(lon, (int, float))):
+            continue
+        if abs(lat) > 78:
+            continue
+        r_km = max(80.0, min(320.0, float(rng_km)))
+        dlat = r_km / 111.32
+        cos_lat = max(0.2, math.cos(math.radians(lat)))
+        dlon = r_km / (111.32 * cos_lat)
+        # Skip circles crossing antimeridian cleanly by clamping longitude.
+        ring = []
+        for ang in angles:
+            p_lat = max(-84.0, min(84.0, lat + dlat * math.sin(ang)))
+            p_lon = max(-179.9, min(179.9, lon + dlon * math.cos(ang)))
+            ring.append([round(p_lon, 2), round(p_lat, 2)])
+        ring.append(ring[0])
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": {"r": int(round(r_km))},
+        })
+
+    name = "radar_coverage.json"
+    out_path = os.path.join(out_dir, name)
+    with open(out_path, "w") as handle:
+        json.dump({"type": "FeatureCollection", "features": features}, handle, separators=(",", ":"))
+    print(f"radar_coverage: {len(features)} active radars ({os.path.getsize(out_path) // 1024}KB)")
+    return name
+
+
+def build_radar_coverage_mask(out_dir: str) -> str | None:
+    """
+    Build a pixel-exact global Web Mercator radar coverage mask PNG (`2048×2048`) directly from
+    RainViewer's free `v2/coverage` zoom-3 tiles (64 tiles fetched once in CI = 0 visitor API calls).
+      - Inside radar coverage (`alpha < 128`): 100% transparent (clear = no rain).
+      - Coverage perimeter (2 px edge): bright cyan `#38bdf8`.
+      - Outside radar coverage (`alpha >= 128`): semi-transparent slate-navy + 45° diagonal hatch.
+    """
+    zoom = 3
+    grid_n = 1 << zoom
+    tile_sz = 256
+    dim = grid_n * tile_sz
+    alpha_mask = np.full((dim, dim), 255, dtype=np.uint8)
+    ok_tiles = 0
+
+    def grab(tx: int, ty: int) -> tuple[int, int, np.ndarray | None]:
+        url = f"https://tilecache.rainviewer.com/v2/coverage/0/{tile_sz}/{zoom}/{tx}/{ty}/0/0_0.png"
+        try:
+            raw = fetch(url, timeout=20, retries=2)
+            im = Image.open(io.BytesIO(raw)).convert("RGBA")
+            if im.size != (tile_sz, tile_sz):
+                im = im.resize((tile_sz, tile_sz), Image.Resampling.NEAREST)
+            return tx, ty, np.array(im, dtype=np.uint8)[:, :, 3]
+        except Exception:
+            return tx, ty, None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(grab, tx, ty) for ty in range(grid_n) for tx in range(grid_n)]
+        for fut in futs:
+            tx, ty, a = fut.result()
+            if a is not None:
+                alpha_mask[ty * tile_sz : (ty + 1) * tile_sz, tx * tile_sz : (tx + 1) * tile_sz] = a
+                ok_tiles += 1
+
+    if ok_tiles < 32:
+        print(f"warning: radar coverage mask skipped (only {ok_tiles}/64 tiles loaded)", file=sys.stderr)
+        return None
+
+    uncovered = alpha_mask >= 128
+    covered = ~uncovered
+
+    # Detect 2 px boundary right outside covered regions (pure NumPy shifts, zero scipy needed).
+    near_cov = np.zeros_like(covered)
+    for dy in (-2, -1, 0, 1, 2):
+        for dx in (-2, -1, 0, 1, 2):
+            if dx == 0 and dy == 0:
+                continue
+            shifted = np.roll(covered, shift=dx, axis=1)
+            if dy > 0:
+                shifted_y = np.pad(shifted[:-dy, :], ((dy, 0), (0, 0)), constant_values=False)
+            elif dy < 0:
+                shifted_y = np.pad(shifted[-dy:, :], ((0, -dy), (0, 0)), constant_values=False)
+            else:
+                shifted_y = shifted
+            near_cov |= shifted_y
+    border = uncovered & near_cov
+
+    yy, xx = np.indices((dim, dim), dtype=np.int32)
+    stripe = ((xx + yy) % 10) < 3
+
+    rgba = np.zeros((dim, dim, 4), dtype=np.uint8)
+    # Uncovered base tint (soft translucent slate-blue — never pitch black)
+    rgba[uncovered] = (22, 44, 74, 96)
+    # Bold 45° diagonal hatch stripes over uncovered areas
+    rgba[uncovered & stripe] = (218, 228, 240, 205)
+    # Bright cyan perimeter separating covered from uncovered
+    rgba[border] = (56, 189, 248, 240)
+
+    name = "radar_coverage_mask.png"
+    out_path = os.path.join(out_dir, name)
+    Image.fromarray(rgba, mode="RGBA").save(out_path, optimize=True, compress_level=9)
+    print(f"radar_coverage_mask: {ok_tiles}/64 tiles ({os.path.getsize(out_path) // 1024}KB)")
+    return name
+
+
+# ---------------------------------------------------------------- Pre-composited 5-satellite global mosaic
 
 SAT_ORDER = ["goesWest", "goesEast", "mtg", "iodc", "himawari"]
-SAT_LONS = {
-    "goesWest": -137.2,
-    "goesEast": -75.2,
-    "mtg": 0.0,
-    "iodc": 45.5,
-    "himawari": 140.7,
-}
+SAT_LONS = {"goesWest": -137.2, "goesEast": -75.2, "mtg": 0.0, "iodc": 45.5, "himawari": 140.7}
 SAT_SEAMS = [-106.0, -45.0, 62.0, 92.0, 180.0]
 SAT_FEATHER = 4.0
 SAT_LIMB_FULL = 74.0
@@ -1190,7 +1754,6 @@ def _tile_lat(row: int, n: int) -> float:
 
 
 def _has_cyan_stripe(rgba: np.ndarray) -> bool:
-    """Reject NASA GIBS GOES tiles corrupted with a horizontal cyan processing band."""
     cyan = (
         (rgba[:, :, 3] > 200)
         & (rgba[:, :, 0] < 170)
@@ -1203,7 +1766,7 @@ def _has_cyan_stripe(rgba: np.ndarray) -> bool:
 def _eum_time(workspace: str, layer: str) -> str | None:
     try:
         url = f"https://view.eumetsat.int/geoserver/{workspace}/{layer}/ows?service=WMS&version=1.3.0&request=GetCapabilities"
-        txt = fetch(url, timeout=30).decode("utf-8", errors="replace")
+        txt = fetch(url, timeout=30, retries=2).decode("utf-8", errors="replace")
         m = re.search(r'<Dimension[^>]*name="time"[^>]*default="([^"]+)"', txt)
         return m.group(1) if m else None
     except Exception:
@@ -1211,7 +1774,6 @@ def _eum_time(workspace: str, layer: str) -> str | None:
 
 
 def _eum_canvas(layer: str, time_iso: str, x0_col: int, width_px: int) -> np.ndarray | None:
-    """Fetch one half-globe EUMETSAT WMS slice (1024×2048) and place it on a 2048×2048 canvas."""
     x_min = -EARTH_HALF + (x0_col / SAT_SIZE) * (2.0 * EARTH_HALF)
     x_max = -EARTH_HALF + ((x0_col + width_px) / SAT_SIZE) * (2.0 * EARTH_HALF)
     bbox = f"{x_min:.3f},{-EARTH_HALF:.3f},{x_max:.3f},{EARTH_HALF:.3f}"
@@ -1222,7 +1784,7 @@ def _eum_canvas(layer: str, time_iso: str, x0_col: int, width_px: int) -> np.nda
     )
     for attempt in range(3):
         try:
-            raw = fetch(url, timeout=90)
+            raw = fetch(url, timeout=90, retries=2)
             img = Image.open(io.BytesIO(raw)).convert("RGBA")
             if img.size != (width_px, SAT_SIZE):
                 img = img.resize((width_px, SAT_SIZE), Image.Resampling.BILINEAR)
@@ -1242,7 +1804,6 @@ def _gibs_complete_canvas(
     extra_cols: list[int],
     now: dt.datetime,
 ) -> tuple[str | None, np.ndarray | None]:
-    """Find newest NASA GIBS GOES frame whose entire zoom-3 core disc is 100% present & cyan-free."""
     start = (now - dt.timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
     end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     dom_url = (
@@ -1250,7 +1811,7 @@ def _gibs_complete_canvas(
         f"&LAYER={layer}&TILEMATRIXSET=GoogleMapsCompatible_Level7&TIME={start}/{end}"
     )
     try:
-        txt = fetch(dom_url, timeout=30).decode("utf-8", errors="replace")
+        txt = fetch(dom_url, timeout=30, retries=2).decode("utf-8", errors="replace")
         m = re.search(r"<Domain>([^<]+)</Domain>", txt)
         if not m:
             return None, None
@@ -1291,7 +1852,7 @@ def _gibs_complete_canvas(
     def get_tile(time_iso: str, jx: int, jy: int) -> np.ndarray | None:
         url = f"{GIBS_BASE}/{layer}/default/{time_iso[:19]}Z/GoogleMapsCompatible_Level7/3/{jy}/{jx}.png"
         try:
-            raw = fetch(url, timeout=25)
+            raw = fetch(url, timeout=25, retries=2)
             arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
             if arr.shape[:2] != (256, 256):
                 arr = np.asarray(Image.fromarray(arr).resize((256, 256), Image.Resampling.BILINEAR), dtype=np.uint8)
@@ -1312,7 +1873,6 @@ def _gibs_complete_canvas(
                 loaded[coord] = arr
             if not ok:
                 continue
-            # Core 18/18 tiles verified complete & clean; opportunistically fetch limb edge tiles.
             extra_futs = {(jx, jy): subpool.submit(get_tile, cand, jx, jy) for (jx, jy) in extra_tiles}
             canvas = np.zeros((SAT_SIZE, SAT_SIZE, 4), dtype=np.uint8)
             for (jx, jy), arr in loaded.items():
@@ -1327,7 +1887,7 @@ def _gibs_complete_canvas(
 
 def _himawari_canvases() -> tuple[str | None, np.ndarray | None, np.ndarray | None]:
     try:
-        items = json.loads(fetch(f"{JMA_BASE}/targetTimes_fd.json", timeout=30).decode("utf-8"))
+        items = json.loads(fetch(f"{JMA_BASE}/targetTimes_fd.json", timeout=30, retries=2).decode("utf-8"))
         stamp = items[-1]["basetime"]
         iso = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[8:10]}:{stamp[10:12]}:00Z"
     except Exception:
@@ -1347,7 +1907,7 @@ def _himawari_canvases() -> tuple[str | None, np.ndarray | None, np.ndarray | No
     def get_jma(product: str, jx: int, jy: int) -> np.ndarray | None:
         url = f"{JMA_BASE}/{stamp}/fd/{stamp}/{product}/3/{jx}/{jy}.jpg"
         try:
-            raw = fetch(url, timeout=25)
+            raw = fetch(url, timeout=25, retries=2)
             arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
             if arr.shape[:2] != (256, 256):
                 arr = np.asarray(Image.fromarray(arr).resize((256, 256), Image.Resampling.BILINEAR), dtype=np.uint8)
@@ -1385,7 +1945,6 @@ def _solar_params(iso_str: str, lon: np.ndarray) -> tuple[float, np.ndarray]:
 
 
 def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None:
-    """Fetch & composite all 5 live geostationary satellites into verified global WebP mosaics."""
     times: dict[str, str] = {}
     sources: dict[str, dict[str, np.ndarray | None]] = {}
 
@@ -1444,7 +2003,6 @@ def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None
     cos_lat_all = np.cos(np.radians(lat)).astype(np.float32)
     sin_lat_all = np.sin(np.radians(lat)).astype(np.float32)
 
-    # Precompute longitude seam weights & cos(dlon) per satellite.
     col_seam = np.zeros((5, SAT_SIZE), dtype=np.float32)
     col_cos = np.zeros((5, SAT_SIZE), dtype=np.float32)
     for i, key in enumerate(SAT_ORDER):
@@ -1463,9 +2021,7 @@ def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None
     seam_sum = np.sum(col_seam, axis=0)
     col_seam = np.where(seam_sum[None, :] > 0.0, col_seam / np.maximum(seam_sum[None, :], 1e-6), 0.0)
 
-    solar: dict[str, tuple[float, np.ndarray]] = {}
-    for key, t_iso in times.items():
-        solar[key] = _solar_params(t_iso, lon)
+    solar: dict[str, tuple[float, np.ndarray]] = {k: _solar_params(t_iso, lon) for k, t_iso in times.items()}
     cloud_solar = _solar_params(times.get("mtg") or now.strftime("%Y-%m-%dT%H:%M:%SZ"), lon)
 
     pic_out = np.zeros((SAT_SIZE, SAT_SIZE, 4), dtype=np.uint8)
@@ -1602,26 +2158,27 @@ def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None
         mx = np.maximum(np.maximum(cr, cg), cb) / 255.0
         mn = np.minimum(np.minimum(cr, cg), cb) / 255.0
         sat = (mx - mn) / (mx + 1e-6)
-        c_amt = np.where((sat >= 0.35) | (cb < cr - 0.03 * 255.0), 0.0, np.clip((mx - 0.38) / 0.35, 0.0, 1.0))
+        warm_diff = cr - cb
+        sat_w = np.clip((0.28 - sat) / 0.12, 0.0, 1.0)
+        warm_w = np.clip((28.0 - np.maximum(0.0, warm_diff)) / 14.0, 0.0, 1.0)
+        bright = np.clip((mx - 0.34) / 0.38, 0.0, 1.0)
+        c_amt = np.where((sat >= 0.28) | (warm_diff >= 28.0) | (mx <= 0.34), 0.0, bright * sat_w * warm_w)
         cloud_base = c_amt * np.clip((sun + 6.0) / 9.0, 0.0, 1.0)
         blue = np.where((cb - cr > 35.0) & (cb > 130.0), np.clip((cb - 120.0) / 110.0, 0.0, 1.0), 0.0)
         cloud_base = np.where(sun < -3.0, np.maximum(cloud_base, blue * np.clip((-3.0 - sun) / 5.0, 0.0, 1.0)), cloud_base)
         cloud_base = np.where(ir_weight > 0.001, np.maximum(cloud_base, ir_cloud_sum / np.maximum(ir_weight, 1e-6)), cloud_base)
         cloud = cloud_base * np.minimum(1.0, a_acc)
-        show_c = has_a & (cloud >= 0.12)
-        cld_out[y0:y1, :, 0] = np.where(show_c, np.clip(np.rint(200.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 1] = np.where(show_c, np.clip(np.rint(208.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 2] = np.where(show_c, np.clip(np.rint(222.0 - 100.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 3] = np.where(show_c, np.clip(np.rint(60.0 + 170.0 * cloud), 0, 255), 0).astype(np.uint8)
+        show_c = has_a & (cloud >= 0.05)
+        edge_fade = np.clip((cloud - 0.05) / 0.10, 0.0, 1.0)
+        cld_out[y0:y1, :, 0] = np.where(show_c, np.clip(np.rint(212.0 - 122.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 1] = np.where(show_c, np.clip(np.rint(218.0 - 120.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 2] = np.where(show_c, np.clip(np.rint(230.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 3] = np.where(show_c, np.clip(np.rint((92.0 + 150.0 * cloud) * edge_fade), 0, 255), 0).astype(np.uint8)
 
     pic_name = "sat_world.webp"
     cld_name = "sat_clouds_world.webp"
     Image.fromarray(pic_out, mode="RGBA").save(os.path.join(out_dir, pic_name), format="WEBP", quality=84, method=4)
     Image.fromarray(cld_out, mode="RGBA").save(os.path.join(out_dir, cld_name), format="WEBP", quality=84, method=4)
-    print(
-        f"satWorld ({len(times)}/5 sats): {pic_name}={os.path.getsize(os.path.join(out_dir, pic_name)) // 1024}KB "
-        f"{cld_name}={os.path.getsize(os.path.join(out_dir, cld_name)) // 1024}KB times={times}"
-    )
     return {
         "picture": pic_name,
         "clouds": cld_name,
@@ -1630,7 +2187,17 @@ def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None
     }
 
 
-# ---------------------------------------------------------------- main
+# ---------------------------------------------------------------- Main
+
+def _mean_arrays(items: list[np.ndarray | None]) -> np.ndarray | None:
+    valid = [a for a in items if a is not None]
+    if not valid:
+        return None
+    if len(valid) == 1:
+        return valid[0]
+    stack = np.stack(valid, axis=0)
+    return np.nanmean(stack, axis=0).astype(np.float32)
+
 
 def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
@@ -1639,6 +2206,10 @@ def main() -> int:
     out = sys.argv[1]
     previous = None
     previous_dir = None
+    force = "--force" in sys.argv
+    max_step = 270
+    if "--steps-max" in sys.argv:
+        max_step = int(sys.argv[sys.argv.index("--steps-max") + 1])
     if "--previous-manifest" in sys.argv:
         path = sys.argv[sys.argv.index("--previous-manifest") + 1]
         if os.path.exists(path):
@@ -1650,11 +2221,10 @@ def main() -> int:
             previous_dir = pdir
 
     now = dt.datetime.now(dt.timezone.utc)
-    run, stream, steps = newest_complete_run(now)
+    run, stream, steps = newest_complete_run(now, max_step=max_step)
     run_iso = run.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if previous and previous.get("run") == run_iso and previous.get("fieldsVersion") == FIELDS_VERSION:
-        # Even between 6-hourly ECMWF runs, refresh the pre-composited 5-satellite global mosaic
-        # every 3 hours when the previous snapshot directory is available.
+
+    if not force and previous and previous.get("run") == run_iso and previous.get("fieldsVersion") == FIELDS_VERSION:
         prev_sat_ts = (previous.get("satWorld") or {}).get("updatedAt")
         sat_stale = True
         if prev_sat_ts:
@@ -1681,48 +2251,78 @@ def main() -> int:
         return 3
 
     os.makedirs(out, exist_ok=True)
-    cloud_rgb, cloud_alpha = cloud_palette()
-    cape_rgb, cape_alpha = cape_palette()
-    temp_rgb, temp_alpha = palette_from_rgba([hex_rgba(c, 255) for c in TEMP_HEX])
-    rain_rgb, rain_alpha = palette_from_rgba([hex_rgba(c, 255) for c in RAIN_HEX])
-    rh_rgb, rh_alpha = palette_from_rgba([hex_rgba(c, 255) for c in RH_HEX])
-    wind_rgb, wind_alpha = palette_from_rgba(
-        [hex_rgba(c, 90 if idx == 0 else 255) for idx, c in enumerate(WIND_HEX)]
-    )
+    print(f"ECMWF run: {run_iso} ({stream}, {len(steps)} steps up to +{steps[-1]}h)")
 
-    print(f"ECMWF run: {run_iso} ({stream}, {len(steps)} steps)")
+    gfs_run = gfs_find_run(now, max_step=steps[-1])
+    gfs_run_iso = gfs_run.strftime("%Y-%m-%dT%H:%M:%SZ") if gfs_run else None
+    print(f"GFS run: {gfs_run_iso or 'unavailable'}")
+
+    icon_run = icon_eu_find_run(now)
+    icon_run_iso = icon_run.strftime("%Y-%m-%dT%H:%M:%SZ") if icon_run else None
+    print(f"ICON-EU run: {icon_run_iso or 'unavailable'}")
+    icon_grid_map = icon_eu_build_grid_map(icon_run) if icon_run is not None else None
+
     gefs_run = gefs_find_run(now)
     gefs_run_iso = gefs_run.strftime("%Y-%m-%dT%H:%M:%SZ") if gefs_run else None
-    gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
     print(f"GEFS aerosols run: {gefs_run_iso or 'unavailable'}")
+
     uv_days = fetch_dwd_uv_days()
     sorted_uv_days = sorted(uv_days.keys())
+    print(f"DWD UV baseline days: {sorted_uv_days}")
 
-    sampler: MercatorSampler | None = None
+    radar_cov_file = build_radar_coverage_geojson(out)
+    radar_cov_mask = build_radar_coverage_mask(out)
+
+    gefs_cache: dict[int, tuple[np.ndarray | None, np.ndarray | None]] = {}
     tp_history: dict[int, np.ndarray] = {}
+    icon_tp_history: dict[int, np.ndarray] = {}
+    prev_msl_half: dict[str, tuple[int, np.ndarray]] = {}
     frames: list[dict] = []
-    step_centres: list[tuple[int, str, list[dict]]] = []
+    ec_centres: list[tuple[int, str, list[dict]]] = []
+    blend_centres: list[tuple[int, str, list[dict]]] = []
+    gfs_centres: list[tuple[int, str, list[dict]]] = []
+    icon_centres: list[tuple[int, str, list[dict]]] = []
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         for step in steps:
             found = step_index(run, step, stream)
             if not found:
-                raise SystemExit(f"surface index missing for step {step}")
+                raise SystemExit(f"ECMWF index missing for step {step}")
             grib_rel, ranges = found
             valid_dt = run + dt.timedelta(hours=step)
-            futures = {
-                param: pool.submit(fetch_param, grib_rel, brange)
-                for param, brange in ranges.items()
-            }
-            gefs_fut = None
-            gefs_step = None
-            if gefs_run is not None:
-                raw_h = (valid_dt - gefs_run).total_seconds() / 3600.0
-                gefs_step = max(0, min(120, int(round(raw_h / 3.0)) * 3))
-                if gefs_step not in gefs_cache:
-                    gefs_fut = pool.submit(gefs_fetch_aerosols_step, gefs_run, gefs_step)
+            valid = valid_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-            data = {param: fut.result() for param, fut in futures.items()}
+            # Launch ECMWF, GFS, ICON-EU, and GEFS fetches in parallel for this step.
+            ec_futs = {p: pool.submit(fetch_param, grib_rel, br) for p, br in ranges.items()}
+
+            gfs_step = None
+            gfs_fut = None
+            if gfs_run is not None:
+                raw_h = (valid_dt - gfs_run).total_seconds() / 3600.0
+                if 0.0 <= raw_h <= 384.0:
+                    gfs_step = int(round(raw_h / 3.0)) * 3
+                    gfs_fut = pool.submit(gfs_fetch_step, gfs_run, gfs_step)
+
+            icon_step = None
+            icon_fut = None
+            if icon_run is not None and icon_grid_map is not None:
+                raw_ih = (valid_dt - icon_run).total_seconds() / 3600.0
+                if 0.0 <= raw_ih <= 120.0:
+                    icon_step = int(round(raw_ih / 3.0)) * 3
+                    icon_fut = pool.submit(icon_eu_fetch_step, icon_run, icon_step)
+
+            gefs_step = None
+            gefs_fut = None
+            if gefs_run is not None:
+                raw_gh = (valid_dt - gefs_run).total_seconds() / 3600.0
+                if 0.0 <= raw_gh <= 120.0:
+                    gefs_step = int(round(raw_gh / 3.0)) * 3
+                    if gefs_step not in gefs_cache:
+                        gefs_fut = pool.submit(gefs_fetch_aerosols_step, gefs_run, gefs_step)
+
+            ec = {p: fut.result() for p, fut in ec_futs.items()}
+            gfs = gfs_fut.result() if gfs_fut is not None else {}
+            icon_raw = icon_fut.result() if icon_fut is not None else {}
             if gefs_step is not None:
                 if gefs_fut is not None:
                     gefs_cache[gefs_step] = gefs_fut.result()
@@ -1730,224 +2330,372 @@ def main() -> int:
             else:
                 dust_aod, total_aod = None, None
 
-            if "tcc" not in data:
-                raise SystemExit(f"tcc missing for step {step}")
+            if "tcc" not in ec:
+                raise SystemExit(f"ECMWF tcc missing for step {step}")
 
-            if sampler is None:
-                sampler = MercatorSampler(data["tcc"].shape)
-
-            valid = valid_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
             frame: dict = {"step": step, "valid": valid}
 
-            # 1. Total cloud cover (%)
-            tcc = np.nan_to_num(data["tcc"], nan=0.0)
-            if float(tcc.max()) <= 1.0001:
-                tcc = tcc * 100.0
-            tcc_s = np.clip(sampler.sample(tcc), 0.0, 100.0)
-            tcc_idx = np.rint(tcc_s / 100.0 * (CLOUD_LEVELS - 1))
-            tcc_name = f"tcc_{step:03d}.png"
-            save_indexed_png(tcc_idx, os.path.join(out, tcc_name), cloud_rgb, cloud_alpha)
-            frame["file"] = tcc_name
+            # ---------------- ECMWF fields ----------------
+            ec_tcc = np.nan_to_num(ec["tcc"], nan=0.0)
+            if float(ec_tcc.max()) <= 1.0001:
+                ec_tcc = ec_tcc * 100.0
+            ec_t2m = (ec["2t"] - 273.15) if "2t" in ec else None
+            ec_rh = None
+            if ec_t2m is not None and "2d" in ec:
+                td_c = ec["2d"] - 273.15
+                ec_rh = np.clip(
+                    100.0 * np.exp((17.625 * td_c) / (243.04 + td_c) - (17.625 * ec_t2m) / (243.04 + ec_t2m)),
+                    0.0,
+                    100.0,
+                ).astype(np.float32)
 
-            t2m_c: np.ndarray | None = None
-            rh_raw: np.ndarray | None = None
-            rain_6h: np.ndarray | None = None
-            speed_kn: np.ndarray | None = None
-            cape_raw: np.ndarray | None = None
-
-            # 2. 2m temperature (°C)
-            if "2t" in data:
-                t2m_c = data["2t"] - 273.15
-                t2m_s = sampler.sample(t2m_c)
-                t2m_name = f"t2m_{step:03d}.png"
-                save_discrete_png(t2m_s, TEMP_THRESHOLDS, os.path.join(out, t2m_name), temp_rgb, temp_alpha)
-                frame["t2m"] = t2m_name
-
-                # 3. 2m relative humidity (%) via Magnus formula
-                if "2d" in data:
-                    td_c = data["2d"] - 273.15
-                    rh_raw = np.clip(
-                        100.0 * np.exp(
-                            (17.625 * td_c) / (243.04 + td_c) - (17.625 * t2m_c) / (243.04 + t2m_c)
-                        ),
-                        0.0,
-                        100.0,
-                    )
-                    rh_s = np.clip(sampler.sample(rh_raw), 0.0, 100.0)
-                    rh_name = f"rh_{step:03d}.png"
-                    save_discrete_png(rh_s, RH_THRESHOLDS, os.path.join(out, rh_name), rh_rgb, rh_alpha)
-                    frame["rh"] = rh_name
-
-            # 4. 6-hour rain total (mm)
-            if "tp" in data:
-                tp_mm = np.maximum(0.0, data["tp"] * 1000.0)
+            ec_rain6 = None
+            if "tp" in ec:
+                tp_mm = np.maximum(0.0, ec["tp"] * 1000.0)
                 tp_history[step] = tp_mm
                 if step >= 6 and (step - 6) in tp_history:
-                    rain_6h = np.maximum(0.0, tp_mm - tp_history[step - 6])
+                    ec_rain6 = np.maximum(0.0, tp_mm - tp_history[step - 6])
                 else:
-                    rain_6h = tp_mm
-                rain_s = np.maximum(0.0, sampler.sample(rain_6h))
-                rain_name = f"rain_{step:03d}.png"
-                save_discrete_png(rain_s, RAIN_THRESHOLDS, os.path.join(out, rain_name), rain_rgb, rain_alpha)
-                frame["rain"] = rain_name
-                # Drop older tp steps no longer needed to keep memory low.
-                old_key = step - 9
-                tp_history.pop(old_key, None)
+                    ec_rain6 = tp_mm
+                for old_k in list(tp_history.keys()):
+                    if old_k < step - 9:
+                        tp_history.pop(old_k, None)
 
-            # 5. 10m wind speed (knots) + global arrows
-            if "10u" in data and "10v" in data:
-                u10 = data["10u"]
-                v10 = data["10v"]
-                speed_kn = np.hypot(u10, v10) * 1.943844
-                wind_s = np.maximum(0.0, sampler.sample(speed_kn))
-                wind_name = f"wind_{step:03d}.png"
-                save_discrete_png(wind_s, WIND_THRESHOLDS, os.path.join(out, wind_name), wind_rgb, wind_alpha)
-                frame["wind"] = wind_name
+            ec_u10 = ec.get("10u")
+            ec_v10 = ec.get("10v")
+            ec_wind = (np.hypot(ec_u10, ec_v10) * 1.943844).astype(np.float32) if (ec_u10 is not None and ec_v10 is not None) else None
+            ec_cape = np.maximum(0.0, np.nan_to_num(ec["mucape"], nan=0.0)) if "mucape" in ec else None
+            ec_gust = (np.maximum(0.0, np.nan_to_num(ec["10fg"], nan=0.0)) * 1.943844).astype(np.float32) if "10fg" in ec else None
+            ec_t850 = (ec["t850"] - 273.15).astype(np.float32) if "t850" in ec else None
+            ec_gh500 = ec.get("gh500")
+            if ec_gh500 is not None and float(np.nanmax(ec_gh500)) > 20000.0:
+                ec_gh500 = (ec_gh500 / 9.80665).astype(np.float32)
+            ec_u250 = ec.get("u250")
+            ec_v250 = ec.get("v250")
+            ec_jet250 = (np.hypot(ec_u250, ec_v250) * 1.943844).astype(np.float32) if (ec_u250 is not None and ec_v250 is not None) else None
+            ec_ptype = encode_ecmwf_ptype(ec["ptype"], ec_rain6) if "ptype" in ec else None
 
-                vec_name = f"wind_vec_{step:03d}.json"
-                vectors = build_wind_vectors(u10, v10)
-                with open(os.path.join(out, vec_name), "w") as vh:
-                    json.dump(vectors, vh, separators=(",", ":"))
-                frame["windVec"] = vec_name
+            # ---------------- GFS fields ----------------
+            gfs_t2m = (gfs["t2m"] - 273.15).astype(np.float32) if "t2m" in gfs else None
+            gfs_rh = np.clip(gfs["rh"], 0.0, 100.0).astype(np.float32) if "rh" in gfs else None
+            gfs_tcc = np.clip(gfs["tcc"], 0.0, 100.0).astype(np.float32) if "tcc" in gfs else None
+            gfs_rain6 = np.maximum(0.0, gfs["apcp"]).astype(np.float32) if "apcp" in gfs else None
+            gfs_u10 = gfs.get("u10")
+            gfs_v10 = gfs.get("v10")
+            gfs_wind = (np.hypot(gfs_u10, gfs_v10) * 1.943844).astype(np.float32) if (gfs_u10 is not None and gfs_v10 is not None) else None
+            gfs_cape = np.maximum(0.0, np.nan_to_num(gfs["cape"], nan=0.0)) if "cape" in gfs else None
+            gfs_gust = (np.maximum(0.0, np.nan_to_num(gfs["gust"], nan=0.0)) * 1.943844).astype(np.float32) if "gust" in gfs else None
+            gfs_vis = gfs.get("vis")
+            gfs_t850 = (gfs["t850"] - 273.15).astype(np.float32) if "t850" in gfs else None
+            gfs_gh500 = gfs.get("gh500")
+            gfs_u250 = gfs.get("u250")
+            gfs_v250 = gfs.get("v250")
+            gfs_jet250 = (np.hypot(gfs_u250, gfs_v250) * 1.943844).astype(np.float32) if (gfs_u250 is not None and gfs_v250 is not None) else None
+            gfs_ptype = encode_gfs_ptype(gfs.get("crain"), gfs.get("csnow"), gfs.get("cicep"), gfs.get("cfrzr"), gfs_rain6)
 
-            # 6. Thunderstorm potential (MUCAPE, J/kg)
-            if "mucape" in data:
-                cape_raw = np.maximum(0.0, np.nan_to_num(data["mucape"], nan=0.0))
-                cape_s = np.maximum(0.0, np.nan_to_num(sampler.sample(cape_raw), nan=0.0))
-                cape_idx = np.zeros_like(cape_s, dtype=np.uint8)
-                mask = cape_s >= 250.0
-                if np.any(mask):
-                    scaled = np.clip((cape_s[mask] - 250.0) / (3000.0 - 250.0), 0.0, 1.0)
-                    cape_idx[mask] = (1 + np.rint(scaled * (CAPE_LEVELS - 2))).astype(np.uint8)
-                cape_name = f"cape_{step:03d}.png"
-                save_indexed_png(cape_idx, os.path.join(out, cape_name), cape_rgb, cape_alpha)
-                frame["cape"] = cape_name
+            # ---------------- ICON-EU (7 km nest over Jordan/East Med/Europe) ----------------
+            icon_t2m = icon_rh = icon_tcc = icon_rain6 = icon_wind = icon_msl = None
+            base_t2m = _mean_arrays([ec_t2m, gfs_t2m])
+            base_rh = _mean_arrays([ec_rh, gfs_rh])
+            base_tcc = _mean_arrays([ec_tcc, gfs_tcc])
+            base_rain = _mean_arrays([ec_rain6, gfs_rain6])
+            base_wind = _mean_arrays([ec_wind, gfs_wind])
+            base_msl = _mean_arrays([ec.get("msl"), gfs.get("msl")])
 
-            # 7. Global mean sea-level pressure (4 hPa isobars + L/H centres)
-            if "msl" in data and "10u" in data and "10v" in data:
-                msl_obj = build_global_pressure(data["msl"], data["10u"], data["10v"])
+            if icon_raw and icon_grid_map is not None:
+                if "T_2M" in icon_raw and base_t2m is not None:
+                    icon_t2m = project_icon_eu_to_global(icon_grid_map, icon_raw["T_2M"] - 273.15, base_t2m)
+                if "RELHUM_2M" in icon_raw and base_rh is not None:
+                    icon_rh = project_icon_eu_to_global(icon_grid_map, np.clip(icon_raw["RELHUM_2M"], 0.0, 100.0), base_rh)
+                if "CLCT" in icon_raw and base_tcc is not None:
+                    icon_tcc = project_icon_eu_to_global(icon_grid_map, np.clip(icon_raw["CLCT"], 0.0, 100.0), base_tcc)
+                if "TOT_PREC" in icon_raw and base_rain is not None and icon_step is not None:
+                    arr = np.maximum(0.0, icon_raw["TOT_PREC"])
+                    icon_tp_history[icon_step] = arr
+                    if icon_step >= 6 and (icon_step - 6) in icon_tp_history:
+                        r6 = np.maximum(0.0, arr - icon_tp_history[icon_step - 6])
+                    else:
+                        r6 = arr
+                    icon_rain6 = project_icon_eu_to_global(icon_grid_map, r6, base_rain)
+                    for old_k in list(icon_tp_history.keys()):
+                        if old_k < icon_step - 9:
+                            icon_tp_history.pop(old_k, None)
+                if "U_10M" in icon_raw and "V_10M" in icon_raw and base_wind is not None:
+                    spd_i = (np.hypot(icon_raw["U_10M"], icon_raw["V_10M"]) * 1.943844).astype(np.float32)
+                    icon_wind = project_icon_eu_to_global(icon_grid_map, spd_i, base_wind)
+                if "PMSL" in icon_raw and base_msl is not None:
+                    icon_msl = project_icon_eu_to_global(icon_grid_map, icon_raw["PMSL"], base_msl)
+
+            # ---------------- True Multi-Model Blend (Consensus Mean!) ----------------
+            blend_t2m = _mean_arrays([ec_t2m, gfs_t2m, icon_t2m])
+            blend_rh = _mean_arrays([ec_rh, gfs_rh, icon_rh])
+            blend_tcc = _mean_arrays([ec_tcc, gfs_tcc, icon_tcc])
+            blend_rain6 = _mean_arrays([ec_rain6, gfs_rain6, icon_rain6])
+            blend_wind = _mean_arrays([ec_wind, gfs_wind, icon_wind])
+            blend_cape = _mean_arrays([ec_cape, gfs_cape])
+            blend_msl = _mean_arrays([ec.get("msl"), gfs.get("msl"), icon_msl])
+            blend_u10 = _mean_arrays([ec_u10, gfs_u10])
+            blend_v10 = _mean_arrays([ec_v10, gfs_v10])
+            blend_u850 = _mean_arrays([ec.get("u850"), gfs.get("u850")])
+            blend_v850 = _mean_arrays([ec.get("v850"), gfs.get("v850")])
+            blend_t850 = _mean_arrays([ec_t850, gfs_t850])
+            blend_gh500 = _mean_arrays([ec_gh500, gfs_gh500])
+            blend_jet250 = _mean_arrays([ec_jet250, gfs_jet250])
+            blend_gust = _mean_arrays([ec_gust, gfs_gust])
+
+            # ---------------- Save ECMWF full-res raw RGB grids (A, B, C, D, E) ----------------
+            ga, gb = write_ab_grids(out, "grid_", step, ec_t2m, ec_rh, ec_tcc, ec_rain6, ec_wind, ec_cape, half_res=False)
+            frame["gridA"] = ga
+            frame["gridB"] = gb
+
+            # Grid C: R = GEFS Dust AOD, G = Hourly Cloud-Adjusted UV (0 at night!), B = GEFS Total Aerosol AOD
+            uv_clear_noon: np.ndarray | None = None
+            if sorted_uv_days:
+                t_day = valid_dt.strftime("%Y-%m-%d")
+                uv_key = t_day if t_day in uv_days else (sorted_uv_days[0] if t_day < sorted_uv_days[0] else sorted_uv_days[-1])
+                uv_clear_noon = uv_days[uv_key]
+            uv_hourly = compute_hourly_uv(valid_dt, ec_tcc, uv_clear_noon, gfs.get("duvb"), gfs.get("cduvb"))
+            zeros_full = np.zeros(ec_tcc.shape, dtype=np.uint8)
+            r_c = (
+                encode_u8(np.log1p(np.clip(np.nan_to_num(dust_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE) / DUST_LOG_DENOM)
+                if dust_aod is not None and dust_aod.shape == ec_tcc.shape
+                else zeros_full
+            )
+            g_c = encode_u8(uv_hourly / UV_MAX)
+            b_c = (
+                encode_u8(np.log1p(np.clip(np.nan_to_num(total_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE) / DUST_LOG_DENOM)
+                if total_aod is not None and total_aod.shape == ec_tcc.shape
+                else zeros_full
+            )
+            gc_name = f"grid_c_{step:03d}.png"
+            save_rgb_png(r_c, g_c, b_c, os.path.join(out, gc_name))
+            frame["gridC"] = gc_name
+            frame["hasHourlyUv"] = True
+            if dust_aod is not None and dust_aod.shape == ec_tcc.shape:
+                frame["hasDust"] = True
+            if total_aod is not None and total_aod.shape == ec_tcc.shape:
+                frame["hasAerosol"] = True
+
+            # Grid D (Upper-Air): R = 850 hPa Temp, G = 500 hPa Geopotential Height, B = 250 hPa Jet Stream
+            r_d = encode_u8((ec_t850 - T850_MIN) / (T850_MAX - T850_MIN)) if ec_t850 is not None else zeros_full
+            g_d = encode_u8((ec_gh500 - GH500_MIN) / (GH500_MAX - GH500_MIN)) if ec_gh500 is not None else zeros_full
+            b_d = encode_u8(np.sqrt(np.clip(np.nan_to_num(ec_jet250, nan=0.0), 0.0, JET_MAX_KN) / JET_MAX_KN)) if ec_jet250 is not None else zeros_full
+            gd_name = f"grid_d_{step:03d}.png"
+            save_rgb_png(r_d, g_d, b_d, os.path.join(out, gd_name))
+            frame["gridD"] = gd_name
+
+            # Grid E (Hazards): R = 10m Wind Gusts, G = Precipitation Type, B = Fog/Visibility (GFS VIS)
+            gust_src = ec_gust if ec_gust is not None else gfs_gust
+            ptype_src = ec_ptype if ec_ptype is not None else gfs_ptype
+            r_e = encode_u8(np.sqrt(np.clip(np.nan_to_num(gust_src, nan=0.0), 0.0, GUST_MAX_KN) / GUST_MAX_KN)) if gust_src is not None else zeros_full
+            g_e = ptype_src if ptype_src is not None else zeros_full
+            b_e = encode_fog_vis(gfs_vis) if gfs_vis is not None else zeros_full
+            ge_name = f"grid_e_{step:03d}.png"
+            save_rgb_png(r_e, g_e, b_e, os.path.join(out, ge_name))
+            frame["gridE"] = ge_name
+
+            # Wind UV textures (for GPU animated wind particles + zoom-adaptive arrows!)
+            if ec_u10 is not None and ec_v10 is not None and ec_wind is not None:
+                wu_name = f"wind_uv_{step:03d}.png"
+                save_rgb_png(
+                    encode_uv_channel(downsample_half(ec_u10), WIND_UV_MAX_MS),
+                    encode_uv_channel(downsample_half(ec_v10), WIND_UV_MAX_MS),
+                    encode_u8(np.sqrt(np.clip(downsample_half(ec_wind), 0.0, WIND_MAX_KN) / WIND_MAX_KN)),
+                    os.path.join(out, wu_name),
+                )
+                frame["windUv"] = wu_name
+            if ec_u250 is not None and ec_v250 is not None and ec_jet250 is not None:
+                ju_name = f"jet_uv_{step:03d}.png"
+                save_rgb_png(
+                    encode_uv_channel(downsample_quarter(ec_u250), JET_UV_MAX_MS),
+                    encode_uv_channel(downsample_quarter(ec_v250), JET_UV_MAX_MS),
+                    encode_u8(np.sqrt(np.clip(downsample_quarter(ec_jet250), 0.0, JET_MAX_KN) / JET_MAX_KN)),
+                    os.path.join(out, ju_name),
+                )
+                frame["jetUv"] = ju_name
+
+            # ---------------- Save Blend, GFS, ICON compact 0.5° grids ----------------
+            ba, bb = write_ab_grids(out, "blend_", step, blend_t2m, blend_rh, blend_tcc, blend_rain6, blend_wind, blend_cape, half_res=True)
+            frame["blendA"] = ba
+            frame["blendB"] = bb
+            # Blend upper-air D (0.5°)
+            if blend_t850 is not None or blend_gh500 is not None or blend_jet250 is not None:
+                z_h = np.zeros((361, 720), dtype=np.uint8)
+                bd_name = f"blend_d_{step:03d}.png"
+                save_rgb_png(
+                    encode_u8((downsample_half(blend_t850) - T850_MIN) / (T850_MAX - T850_MIN)) if blend_t850 is not None else z_h,
+                    encode_u8((downsample_half(blend_gh500) - GH500_MIN) / (GH500_MAX - GH500_MIN)) if blend_gh500 is not None else z_h,
+                    encode_u8(np.sqrt(np.clip(np.nan_to_num(downsample_half(blend_jet250), nan=0.0), 0.0, JET_MAX_KN) / JET_MAX_KN)) if blend_jet250 is not None else z_h,
+                    os.path.join(out, bd_name),
+                )
+                frame["blendD"] = bd_name
+            if blend_gust is not None:
+                be_name = f"blend_e_{step:03d}.png"
+                save_rgb_png(
+                    encode_u8(np.sqrt(np.clip(np.nan_to_num(blend_gust, nan=0.0), 0.0, GUST_MAX_KN) / GUST_MAX_KN)),
+                    ptype_src if ptype_src is not None else zeros_full,
+                    encode_fog_vis(gfs_vis) if gfs_vis is not None else zeros_full,
+                    os.path.join(out, be_name),
+                )
+                frame["blendE"] = be_name
+
+            if gfs_t2m is not None:
+                fa, fb = write_ab_grids(out, "gfs_", step, gfs_t2m, gfs_rh, gfs_tcc, gfs_rain6, gfs_wind, gfs_cape, half_res=True)
+                frame["gfsA"] = fa
+                frame["gfsB"] = fb
+                if gfs_t850 is not None or gfs_gh500 is not None or gfs_jet250 is not None:
+                    z_h = np.zeros((361, 720), dtype=np.uint8)
+                    fd_name = f"gfs_d_{step:03d}.png"
+                    save_rgb_png(
+                        encode_u8((downsample_half(gfs_t850) - T850_MIN) / (T850_MAX - T850_MIN)) if gfs_t850 is not None else z_h,
+                        encode_u8((downsample_half(gfs_gh500) - GH500_MIN) / (GH500_MAX - GH500_MIN)) if gfs_gh500 is not None else z_h,
+                        encode_u8(np.sqrt(np.clip(np.nan_to_num(downsample_half(gfs_jet250), nan=0.0), 0.0, JET_MAX_KN) / JET_MAX_KN)) if gfs_jet250 is not None else z_h,
+                        os.path.join(out, fd_name),
+                    )
+                    frame["gfsD"] = fd_name
+                if gfs_gust is not None or gfs_vis is not None or gfs_ptype is not None:
+                    z_h = np.zeros((361, 720), dtype=np.uint8)
+                    fe_name = f"gfs_e_{step:03d}.png"
+                    save_rgb_png(
+                        encode_u8(np.sqrt(np.clip(np.nan_to_num(downsample_half(gfs_gust), nan=0.0), 0.0, GUST_MAX_KN) / GUST_MAX_KN)) if gfs_gust is not None else z_h,
+                        downsample_half(gfs_ptype) if gfs_ptype is not None else z_h,
+                        encode_fog_vis(downsample_half(gfs_vis)) if gfs_vis is not None else z_h,
+                        os.path.join(out, fe_name),
+                    )
+                    frame["gfsE"] = fe_name
+
+            if icon_t2m is not None:
+                ia, ib = write_ab_grids(out, "icon_", step, icon_t2m, icon_rh, icon_tcc, icon_rain6, icon_wind, blend_cape, half_res=True)
+                frame["iconA"] = ia
+                frame["iconB"] = ib
+
+            # ---------------- Pressure shading grids (R = MSLP 940..1060 hPa, G = 3h tendency -15..+15 hPa)
+            # + 2/4 hPa isobars + H/L centres + 500 hPa contours ----------------
+            def write_pressure_grid(model_tag: str, prefix: str, msl_pa: np.ndarray) -> str:
+                msl_h = (downsample_half(msl_pa) / 100.0).astype(np.float32)
+                r_p = encode_u8((msl_h - MSL_MIN) / (MSL_MAX - MSL_MIN))
+                prev_entry = prev_msl_half.get(model_tag)
+                if prev_entry is not None and step > prev_entry[0] and prev_entry[1].shape == msl_h.shape:
+                    dt_h = float(step - prev_entry[0])
+                    tend_3h = (msl_h - prev_entry[1]) * (3.0 / dt_h)
+                    g_p = encode_u8((tend_3h + MSL_TEND_MAX) / (2.0 * MSL_TEND_MAX))
+                    b_p = np.full(r_p.shape, 255, dtype=np.uint8)
+                else:
+                    g_p = np.full(r_p.shape, 128, dtype=np.uint8)
+                    b_p = np.zeros(r_p.shape, dtype=np.uint8)
+                prev_msl_half[model_tag] = (step, msl_h)
+                p_name = f"{prefix}p_{step:03d}.png"
+                save_rgb_png(r_p, g_p, b_p, os.path.join(out, p_name))
+                return p_name
+
+            if "msl" in ec and ec_u10 is not None and ec_v10 is not None:
+                frame["gridP"] = write_pressure_grid("ec", "grid_", ec["msl"])
+                u_c = ec.get("u850") if "u850" in ec else ec_u10
+                v_c = ec.get("v850") if "v850" in ec else ec_v10
+                msl_obj = build_global_pressure(ec["msl"], u_c, v_c, ec_gh500)
                 msl_name = f"msl_{step:03d}.json"
                 with open(os.path.join(out, msl_name), "w") as mh:
                     json.dump(msl_obj, mh, separators=(",", ":"))
                 frame["msl"] = msl_name
-                step_centres.append((step, valid, msl_obj["centres"]))
+                ec_centres.append((step, valid, msl_obj["centres"]))
 
-            # 8. Raw RGB 1440×721 numeric grids for GPU bicubic shader rendering (no alpha channel).
-            zeros_u8 = np.zeros(tcc.shape, dtype=np.uint8)
-            r_a = encode_u8((t2m_c - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) if t2m_c is not None else zeros_u8
-            g_a = encode_u8(rh_raw / 100.0) if rh_raw is not None else zeros_u8
-            b_a = encode_u8(tcc / 100.0)
-            grid_a_name = f"grid_a_{step:03d}.png"
-            save_rgb_png(r_a, g_a, b_a, os.path.join(out, grid_a_name))
-            frame["gridA"] = grid_a_name
+            if blend_msl is not None and blend_u10 is not None and blend_v10 is not None:
+                frame["blendP"] = write_pressure_grid("blend", "blend_", blend_msl)
+                u_bc = blend_u850 if blend_u850 is not None else blend_u10
+                v_bc = blend_v850 if blend_v850 is not None else blend_v10
+                b_msl_obj = build_global_pressure(blend_msl, u_bc, v_bc, blend_gh500)
+                b_msl_name = f"blend_msl_{step:03d}.json"
+                with open(os.path.join(out, b_msl_name), "w") as mh:
+                    json.dump(b_msl_obj, mh, separators=(",", ":"))
+                frame["blendMsl"] = b_msl_name
+                blend_centres.append((step, valid, b_msl_obj["centres"]))
 
-            r_b = (
-                encode_u8(
-                    np.log1p(np.clip(np.nan_to_num(rain_6h, nan=0.0), 0.0, RAIN_MAX) / RAIN_SCALE)
-                    / RAIN_LOG_DENOM
-                )
-                if rain_6h is not None
-                else zeros_u8
-            )
-            g_b = (
-                encode_u8(np.sqrt(np.clip(np.nan_to_num(speed_kn, nan=0.0), 0.0, WIND_MAX_KN) / WIND_MAX_KN))
-                if speed_kn is not None
-                else zeros_u8
-            )
-            b_b = (
-                encode_u8(np.sqrt(np.clip(cape_raw, 0.0, CAPE_MAX) / CAPE_MAX))
-                if cape_raw is not None
-                else zeros_u8
-            )
-            grid_b_name = f"grid_b_{step:03d}.png"
-            save_rgb_png(r_b, g_b, b_b, os.path.join(out, grid_b_name))
-            frame["gridB"] = grid_b_name
+            if "msl" in gfs and gfs_u10 is not None and gfs_v10 is not None:
+                frame["gfsP"] = write_pressure_grid("gfs", "gfs_", gfs["msl"])
+                u_gc = gfs.get("u850") if "u850" in gfs else gfs_u10
+                v_gc = gfs.get("v850") if "v850" in gfs else gfs_v10
+                g_msl_obj = build_global_pressure(gfs["msl"], u_gc, v_gc, gfs_gh500)
+                g_msl_name = f"gfs_msl_{step:03d}.json"
+                with open(os.path.join(out, g_msl_name), "w") as mh:
+                    json.dump(g_msl_obj, mh, separators=(",", ":"))
+                frame["gfsMsl"] = g_msl_name
+                gfs_centres.append((step, valid, g_msl_obj["centres"]))
 
-            # 9. Global Dust AOD (GEFS 0.25°, R) + Global UV Index (DWD WCS 0.25°, G) in grid_c_XXX.png.
-            uv_day_used: str | None = None
-            uv_arr: np.ndarray | None = None
-            if sorted_uv_days:
-                target_day = valid_dt.strftime("%Y-%m-%d")
-                if target_day in uv_days:
-                    uv_day_used = target_day
-                elif target_day < sorted_uv_days[0]:
-                    uv_day_used = sorted_uv_days[0]
-                else:
-                    uv_day_used = sorted_uv_days[-1]
-                uv_arr = uv_days[uv_day_used]
-
-            if dust_aod is not None or uv_arr is not None or total_aod is not None:
-                r_c = (
-                    encode_u8(
-                        np.log1p(np.clip(np.nan_to_num(dust_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE)
-                        / DUST_LOG_DENOM
-                    )
-                    if dust_aod is not None and dust_aod.shape == tcc.shape
-                    else zeros_u8
-                )
-                g_c = (
-                    encode_u8(np.clip(np.nan_to_num(uv_arr, nan=0.0), 0.0, UV_MAX) / UV_MAX)
-                    if uv_arr is not None and uv_arr.shape == tcc.shape
-                    else zeros_u8
-                )
-                b_c = (
-                    encode_u8(
-                        np.log1p(np.clip(np.nan_to_num(total_aod, nan=0.0), 0.0, DUST_MAX) / DUST_SCALE)
-                        / DUST_LOG_DENOM
-                    )
-                    if total_aod is not None and total_aod.shape == tcc.shape
-                    else zeros_u8
-                )
-                grid_c_name = f"grid_c_{step:03d}.png"
-                save_rgb_png(r_c, g_c, b_c, os.path.join(out, grid_c_name))
-                frame["gridC"] = grid_c_name
-                if dust_aod is not None and dust_aod.shape == tcc.shape:
-                    frame["hasDust"] = True
-                if total_aod is not None and total_aod.shape == tcc.shape:
-                    frame["hasAerosol"] = True
-                if uv_day_used:
-                    frame["uvDay"] = uv_day_used
+            if icon_msl is not None and blend_u10 is not None and blend_v10 is not None:
+                frame["iconP"] = write_pressure_grid("icon", "icon_", icon_msl)
+                i_msl_obj = build_global_pressure(icon_msl, blend_u10, blend_v10, ec_gh500)
+                i_msl_name = f"icon_msl_{step:03d}.json"
+                with open(os.path.join(out, i_msl_name), "w") as mh:
+                    json.dump(i_msl_obj, mh, separators=(",", ":"))
+                frame["iconMsl"] = i_msl_name
+                icon_centres.append((step, valid, i_msl_obj["centres"]))
 
             frames.append(frame)
             print(
-                f"step {step:3d} → tcc:{os.path.getsize(os.path.join(out, tcc_name)) // 1024}KB "
-                f"gridA:{os.path.getsize(os.path.join(out, grid_a_name)) // 1024}KB "
-                f"gridB:{os.path.getsize(os.path.join(out, grid_b_name)) // 1024}KB "
-                f"gridC:{os.path.getsize(os.path.join(out, frame['gridC'])) // 1024 if 'gridC' in frame else 0}KB "
-                f"msl:{len(step_centres[-1][2]) if step_centres else 0} centres"
+                f"step {step:3d}h | ec:{len(ec_centres[-1][2]) if ec_centres else 0}c "
+                f"blend:{'ok' if blend_t2m is not None else '-'} gfs:{'ok' if gfs_t2m is not None else '-'} "
+                f"icon:{'ok' if icon_t2m is not None else '-'} uv_max:{float(uv_hourly.max()):.1f}"
             )
+
+    # Copy step 6 rain / gusts / ptype into step 0 where analysis step 0 is dry/zero.
+    if len(frames) >= 3:
+        for key in ("gridB", "blendB", "gfsB", "iconB"):
+            if key in frames[0] and key in frames[2]:
+                p0 = os.path.join(out, frames[0][key])
+                p6 = os.path.join(out, frames[2][key])
+                a0 = np.array(Image.open(p0).convert("RGB"))
+                a6 = np.array(Image.open(p6).convert("RGB"))
+                if a0.shape == a6.shape and int(a0[:, :, 0].max()) == 0:
+                    a0[:, :, 0] = a6[:, :, 0]
+                    Image.fromarray(a0, mode="RGB").save(p0, optimize=True, compress_level=9)
+        for key in ("gridE", "blendE", "gfsE"):
+            if key in frames[0] and key in frames[1]:
+                p0 = os.path.join(out, frames[0][key])
+                p3 = os.path.join(out, frames[1][key])
+                a0 = np.array(Image.open(p0).convert("RGB"))
+                a3 = np.array(Image.open(p3).convert("RGB"))
+                if a0.shape == a3.shape:
+                    changed = False
+                    if int(a0[:, :, 0].max()) == 0:
+                        a0[:, :, 0] = a3[:, :, 0]
+                        changed = True
+                    if int(a0[:, :, 1].max()) == 0:
+                        a0[:, :, 1] = a3[:, :, 1]
+                        changed = True
+                    if changed:
+                        Image.fromarray(a0, mode="RGB").save(p0, optimize=True, compress_level=9)
 
     with _MIRROR_STATE_LOCK:
         mirror_summary = " ".join(f"{name}={count}" for name, count in _MIRROR_HITS.items())
         failovers = _MIRROR_FAILOVERS
     print(f"ECMWF mirror stats: {mirror_summary} failovers={failovers}")
 
-    # Copy step 6 rain PNG to step 0 if step 0 was dry (tp(0) == 0).
-    if len(frames) >= 3 and "rain" in frames[0] and "rain" in frames[2]:
-        src_rain = os.path.join(out, frames[2]["rain"])
-        dst_rain = os.path.join(out, frames[0]["rain"])
-        with open(src_rain, "rb") as rf, open(dst_rain, "wb") as wf:
-            wf.write(rf.read())
-
-    # Copy step 6 rain channel (R) into step 0 gridB while keeping step 0 wind (G) and CAPE (B).
-    if len(frames) >= 3 and "gridB" in frames[0] and "gridB" in frames[2]:
-        b0_path = os.path.join(out, frames[0]["gridB"])
-        b6_path = os.path.join(out, frames[2]["gridB"])
-        arr0 = np.array(Image.open(b0_path).convert("RGB"))
-        arr6 = np.array(Image.open(b6_path).convert("RGB"))
-        if arr0.shape == arr6.shape:
-            arr0[:, :, 0] = arr6[:, :, 0]
-            Image.fromarray(arr0, mode="RGB").save(b0_path, optimize=True, compress_level=9)
-
-    tracks = build_global_tracks(step_centres)
+    tracks = build_global_tracks(ec_centres)
     tracks_name = "msl_tracks.json"
     with open(os.path.join(out, tracks_name), "w") as th:
         json.dump(tracks, th, separators=(",", ":"))
-    print(f"global pressure tracks: {len(tracks)}")
+
+    blend_tracks_name = "blend_msl_tracks.json"
+    blend_tracks = build_global_tracks(blend_centres)
+    with open(os.path.join(out, blend_tracks_name), "w") as th:
+        json.dump(blend_tracks, th, separators=(",", ":"))
+
+    gfs_tracks_name = "gfs_msl_tracks.json"
+    gfs_tracks = build_global_tracks(gfs_centres)
+    with open(os.path.join(out, gfs_tracks_name), "w") as th:
+        json.dump(gfs_tracks, th, separators=(",", ":"))
+
+    icon_tracks_name = None
+    icon_tracks: list[dict] = []
+    if icon_centres:
+        icon_tracks_name = "icon_msl_tracks.json"
+        icon_tracks = build_global_tracks(icon_centres)
+        with open(os.path.join(out, icon_tracks_name), "w") as th:
+            json.dump(icon_tracks, th, separators=(",", ":"))
+    print(f"tracks: ec={len(tracks)} blend={len(blend_tracks)} gfs={len(gfs_tracks)} icon={len(icon_tracks)}")
 
     sat_world = build_global_satellite_mosaic(out, now)
     if not sat_world and previous and previous.get("satWorld") and previous_dir:
-        # Keep the previous pre-composited mosaic if all satellite fetches failed momentarily.
         prev_sw = previous["satWorld"]
         kept = True
         for k in ("picture", "clouds"):
@@ -1961,18 +2709,32 @@ def main() -> int:
             sat_world = prev_sw
 
     manifest: dict = {
-        "source": "ECMWF open data · IFS 0.25° · CC-BY 4.0",
+        "source": "ECMWF IFS 0.25° (CC-BY 4.0) + NOAA GFS 0.25° + DWD ICON-EU 7 km",
         "fieldsVersion": FIELDS_VERSION,
         "run": run_iso,
         "generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "maxLat": MAX_LAT,
         "mslTracks": tracks_name,
+        "blendMslTracks": blend_tracks_name,
+        "gfsMslTracks": gfs_tracks_name,
         "frames": frames,
     }
+    if gfs_run_iso:
+        manifest["gfsRun"] = gfs_run_iso
+    if icon_run_iso:
+        manifest["iconRun"] = icon_run_iso
+    if icon_tracks_name:
+        manifest["iconMslTracks"] = icon_tracks_name
+    if icon_grid_map and icon_grid_map.get("bounds"):
+        manifest["iconBounds"] = icon_grid_map["bounds"]
     if gefs_run_iso:
         manifest["gefsRun"] = gefs_run_iso
     if sorted_uv_days:
         manifest["uvDays"] = sorted_uv_days
+    if radar_cov_file:
+        manifest["radarCoverage"] = radar_cov_file
+    if radar_cov_mask:
+        manifest["radarCoverageMask"] = radar_cov_mask
     if sat_world:
         manifest["satWorld"] = sat_world
 

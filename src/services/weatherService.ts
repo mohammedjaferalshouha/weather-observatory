@@ -27,7 +27,7 @@ const EMPTY_MODELS: ModelTemperature = {
 const RUN_TIME_CACHE_TTL = 10 * 60 * 1000;
 let cachedRunTimes: { expiresAt: number; value: ModelRunTimes } | null = null;
 
-async function fetchModelRunTimes(): Promise<ModelRunTimes> {
+export async function fetchModelRunTimes(): Promise<ModelRunTimes> {
   if (cachedRunTimes && Date.now() < cachedRunTimes.expiresAt) {
     return cachedRunTimes.value;
   }

@@ -7,24 +7,79 @@
 const OWS = 'https://view.eumetsat.int/geoserver/ows';
 const TIME_TTL = 2 * 60 * 1000;
 
-export type MtgLayer = 'mtg_fd:rgb_geocolour' | 'mtg_fd:rgb_dust' | 'mtg_fd:li_afa' | 'mtg_fd:ir105_hrfi';
+export type MtgLayer = 'mtg_fd:rgb_geocolour' | 'mtg_fd:rgb_dust' | 'mtg_fd:rgb_fog' | 'mtg_fd:li_afa' | 'mtg_fd:ir105_hrfi';
 
 const timeCache = new Map<string, { at: number; time: string }>();
+const highestMtgTime = new Map<string, string>();
+const LEVANT_PROBE_BBOX = '3450904,3248974,4341460,4300621';
 
-/** ISO time of the newest frame (e.g. 2026-12-01T04:10:00Z). */
+function shiftMtgIso(iso: string, deltaMin: number, stepMin: number): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const stepMs = stepMin * 60000;
+  const snapped = Math.floor((ms - deltaMin * 60000) / stepMs) * stepMs;
+  return `${new Date(snapped).toISOString().slice(0, 19)}Z`;
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeMtgFrameReady(layer: MtgLayer, time: string): Promise<boolean> {
+  if (layer === 'mtg_fd:li_afa') return true;
+  try {
+    const url =
+      `${OWS}?service=WMS&version=1.1.1&request=GetMap&layers=${layer}&styles=` +
+      `&format=image/jpeg&width=64&height=64&srs=EPSG:3857&bbox=${LEVANT_PROBE_BBOX}&time=${encodeURIComponent(time)}`;
+    const resp = await fetchWithTimeout(url, 5500);
+    if (!resp.ok) return false;
+    const ct = resp.headers.get('content-type') ?? '';
+    if (!ct.startsWith('image/')) return false;
+    const blob = await resp.blob();
+    return blob.size >= 500;
+  } catch {
+    return false;
+  }
+}
+
+/** ISO time of the newest COMPLETE frame (e.g. 2026-12-01T04:10:00Z). Never regresses backward. */
 export async function latestMtgTime(layer: MtgLayer): Promise<string> {
   const cached = timeCache.get(layer);
   if (cached && Date.now() - cached.at < TIME_TTL) return cached.time;
   const [workspace, name] = layer.split(':');
-  const response = await fetch(
-    `https://view.eumetsat.int/geoserver/${workspace}/${name}/ows?service=WMS&version=1.3.0&request=GetCapabilities`
+  const response = await fetchWithTimeout(
+    `https://view.eumetsat.int/geoserver/${workspace}/${name}/ows?service=WMS&version=1.3.0&request=GetCapabilities`,
+    6000
   );
   if (!response.ok) throw new Error(`MTG_CAPABILITIES_${response.status}`);
   const text = await response.text();
   const match = text.match(/<Dimension[^>]*name="time"[^>]*default="([^"]+)"/);
   if (!match) throw new Error('MTG_TIME_MISSING');
-  timeCache.set(layer, { at: Date.now(), time: match[1] });
-  return match[1];
+  const periodMatch = text.match(/<Dimension[^>]*name="time"[^>]*>[^<]*\/PT(\d+)M<\/Dimension>/);
+  const stepMin = periodMatch ? Math.max(5, Number(periodMatch[1])) : (layer === 'mtg_fd:li_afa' ? 5 : 10);
+
+  let chosen = match[1];
+  for (let back = 0; back < 4; back += 1) {
+    const cand = shiftMtgIso(match[1], back * stepMin, stepMin);
+    if (await probeMtgFrameReady(layer, cand)) {
+      chosen = cand;
+      break;
+    }
+  }
+  const prevBest = highestMtgTime.get(layer);
+  if (prevBest && Date.parse(chosen) < Date.parse(prevBest)) {
+    chosen = prevBest;
+  } else {
+    highestMtgTime.set(layer, chosen);
+  }
+  timeCache.set(layer, { at: Date.now(), time: chosen });
+  return chosen;
 }
 
 export const mtgTileUrl = (layer: MtgLayer, time: string) =>
@@ -133,5 +188,5 @@ export async function observedCloudImage(time: string) {
 
 export const formatImageTime = (time: string | undefined, language: 'ar' | 'en') =>
   time
-    ? new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO' : 'en-GB', { hour: '2-digit', minute: '2-digit' }).format(new Date(time))
+    ? `${new Intl.DateTimeFormat(language === 'ar' ? 'ar-JO-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Amman' }).format(new Date(time))} (${language === 'ar' ? 'توقيت عمّان GMT+3' : 'Amman GMT+3'})`
     : '';

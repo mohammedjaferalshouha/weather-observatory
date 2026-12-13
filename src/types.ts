@@ -217,10 +217,17 @@ export type WeatherMapField =
   | 'precipitation'
   | 'clouds'
   | 'wind'
+  | 'gusts'
   | 'humidity'
   | 'pressure'
   | 'uv'
-  | 'dust';
+  | 'dust'
+  | 'aerosol'
+  | 'ptype'
+  | 'fog'
+  | 'temp850'
+  | 'z500'
+  | 'jet250';
 
 export interface WeatherMapPoint {
   lat: number;
