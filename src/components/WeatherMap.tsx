@@ -695,7 +695,7 @@ export default function WeatherMap({
   const windParticlesRef = useRef<WindParticlesOverlay | null>(null);
   const prevShaderFieldRef = useRef<ShaderField | null>(null);
   const prevSatChannelRef = useRef<SatChannel>('geocolour');
-  const monotonicLiveSatTimeRef = useRef<string | undefined>(undefined);
+  const monotonicLiveSatTimeRef = useRef<Partial<Record<SatChannel, string>>>({});
   const projectionFlyPendingRef = useRef(false);
   const origWaterColorRef = useRef<unknown>(undefined);
   const languageRef = useRef(language);
@@ -712,7 +712,8 @@ export default function WeatherMap({
   const [satelliteEnabled, setSatelliteEnabled] = useState(false);
   const [satChannel, setSatChannel] = useState<SatChannel>('geocolour');
   const [satHistory, setSatHistory] = useState<SatTimes[]>([]);
-  const [satFrameIndex, setSatFrameIndex] = useState(0);
+  // null = pinned to newest frame (`satHistory.length - 1`), so loading/channel switches never reset to oldest frame!
+  const [satFrameIndex, setSatFrameIndex] = useState<number | null>(null);
   const [satLoopMode, setSatLoopMode] = useState(false);
   const [polarSatelliteEnabled, setPolarSatelliteEnabled] = useState(false);
   const [polarDate, setPolarDate] = useState('');
@@ -1298,9 +1299,9 @@ export default function WeatherMap({
   const currentObservedDustRaster = useMemo(() => eumetsatDustRaster(dustSatTimes), [dustSatTimes]);
   const currentObservedFogRaster = useMemo(() => observedFogRaster(fogSatTimes), [fogSatTimes]);
 
-  // Active satellite frame (supports 2-hour 6-frame animation loop across GeoColour / IR / Water Vapor!).
+  // Active satellite frame (supports exact 2-hour 7-frame animation loop across GeoColour / IR / Water Vapor).
   const safeSatFrameIndex = satHistory.length
-    ? Math.min(satFrameIndex, satHistory.length - 1)
+    ? (satFrameIndex === null ? satHistory.length - 1 : Math.min(Math.max(0, satFrameIndex), satHistory.length - 1))
     : 0;
   const isLatestSatFrame = !satHistory.length || safeSatFrameIndex === satHistory.length - 1;
   const activeLoopSatTimes: SatTimes = satHistory.length
@@ -2748,15 +2749,9 @@ export default function WeatherMap({
         setSatTimes((previous) => (JSON.stringify(previous) === JSON.stringify(times) ? previous : times));
       }).catch(() => undefined);
       if (satelliteEnabled) {
-        latestSatelliteHistory(mtgTimes.geo, 6, 20).then((frames) => {
+        latestSatelliteHistory(mtgTimes.geo, 7, 20).then((frames) => {
           if (cancelled || !frames.length) return;
-          setSatHistory((prev) => {
-            const changed = JSON.stringify(prev) !== JSON.stringify(frames);
-            if (changed) {
-              setSatFrameIndex((curr) => (prev.length === 0 || curr >= prev.length - 1 ? frames.length - 1 : Math.min(curr, frames.length - 1)));
-            }
-            return changed ? frames : prev;
-          });
+          setSatHistory((prev) => (JSON.stringify(prev) === JSON.stringify(frames) ? prev : frames));
         }).catch(() => undefined);
       }
     };
@@ -3412,7 +3407,10 @@ export default function WeatherMap({
     if (satLoopActive) {
       const delay = Math.round(850 / playSpeed);
       playTimerRef.current = window.setInterval(() => {
-        setSatFrameIndex((index) => (index + 1) % satHistory.length);
+        setSatFrameIndex((index) => {
+          const current = index === null ? satHistory.length - 1 : index;
+          return (current + 1) % satHistory.length;
+        });
       }, delay);
       return () => { if (playTimerRef.current) window.clearInterval(playTimerRef.current); };
     }
@@ -3479,9 +3477,12 @@ export default function WeatherMap({
 
   const usingSatWorldBase = satWorldFresh && !satLiveDetailZoom && satChannel === 'geocolour' && isLatestSatFrame
     && !!cloudManifest?.satWorld?.times && Object.keys(cloudManifest.satWorld.times).length > 0;
-  const activeSatTimes: SatTimes = usingSatWorldBase
+  const rawActiveSatTimes: SatTimes = usingSatWorldBase
     ? (cloudManifest?.satWorld?.times ?? activeLoopSatTimes)
     : (Object.keys(activeLoopSatTimes).length ? activeLoopSatTimes : (satWorldFresh ? (cloudManifest?.satWorld?.times ?? satTimes) : satTimes));
+  const activeSatTimes: SatTimes = satChannel === 'wv' && rawActiveSatTimes.mtgWv
+    ? { ...rawActiveSatTimes, mtg: rawActiveSatTimes.mtgWv }
+    : rawActiveSatTimes;
   const shownSats = viewSats.filter((key) => activeSatTimes[key]);
   const rawCenterSatTime =
     primarySatelliteTimeAt(
@@ -3489,15 +3490,36 @@ export default function WeatherMap({
       mapRef.current?.getCenter().lat ?? location.lat,
       activeSatTimes
     ) ?? oldestSatelliteTime(shownSats, activeSatTimes);
-  // In live (non-loop) mode, never allow the displayed satellite frame timestamp to regress backward.
+  // In live (non-loop) mode, never allow the displayed satellite frame timestamp to regress backward per channel.
   const oldestSat = (() => {
     if (!isLatestSatFrame) return rawCenterSatTime;
-    const prev = monotonicLiveSatTimeRef.current;
+    const prev = monotonicLiveSatTimeRef.current[satChannel];
     if (rawCenterSatTime && (!prev || Date.parse(rawCenterSatTime) >= Date.parse(prev))) {
-      monotonicLiveSatTimeRef.current = rawCenterSatTime;
+      monotonicLiveSatTimeRef.current[satChannel] = rawCenterSatTime;
       return rawCenterSatTime;
     }
     return prev ?? rawCenterSatTime;
+  })();
+
+  // Actual displayed loop duration label computed strictly from first..last frame timestamps.
+  const satLoopSpanLabel = (() => {
+    if (satHistory.length < 2) return language === 'ar' ? 'آخر ساعتين' : '2h';
+    const firstF = satHistory[0];
+    const lastF = satHistory[satHistory.length - 1];
+    const t0 = Date.parse((satChannel === 'wv' ? firstF.mtgWv : firstF.mtg) ?? firstF.mtg ?? firstF.iodc ?? '');
+    const t1 = Date.parse((satChannel === 'wv' ? lastF.mtgWv : lastF.mtg) ?? lastF.mtg ?? lastF.iodc ?? '');
+    const mins = Number.isFinite(t0) && Number.isFinite(t1) && t1 > t0 ? Math.round((t1 - t0) / 60000) : 120;
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    if (language === 'ar') {
+      if (hrs === 2 && rem === 0) return 'آخر ساعتين';
+      if (hrs === 1 && rem === 0) return 'آخر ساعة';
+      if (hrs >= 1 && rem > 0) return `آخر ${hrs === 1 ? 'ساعة' : `${hrs} س`} و${rem} د`;
+      return `آخر ${mins} دقيقة`;
+    }
+    if (hrs >= 1 && rem === 0) return `${hrs}h`;
+    if (hrs >= 1) return `${hrs}h ${rem}m`;
+    return `${mins}m`;
   })();
 
   const satChannelShort = satChannel === 'ir'
@@ -4401,8 +4423,11 @@ export default function WeatherMap({
                 checked={satelliteEnabled}
                 onChange={(event) => {
                   setError('');
-                  setSatelliteEnabled(event.target.checked);
-                  if (!event.target.checked) setSatLoopMode(false);
+                  const enabled = event.target.checked;
+                  setSatelliteEnabled(enabled);
+                  setPlaying(false);
+                  setSatFrameIndex(null);
+                  if (!enabled) setSatLoopMode(false);
                 }}
               />
               {t.satellite}
@@ -4420,7 +4445,11 @@ export default function WeatherMap({
                     key={ch.key}
                     type="button"
                     className={satChannel === ch.key ? 'active' : ''}
-                    onClick={() => setSatChannel(ch.key)}
+                    onClick={() => {
+                      setPlaying(false);
+                      setSatFrameIndex(null);
+                      setSatChannel(ch.key);
+                    }}
                   >
                     {language === 'ar' ? ch.ar : ch.en}
                   </button>
@@ -4665,11 +4694,14 @@ export default function WeatherMap({
                 min="0"
                 max={Math.max(0, satHistory.length - 1)}
                 value={safeSatFrameIndex}
-                onChange={(event) => setSatFrameIndex(Number(event.target.value))}
-                aria-label={language === 'ar' ? 'حركة القمر الصناعي لآخر ساعتين' : '2-hour satellite loop'}
+                onChange={(event) => {
+                  const idx = Number(event.target.value);
+                  setSatFrameIndex(idx >= satHistory.length - 1 ? null : idx);
+                }}
+                aria-label={language === 'ar' ? `حركة القمر الصناعي (${satLoopSpanLabel})` : `Satellite loop (${satLoopSpanLabel})`}
               />
-              <strong className="timeline-step-pill">{activeLoopSatTimes.mtg || oldestSat ? `${clock(activeLoopSatTimes.mtg ?? oldestSat)} GMT+3` : '—'}</strong>
-              <small>{language === 'ar' ? `حركة القمر (${satChannelShort} · آخر ساعتين)` : `Satellite loop (${satChannelShort} · 2h)`}</small>
+              <strong className="timeline-step-pill">{oldestSat ? `${clock(oldestSat)} GMT+3` : '—'}</strong>
+              <small>{language === 'ar' ? `حركة القمر (${satChannelShort} · ${satLoopSpanLabel})` : `Satellite loop (${satChannelShort} · ${satLoopSpanLabel})`}</small>
               {field !== 'none' && (
                 <button type="button" className="timeline-mode-btn" onClick={() => { setPlaying(false); setSatLoopMode(false); }}>
                   {language === 'ar' ? 'شريط التوقع' : 'Forecast'}
