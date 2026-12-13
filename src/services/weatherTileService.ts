@@ -599,11 +599,11 @@ export const globalDustLegend: MapLegend = {
   kind: 'bands',
   unitAr: 'توقع الغبار الصحراوي (AOD 550 نانومتر)',
   unitEn: 'Mineral dust forecast (AOD 550 nm)',
-  noteAr: 'الأزرق الباهت يعني هواءً صافيًا خاليًا من الغبار الصحراوي (AOD < 0.05)',
-  noteEn: 'Pale blue tint indicates clean dust-free air (AOD < 0.05)',
+  noteAr: 'الأزرق السماوي يعني هواءً صافيًا خاليًا من الغبار الصحراوي (AOD < 0.05) والأصفر/البرتقالي غبارًا نشطًا',
+  noteEn: 'Sky blue indicates clean dust-free air (AOD < 0.05); amber/orange indicates active dust plumes',
   bands: makeBands(
-    ['#A5CEEE', '#F6E2B3', '#F3C876', '#E89B3C', '#D46622', '#B52F1E', '#821445', '#4A0838'],
-    ['هواء صافٍ / Clean air', '0.1', '0.2', '0.35', '0.6', '1.0', '1.8', '3.0+']
+    ['#5BB8E8', '#C6DF8C', '#F2C14E', '#EB8A2F', '#D6511E', '#A91F24', '#7A0E4D', '#420636'],
+    ['هواء صافٍ / Clean air', '0.05', '0.1', '0.25', '0.5', '1.0', '1.8', '3.2+']
   )
 };
 

@@ -190,15 +190,15 @@ const FIELD_RAMPS: Record<ShaderField, RampStop[]> = {
     { value: 5000.0, rgba: [130, 0, 155, 235] }
   ],
   dust: [
-    { value: 0.0, rgba: [165, 206, 238, 92] },
-    { value: 0.04, rgba: [214, 228, 238, 102] },
-    { value: 0.08, rgba: hex('#F6E2B3', 145) },
-    { value: 0.16, rgba: hex('#F3C876', 188) },
-    { value: 0.32, rgba: hex('#E89B3C', 220) },
-    { value: 0.60, rgba: hex('#D46622', 238) },
-    { value: 1.05, rgba: hex('#B52F1E', 246) },
-    { value: 1.85, rgba: hex('#821445', 252) },
-    { value: 3.40, rgba: hex('#4A0838', 255) }
+    { value: 0.0, rgba: hex('#5BB8E8', 176) },
+    { value: 0.02, rgba: hex('#7DD3C8', 186) },
+    { value: 0.05, rgba: hex('#C6DF8C', 198) },
+    { value: 0.10, rgba: hex('#F2C14E', 218) },
+    { value: 0.25, rgba: hex('#EB8A2F', 232) },
+    { value: 0.50, rgba: hex('#D6511E', 242) },
+    { value: 1.00, rgba: hex('#A91F24', 248) },
+    { value: 1.80, rgba: hex('#7A0E4D', 252) },
+    { value: 3.20, rgba: hex('#420636', 255) }
   ],
   uv: [
     { value: 0.0, rgba: hex('#0B1528', 112) },

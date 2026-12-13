@@ -2155,17 +2155,22 @@ def build_global_satellite_mosaic(out_dir: str, now: dt.datetime) -> dict | None
         mx = np.maximum(np.maximum(cr, cg), cb) / 255.0
         mn = np.minimum(np.minimum(cr, cg), cb) / 255.0
         sat = (mx - mn) / (mx + 1e-6)
-        c_amt = np.where((sat >= 0.35) | (cb < cr - 0.03 * 255.0), 0.0, np.clip((mx - 0.38) / 0.35, 0.0, 1.0))
+        warm_diff = cr - cb
+        sat_w = np.clip((0.28 - sat) / 0.12, 0.0, 1.0)
+        warm_w = np.clip((28.0 - np.maximum(0.0, warm_diff)) / 14.0, 0.0, 1.0)
+        bright = np.clip((mx - 0.34) / 0.38, 0.0, 1.0)
+        c_amt = np.where((sat >= 0.28) | (warm_diff >= 28.0) | (mx <= 0.34), 0.0, bright * sat_w * warm_w)
         cloud_base = c_amt * np.clip((sun + 6.0) / 9.0, 0.0, 1.0)
         blue = np.where((cb - cr > 35.0) & (cb > 130.0), np.clip((cb - 120.0) / 110.0, 0.0, 1.0), 0.0)
         cloud_base = np.where(sun < -3.0, np.maximum(cloud_base, blue * np.clip((-3.0 - sun) / 5.0, 0.0, 1.0)), cloud_base)
         cloud_base = np.where(ir_weight > 0.001, np.maximum(cloud_base, ir_cloud_sum / np.maximum(ir_weight, 1e-6)), cloud_base)
         cloud = cloud_base * np.minimum(1.0, a_acc)
-        show_c = has_a & (cloud >= 0.12)
-        cld_out[y0:y1, :, 0] = np.where(show_c, np.clip(np.rint(200.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 1] = np.where(show_c, np.clip(np.rint(208.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 2] = np.where(show_c, np.clip(np.rint(222.0 - 100.0 * cloud), 0, 255), 0).astype(np.uint8)
-        cld_out[y0:y1, :, 3] = np.where(show_c, np.clip(np.rint(60.0 + 170.0 * cloud), 0, 255), 0).astype(np.uint8)
+        show_c = has_a & (cloud >= 0.05)
+        edge_fade = np.clip((cloud - 0.05) / 0.10, 0.0, 1.0)
+        cld_out[y0:y1, :, 0] = np.where(show_c, np.clip(np.rint(212.0 - 122.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 1] = np.where(show_c, np.clip(np.rint(218.0 - 120.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 2] = np.where(show_c, np.clip(np.rint(230.0 - 110.0 * cloud), 0, 255), 0).astype(np.uint8)
+        cld_out[y0:y1, :, 3] = np.where(show_c, np.clip(np.rint((92.0 + 150.0 * cloud) * edge_fade), 0, 255), 0).astype(np.uint8)
 
     pic_name = "sat_world.webp"
     cld_name = "sat_clouds_world.webp"

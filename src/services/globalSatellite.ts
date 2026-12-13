@@ -846,8 +846,14 @@ function cloudAmount(r: number, g: number, b: number) {
   const max = Math.max(r, g, b) / 255;
   const min = Math.min(r, g, b) / 255;
   const saturation = (max - min) / (max + 1e-6);
-  if (saturation >= 0.35 || b < r - 0.03 * 255) return 0;
-  return clamp01((max - 0.38) / 0.35);
+  const warmDiff = r - b;
+  // Clear desert sand has warmDiff >= 34 and sat >= 0.28; morning/winter sunlit clouds stay neutral
+  // with slight warmth (warmDiff < 28, sat < 0.28). Smooth weights keep edges natural and desert clear.
+  if (saturation >= 0.28 || warmDiff >= 28 || max <= 0.34) return 0;
+  const satWeight = clamp01((0.28 - saturation) / 0.12);
+  const warmWeight = clamp01((28 - Math.max(0, warmDiff)) / 14);
+  const bright = clamp01((max - 0.34) / 0.38);
+  return bright * satWeight * warmWeight;
 }
 
 // ---------- tile ----------
@@ -1221,9 +1227,9 @@ export async function renderSatelliteTile(
             const nightness = clamp01((5 - elevation) / 11); // 1 below −6°, 0 above +5°
             const [lo, hi] =
               key === "mtg"
-                ? [107 - 37 * nightness, 184 - 34 * nightness]
+                ? [92 - 22 * nightness, 178 - 28 * nightness]
                 : key === "iodc"
-                  ? [126 - 44 * nightness, 210 - 33 * nightness]
+                  ? [112 - 30 * nightness, 204 - 28 * nightness]
                   : [48, 148];
             irCloudSum += clamp01((ir[o] - lo) / (hi - lo)) * w;
             irWeight += w;
@@ -1305,13 +1311,13 @@ export async function renderSatelliteTile(
         }
         if (irWeight > 0.001) cloudBase = Math.max(cloudBase, irCloudSum / irWeight);
         const cloud = cloudBase * Math.min(1, Math.max(alpha, maxLimbAlpha));
-        if (cloud < 0.06) continue;
-        const edgeFade = clamp01((cloud - 0.06) / 0.12);
-        // Same palette as the forecast cloud layer: light grey → dark slate for thick cloud, smoothly feathered at edges.
-        data[o] = 200 - 110 * cloud;
-        data[o + 1] = 208 - 110 * cloud;
-        data[o + 2] = 222 - 100 * cloud;
-        data[o + 3] = (60 + 170 * cloud) * edgeFade;
+        if (cloud < 0.05) continue;
+        const edgeFade = clamp01((cloud - 0.05) / 0.10);
+        // Same palette as the forecast cloud layer: crisp light-grey → dark slate for thick cloud.
+        data[o] = 212 - 122 * cloud;
+        data[o + 1] = 218 - 120 * cloud;
+        data[o + 2] = 230 - 110 * cloud;
+        data[o + 3] = (92 + 150 * cloud) * edgeFade;
         continue;
       }
       data[o] = r / alpha;
